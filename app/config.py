@@ -14,6 +14,7 @@ class Config:
     # Lark / Feishu app
     lark_app_id: str = ""
     lark_app_secret: str = ""
+    lark_domain: str = "lark"       # "lark" = open.larksuite.com, "feishu" = open.feishu.cn
 
     # DMS
     dms_base_url: str = "https://dms.gofoexpress.com/prod-api"
@@ -39,6 +40,7 @@ class Config:
         return cls(
             lark_app_id=os.getenv("LARK_APP_ID", ""),
             lark_app_secret=os.getenv("LARK_APP_SECRET", ""),
+            lark_domain=os.getenv("LARK_DOMAIN", "lark").lower(),
             dms_base_url=os.getenv("DMS_BASE_URL", cls.dms_base_url).rstrip("/"),
             dms_auth_tag=os.getenv("DMS_AUTH_TAG", ""),
             dms_token=os.getenv("DMS_TOKEN", ""),

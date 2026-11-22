@@ -37,8 +37,9 @@ class ResetBot:
     def __init__(self, cfg: Config, dms: DmsClient, audit: Audit):
         self.cfg, self.dms, self.audit = cfg, dms, audit
         self.limiter = RateLimiter(cfg.rate_limit_count, cfg.rate_limit_window_s)
+        self.domain = lark.FEISHU_DOMAIN if cfg.lark_domain == "feishu" else lark.LARK_DOMAIN
         self.client = (lark.Client.builder().app_id(cfg.lark_app_id)
-                       .app_secret(cfg.lark_app_secret).build())
+                       .app_secret(cfg.lark_app_secret).domain(self.domain).build())
         self._pool = ThreadPoolExecutor(max_workers=4)
         self._done: set[str] = set()          # (message_id:uid) already executed -> no double click
         self._done_lock = threading.Lock()
@@ -198,5 +199,6 @@ class ResetBot:
                    .register_p2_im_message_receive_v1(self.on_message)
                    .register_p2_card_action_trigger(self.on_card).build())
         ws = lark.ws.Client(self.cfg.lark_app_id, self.cfg.lark_app_secret,
-                            event_handler=handler, log_level=lark.LogLevel.INFO)
+                            event_handler=handler, domain=self.domain,
+                            log_level=lark.LogLevel.INFO)
         ws.start()
