@@ -1,4 +1,8 @@
-# DMS 外部员工密码重置机器人 (Lark)
+# dms-pwd-bot
+
+a group chat bot to reset pwd
+
+## DMS 外部员工密码重置机器人 (Lark)
 
 群里 `@机器人 重置 <手机号>` → 搜索 → 确认卡片 → 重置密码并发送到**发起人本人**的企业邮箱。
 
