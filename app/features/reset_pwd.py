@@ -1,0 +1,151 @@
+"""Feature: reset an employee's DMS password.
+
+Two cases, same command `重置 <手机号>`:
+  external staff -> password mailed to the REQUESTER: requester's Lark employee_no is looked up
+                    among DMS internal staff, and that email goes into DMS's email box.
+                    (External staff are not in the Lark group; an internal colleague asks for them.)
+  internal staff -> DMS mails the new password to the email it already stores.
+The email is never taken from message text. Two steps: prepare() -> confirm card -> execute().
+"""
+from __future__ import annotations
+
+import logging
+from typing import Callable
+
+from ..core.audit import Audit
+from ..core.dms import (ACTIVE, EXTERNAL, INTERNAL, DmsAuthError, DmsClient, DmsError,
+                        DmsNotSupported, DmsRateLimited, Staff)
+from ..core.outcome import CONFIRM, DENIED, DONE, DRY, ESCALATE, INVALID, NOTFOUND, Ctx, Outcome
+from ..core.security import email_allowed, mask_email, validate_phone
+
+log = logging.getLogger(__name__)
+FEATURE = "reset_pwd"
+KIND_NAME = {EXTERNAL: "外部员工", INTERNAL: "内部员工"}
+
+
+class ResetService:
+    def __init__(self, dms: DmsClient, audit: Audit, *, dry_run: bool, internal_enabled: bool,
+                 email_domains: list[str], employee_no_of: Callable[[str], str | None]):
+        self.dms, self.audit, self.dry_run = dms, audit, dry_run
+        self.internal_enabled, self.email_domains = internal_enabled, email_domains
+        self.employee_no_of = employee_no_of      # Lark open_id -> employee_no
+
+    def _base(self, ctx: Ctx, **kw) -> dict:
+        return dict(feature=FEATURE, requester=ctx.requester, chat_id=ctx.chat_id,
+                    message_id=ctx.message_id, dry_run=self.dry_run, **kw)
+
+    # ------------------------------------------------------------------ step 1
+    def prepare(self, raw_phone: str, hint: str | None, ctx: Ctx) -> tuple[Outcome, Staff | None]:
+        """Find exactly one active target. Returns (CONFIRM, staff) or (final outcome, None)."""
+        phone, err = validate_phone(raw_phone)
+        if not phone:
+            self.audit.log(event="invalid_phone", phone=raw_phone, detail=err, **self._base(ctx))
+            return Outcome(INVALID, err), None
+        base = self._base(ctx, phone=phone)
+        if hint == INTERNAL and not self.internal_enabled:
+            self.audit.log(event="internal_disabled", **base)
+            return Outcome(DENIED, "内部员工密码重置暂未开通。"), None
+        try:
+            found: list[Staff] = []
+            if hint != INTERNAL:
+                found += self.dms.search_external_by_phone(phone)
+            if hint != EXTERNAL and self.internal_enabled:
+                found += self.dms.search_internal_by_phone(phone)
+            if not found:
+                self.audit.log(event="not_found", **base)
+                return Outcome(NOTFOUND, f"{phone} 不存在，请核对手机号后重发。"), None
+            if len(found) > 1:
+                reason = f"匹配到 {len(found)} 个账号（内部/外部）"
+                self.audit.log(event="escalate", detail=reason, **base)
+                return Outcome(ESCALATE, f"{reason}，已转人工处理。", reason), None
+            staff = found[0]
+            if staff.status != ACTIVE:
+                self.audit.log(event="not_active", target_kind=staff.kind,
+                               target_user_no=staff.user_no, **base)
+                return Outcome(DENIED, f"工号 {staff.user_no} 当前不是在职状态，不能重置密码。"), None
+            self.audit.log(event="search", target_kind=staff.kind, target_user_no=staff.user_no, **base)
+            return Outcome(CONFIRM, ""), staff
+        except Exception as e:  # noqa: BLE001
+            return self._error(e, base), None
+
+    # ------------------------------------------------------------------ step 2
+    def execute(self, kind: str, user_id_str: str, user_no: str, phone: str, ctx: Ctx) -> Outcome:
+        """Run after the requester clicked confirm."""
+        base = self._base(ctx, phone=phone, target_kind=kind, target_user_no=user_no)
+        email = ""
+        try:
+            if kind == EXTERNAL:
+                email, problem = self._requester_email(ctx)
+                if problem:
+                    self.audit.log(event="email_unresolved", detail=problem, **base)
+                    return Outcome(ESCALATE, "查不到你的邮箱，已转人工处理。", problem)
+                base["email"] = email
+                if self.dry_run:
+                    self.audit.log(event="dry_run", **base)
+                    return Outcome(DRY, f"[试运行] 将重置工号 {user_no} 的密码，并发送到 {mask_email(email)}，未写入 DMS。")
+                self.audit.log(event="attempt", **base)
+                self.dms.reset_external_and_send(user_id_str, email)
+                self.audit.log(event="ok", **base)
+                return Outcome(DONE, f"工号 {user_no} 的密码已重置，新密码已发送到 {mask_email(email)}。")
+            # internal
+            if self.dry_run:
+                self.audit.log(event="dry_run", **base)
+                return Outcome(DRY, f"[试运行] 将重置内部员工 {user_no} 的密码，由 DMS 发送到其系统已存邮箱，未写入 DMS。")
+            self.audit.log(event="attempt", **base)
+            self.dms.reset_internal(user_id_str)
+            self.audit.log(event="ok", **base)
+            return Outcome(DONE, f"内部员工 {user_no} 的密码已重置，新密码已发送到其系统已存的邮箱。")
+        except Exception as e:  # noqa: BLE001
+            return self._error(e, base)
+
+    def _requester_email(self, ctx: Ctx) -> tuple[str, str]:
+        """Requester's Lark employee_no -> DMS internal staff -> email. Returns (email, problem)."""
+        employee_no = self.employee_no_of(ctx.requester)
+        if not employee_no:
+            return "", "读取不到提问人的飞书工号（检查通讯录权限 / 该用户是否有工号）"
+        email = self.dms.find_internal_email_by_employee_no(employee_no)
+        if not email:
+            return "", f"DMS 内部员工里查不到工号 {employee_no} 或其邮箱为空"
+        if not email_allowed(self.email_domains, email):
+            return "", f"工号 {employee_no} 的邮箱域名不在允许范围内"
+        return email, ""
+
+    def _error(self, e: Exception, base: dict) -> Outcome:
+        if isinstance(e, DmsRateLimited):
+            self.audit.log(event="dms_rate_limited", **base)
+            return Outcome(DENIED, "DMS 提示请求过于频繁，请稍后再试。")
+        if isinstance(e, DmsAuthError):
+            self.audit.log(event="auth_error", detail=str(e), **base)
+            return Outcome(ESCALATE, "DMS 登录已失效，已通知管理员，请稍后再试。", f"DMS token 失效/无权限：{e}")
+        if isinstance(e, DmsNotSupported):
+            self.audit.log(event="not_supported", detail=str(e), **base)
+            return Outcome(ESCALATE, "该操作所需的 DMS 接口尚未接入，已转人工处理。", str(e))
+        if isinstance(e, DmsError):
+            log.exception("DMS error")
+            self.audit.log(event="dms_error", detail=str(e), **base)
+            return Outcome(ESCALATE, "DMS 调用失败，已转人工处理。", str(e))
+        log.exception("unhandled error")
+        try:
+            self.audit.log(event="error", detail=repr(e), **base)
+        except Exception:  # noqa: BLE001
+            log.exception("audit also failed")
+        return Outcome(ESCALATE, "机器人内部错误，已转人工处理。", repr(e))
+
+
+def confirm_card(staff: Staff, ctx: Ctx, phone: str) -> dict:
+    """Lark interactive card: masked info + a confirm button only the requester may press."""
+    if staff.kind == EXTERNAL:
+        tail = "确认后将重置该员工密码，并把新密码发送到**你本人**的企业邮箱（按你的工号在 DMS 内部员工中查得）。"
+    else:
+        tail = "确认后将重置该员工密码，新密码由 DMS 发送到其**系统中已存的邮箱**。"
+    body = (f"**类型**：{KIND_NAME[staff.kind]}\n**姓名**：{staff.name_masked}\n**工号**：{staff.user_no}\n"
+            f"**手机**：{staff.phone_masked}\n**站点/分组**：{staff.group_names}\n**岗位**：{staff.post_name}\n\n{tail}")
+    return {"config": {"wide_screen_mode": True},
+            "header": {"title": {"tag": "plain_text", "content": "重置密码"}, "template": "orange"},
+            "elements": [
+                {"tag": "div", "text": {"tag": "lark_md", "content": body}},
+                {"tag": "action", "actions": [{
+                    "tag": "button", "type": "danger",
+                    "text": {"tag": "plain_text", "content": "确认重置"},
+                    "value": {"act": "reset", "kind": staff.kind, "uid": staff.user_id_str,
+                              "no": staff.user_no, "requester": ctx.requester, "phone": phone}}]}]}
