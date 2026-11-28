@@ -47,3 +47,45 @@ def test_audit_upgrades_old_db(tmp_path):
     a.log(feature="status", event="ok", requester="ou", chat_id="oc", phone="7725550001")
     rows = sqlite3.connect(path).execute("select event, feature from audit order by rowid").fetchall()
     assert rows == [("reset_ok", None), ("ok", "status")]
+
+
+def _limited_client(limited_times):
+    import httpx
+    from app.core.dms import DmsClient, StaticTokenProvider
+    state = {"n": 0, "paths": []}
+    slept = []
+
+    def handler(req):
+        state["paths"].append(req.url.path)
+        state["n"] += 1
+        if state["n"] <= limited_times:
+            return httpx.Response(200, json={"code": 1100020, "msg": "请求频繁", "data": None})
+        return httpx.Response(200, json={"code": 200, "data": {"userId": "I1", "type": "1"}})
+
+    c = DmsClient("https://x/prod-api", "t", StaticTokenProvider("t"),
+                  transport=httpx.MockTransport(handler), rate_limit_wait_s=25, sleep=slept.append)
+    return c, state, slept
+
+
+def test_reset_retries_once_after_rate_limit():
+    c, state, slept = _limited_client(1)
+    c.reset_internal("I1")
+    assert slept == [25] and state["n"] == 2
+
+
+def test_reset_gives_up_after_second_rate_limit():
+    import pytest
+    from app.core.dms import DmsRateLimited
+    c, state, slept = _limited_client(2)
+    with pytest.raises(DmsRateLimited):
+        c.reset_internal("I1")
+    assert slept == [25] and state["n"] == 2
+
+
+def test_search_is_not_retried():
+    import pytest
+    from app.core.dms import DmsRateLimited
+    c, state, slept = _limited_client(1)
+    with pytest.raises(DmsRateLimited):
+        c.search_external_by_phone("7725550001")
+    assert slept == [] and state["n"] == 1

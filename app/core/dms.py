@@ -17,6 +17,7 @@ status: "0" = 在职, "1" = 离职.  Auth: `Authorization: Bearer <JWT>` + stati
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -124,13 +125,19 @@ def build_update_payload(detail: dict, status: str) -> dict:
 
 class DmsClient:
     def __init__(self, base_url: str, auth_tag: str, tokens: TokenProvider,
-                 transport: httpx.BaseTransport | None = None):
+                 transport: httpx.BaseTransport | None = None, rate_limit_wait_s: float = 30,
+                 sleep=time.sleep):
         self._tokens = tokens
+        self._wait, self._sleep = rate_limit_wait_s, sleep
         self._http = httpx.Client(base_url=base_url, timeout=15, transport=transport,
                                   headers={"auth-tag-x": auth_tag, "lang": "zh",
                                            "X-Requested-With": "XMLHttpRequest"})
 
-    def _call(self, method: str, path: str, *, json: dict | None = None, _retry: bool = True) -> dict:
+    def _call(self, method: str, path: str, *, json: dict | None = None, _retry: bool = True,
+              retry_limited: int = 0) -> dict:
+        """retry_limited: how many times to wait and retry on DMS's 1100020 "请求频繁".
+        A rejected request was not executed (data=null), so retrying a write is safe; only
+        reset calls opt in, searches/reads just fail fast."""
         headers = {"Authorization": f"Bearer {self._tokens.get()}"}
         resp = self._http.request(method, path, json=json, headers=headers)
         if resp.status_code == 401 and _retry:
@@ -142,6 +149,10 @@ class DmsClient:
         if code == CODE_OK:
             return body
         if code == CODE_RATE_LIMITED:
+            if retry_limited > 0:
+                log.warning("DMS rate limited on %s, retrying in %ss", path.split("/")[-2], self._wait)
+                self._sleep(self._wait)
+                return self._call(method, path, json=json, _retry=_retry, retry_limited=retry_limited - 1)
             raise DmsRateLimited(code, body.get("msg", ""))
         if code == CODE_UNAUTHORIZED:
             if _retry:
@@ -191,9 +202,9 @@ class DmsClient:
             raise DmsError(body.get("code"), f"update returned data={body.get('data')!r}")
 
     def reset_external_and_send(self, user_id_str: str, email: str) -> None:
-        self._call("GET", f"/bas-baseapi/pc/user-info/resetPwd/{user_id_str}")
+        self._call("GET", f"/bas-baseapi/pc/user-info/resetPwd/{user_id_str}", retry_limited=1)
         self._call("POST", "/bas-baseapi/pc/user-info/sendUserPwd",
-                   json={"email": email, "userId": user_id_str})
+                   json={"email": email, "userId": user_id_str}, retry_limited=1)
 
     # -- internal staff --------------------------------------------------
     def find_internal_email_by_employee_no(self, employee_no: str) -> str | None:
@@ -215,4 +226,4 @@ class DmsClient:
 
     def reset_internal(self, user_id_str: str) -> None:
         """Reset an internal employee's password; DMS mails it to the address it stores."""
-        self._call("GET", f"/bas-baseapi/pc/user-info/resetPwd/{user_id_str}")
+        self._call("GET", f"/bas-baseapi/pc/user-info/resetPwd/{user_id_str}", retry_limited=1)

@@ -40,6 +40,7 @@ class Config:
     dms_username: str = ""
     dms_password: str = ""
     dms_keepalive_s: int = 600
+    dms_rate_limit_wait_s: float = 30
     owner_open_id: str = ""
     done_emoji: str = "DONE"
     rate_limit_count: int = 30
@@ -62,6 +63,7 @@ class Config:
             dms_username=os.getenv("DMS_USERNAME", ""),
             dms_password=os.getenv("DMS_PASSWORD", ""),
             dms_keepalive_s=int(os.getenv("DMS_KEEPALIVE_S", "600")),
+            dms_rate_limit_wait_s=float(os.getenv("DMS_RATE_LIMIT_WAIT_S", "30")),
             owner_open_id=os.getenv("OWNER_OPEN_ID", ""),
             done_emoji=os.getenv("DONE_EMOJI", "DONE"),
             rate_limit_count=int(os.getenv("RATE_LIMIT_COUNT", "30")),

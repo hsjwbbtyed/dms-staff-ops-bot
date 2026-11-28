@@ -13,7 +13,7 @@ def main() -> None:
         raise SystemExit("LARK_APP_ID / LARK_APP_SECRET not set (copy .env.example to .env and load it)")
     tokens = (StaticTokenProvider(cfg.dms_token) if cfg.dms_token
               else LoginTokenProvider(cfg.dms_username, cfg.dms_password))
-    dms = DmsClient(cfg.dms_base_url, cfg.dms_auth_tag, tokens)
+    dms = DmsClient(cfg.dms_base_url, cfg.dms_auth_tag, tokens, rate_limit_wait_s=cfg.dms_rate_limit_wait_s)
     logging.info("starting: status(enabled=%s dry_run=%s) reset(enabled=%s dry_run=%s internal=%s)",
                  cfg.status.enabled, cfg.status.dry_run, cfg.reset.enabled, cfg.reset.dry_run,
                  cfg.internal_enabled)

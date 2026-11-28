@@ -97,11 +97,12 @@ sqlite3 audit.db "select ts,feature,event,target_user_no,detail from audit order
 | `STATUS_*` / `RESET_*` | 各功能的 `ENABLED`、`DRY_RUN`（默认 true）、`ALLOWED_CHAT_IDS`、`ALLOWED_OPEN_IDS`（空 = 群内任何人） |
 | `RESET_EMAIL_DOMAINS` | 重置密码时，为提问人查到的邮箱必须属于这些域名 |
 | `INTERNAL_ENABLED` | 是否允许重置**内部员工**密码（默认 `false`）。按提问人工号查邮箱不受此开关影响 |
+| `DMS_RATE_LIMIT_WAIT_S` | 重置时遇到 DMS 限流（1100020）会等待该秒数（默认 30）后自动重试 1 次；仍被限流才回复「请稍后再试」。抓包显示间隔约 23 秒后可成功，准确窗口未知 |
 | `OWNER_OPEN_ID` | 异常、token 失效的接收人 |
 | `RATE_LIMIT_*` | 每人每时间窗口的最大次数 |
 
 ## 待办 / 待确认
-- 内部员工重置后，DMS 是否真的把新密码发到其系统邮箱（`type:"1"` 的含义）：用测试账号实测一次后再设 `INTERNAL_ENABLED=true`
+- 内部员工重置：已实测，被重置员工本人的系统邮箱收到邮件且可登录。可按需设 `INTERNAL_ENABLED=true`
 - 内部员工按手机号搜索：请求体里有 `phoneNumber` 字段，抓包里已用过，但需用真实号码再确认结果
 - 登录自动化（密码前端加密 + 偶发验证码）未实现，暂用 `DMS_TOKEN`
 - Lark 权限名与 `employee_no` 可读性需联调确认
