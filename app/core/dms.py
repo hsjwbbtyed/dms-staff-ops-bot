@@ -6,7 +6,11 @@ External staff (HAR-verified):
   POST /bas-baseapi/pc/user-info/externalStaffUserUpdate             save the 修改 dialog
   GET  /bas-baseapi/pc/user-info/resetPwd/{userIdStr}                reset password
   POST /bas-baseapi/pc/user-info/sendUserPwd                         email it {email, userId}
-Internal staff (内部员工管理 tab): endpoints NOT captured yet -> DmsNotSupported (see TODO).
+Internal staff (内部员工管理 tab, HAR-verified):
+  POST /bas-baseapi/pc/user-info/internalStaffUserPage/desensitize   search (jobNumber / phoneNumber, userType "00")
+  POST /bas-baseapi/pc/user-info/getUserDetail                       same as external: full record incl. email
+  GET  /bas-baseapi/pc/user-info/resetPwd/{userIdStr}                reset; no sendUserPwd call is made, DMS mails
+                                                                     the stored address itself (to confirm in testing)
 
 status: "0" = 在职, "1" = 离职.  Auth: `Authorization: Bearer <JWT>` + static `auth-tag-x`.
 """
@@ -56,6 +60,7 @@ class Staff:
     group_names: str
     post_name: str
     status: str
+    job_number: str = ""
 
 
 class TokenProvider(Protocol):
@@ -148,16 +153,29 @@ class DmsClient:
     def keepalive(self) -> None:
         self._call("GET", "/system/config/configKey/base.area.code.list")
 
-    # -- external staff --------------------------------------------------
+    # -- search ----------------------------------------------------------
+    @staticmethod
+    def _staff(r: dict, kind: str) -> Staff:
+        return Staff(kind=kind, user_id_str=r["userIdStr"], user_no=str(r.get("userNo", "")),
+                     name_masked=r.get("userName") or "", phone_masked=r.get("phoneNumber") or "",
+                     group_names=r.get("groupNames") or "", post_name=r.get("postName") or "",
+                     status=str(r.get("status", "")), job_number=r.get("jobNumber") or "")
+
     def search_external_by_phone(self, phone: str) -> list[Staff]:
         body = self._call("POST", "/bas-baseapi/pc/user-info/externalStaffUserPage/desensitize",
                           json={"exactUserName": "", "phoneNumber": phone, "userType": "01",
                                 "pageNum": 1, "pageSize": 10})
-        records = (body.get("data") or {}).get("records") or []
-        return [Staff(kind=EXTERNAL, user_id_str=r["userIdStr"], user_no=str(r.get("userNo", "")),
-                      name_masked=r.get("userName") or "", phone_masked=r.get("phoneNumber") or "",
-                      group_names=r.get("groupNames") or "", post_name=r.get("postName") or "",
-                      status=str(r.get("status", ""))) for r in records]
+        return [self._staff(r, EXTERNAL) for r in (body.get("data") or {}).get("records") or []]
+
+    def _search_internal(self, **filters: str) -> list[Staff]:
+        payload = {"userNo": "", "jobNumber": "", "userName": "", "phoneNumber": "", "postId": "",
+                   "status": "", "userType": "00", "userMold": "", "pageNum": 1, "pageSize": 10}
+        payload.update(filters)
+        body = self._call("POST", "/bas-baseapi/pc/user-info/internalStaffUserPage/desensitize", json=payload)
+        return [self._staff(r, INTERNAL) for r in (body.get("data") or {}).get("records") or []]
+
+    def search_internal_by_phone(self, phone: str) -> list[Staff]:
+        return self._search_internal(phoneNumber=phone)
 
     def get_detail(self, user_id_str: str) -> dict:
         body = self._call("POST", "/bas-baseapi/pc/user-info/getUserDetail",
@@ -177,14 +195,24 @@ class DmsClient:
         self._call("POST", "/bas-baseapi/pc/user-info/sendUserPwd",
                    json={"email": email, "userId": user_id_str})
 
-    # -- internal staff (TODO: capture a HAR of the 内部员工管理 tab) ------
-    def search_internal_by_phone(self, phone: str) -> list[Staff]:
-        raise DmsNotSupported(None, "internal staff search not captured yet")
-
+    # -- internal staff --------------------------------------------------
     def find_internal_email_by_employee_no(self, employee_no: str) -> str | None:
-        """Look up an internal employee by Lark 工号 and return the email stored in DMS."""
-        raise DmsNotSupported(None, "internal staff lookup by employee no not captured yet")
+        """Lark employee_no (e.g. GL700509) -> DMS internal staff jobNumber -> email.
+
+        DMS search is a fuzzy match, so we only accept a record whose jobNumber equals the
+        employee_no exactly (case-insensitive) and who is still active. None if not found."""
+        want = employee_no.strip().upper()
+        if not want:
+            return None
+        exact = [c for c in self._search_internal(jobNumber=want) if c.job_number.strip().upper() == want]
+        if not exact:
+            return None
+        if len(exact) > 1:
+            raise DmsError(None, f"{len(exact)} internal staff share jobNumber {want}")
+        if exact[0].status != ACTIVE:
+            return None
+        return (self.get_detail(exact[0].user_id_str).get("email") or "").strip() or None
 
     def reset_internal(self, user_id_str: str) -> None:
-        """Reset an internal employee's password; DMS mails it to the stored address."""
-        raise DmsNotSupported(None, "internal staff reset not captured yet")
+        """Reset an internal employee's password; DMS mails it to the address it stores."""
+        self._call("GET", f"/bas-baseapi/pc/user-info/resetPwd/{user_id_str}")

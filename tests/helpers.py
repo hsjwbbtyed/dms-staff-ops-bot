@@ -15,7 +15,9 @@ DETAIL = {"userId": 1, "userMold": "0", "userNo": "1", "userName": "A B", "phone
 class FakeDms:
     """Stateful fake of the external-staff DMS endpoints (shapes from a real HAR)."""
 
-    def __init__(self, records=1, status="0", update_works=True, phone="7725550001"):
+    def __init__(self, records=1, status="0", update_works=True, phone="7725550001", internal=None):
+        # internal: list of dicts {jobNumber, userIdStr, status, email, phone}
+        self.internal = internal or []
         self.detail = dict(DETAIL, status=status, phoneNumber=phone)
         self.records, self.update_works = records, update_works
         self.updates, self.resets, self.sends, self.calls = [], [], [], 0
@@ -23,12 +25,26 @@ class FakeDms:
     def handler(self, req: httpx.Request):
         self.calls += 1
         path = req.url.path
-        if path.endswith("/desensitize"):
+        if path.endswith("/externalStaffUserPage/desensitize"):
             recs = [{"userIdStr": f"E{i}", "userNo": "1", "userName": "*** Hill", "phoneNumber": "772***0001",
                      "groupNames": "G", "postName": "Driver", "status": self.detail["status"]}
                     for i in range(self.records)]
             return httpx.Response(200, json={"code": 200, "data": {"records": recs}})
+        if path.endswith("/internalStaffUserPage/desensitize"):
+            body = json.loads(req.content)
+            assert body["userType"] == "00"
+            recs = [{"userIdStr": i["userIdStr"], "userNo": "9", "userName": "*** Lee", "jobNumber": i["jobNumber"],
+                     "groupNames": "HQ", "postName": "IT", "status": i["status"]}
+                    for i in self.internal
+                    if (not body["jobNumber"] or body["jobNumber"] in i["jobNumber"])        # fuzzy like DMS
+                    and (not body["phoneNumber"] or body["phoneNumber"] == i["phone"])]
+            return httpx.Response(200, json={"code": 200, "data": {"records": recs}})
         if path.endswith("/getUserDetail"):
+            uid = json.loads(req.content)["userIdStr"]
+            for i in self.internal:
+                if i["userIdStr"] == uid:
+                    return httpx.Response(200, json={"code": 200, "data": dict(
+                        DETAIL, userId=9, userNo="9", status=i["status"], email=i["email"], phoneNumber=i["phone"])})
             return httpx.Response(200, json={"code": 200, "data": self.detail})
         if path.endswith("/externalStaffUserUpdate"):
             body = json.loads(req.content)

@@ -19,9 +19,9 @@ Lark 群机器人：在群里 @ 它，完成 DMS 员工的日常运维操作。�
 - 异常（多条匹配、详情手机号不符、保存后状态没变、DMS 报错、token 失效、邮箱查不到）：群里回「已转人工」，同时私信 `OWNER_OPEN_ID` 详情。
 
 **重置密码的邮箱规则**
-- 外部员工：不在 Lark 群里，通常由内部同事代问。bot 取**提问人**的 Lark 工号（`employee_no`）→ 到 DMS「内部员工管理」查该工号对应的邮箱 → 填入 DMS 重置所需的邮箱框。邮箱永远不取自消息文本，且须在 `RESET_EMAIL_DOMAINS` 内。
-- 内部员工：由 DMS 直接发到系统里已存的邮箱。
-- 只有发起人本人能点确认；同一张卡片只执行一次；非在职员工不重置。
+- 外部员工：不在 Lark 群里，通常由内部同事代问。bot 取**提问人**的 Lark 工号（`employee_no`，如 `GL700509`，在 Lark 头像 → 个人资料里可见）→ 到 DMS「内部员工管理」按 `jobNumber` 查（DMS 搜索是模糊匹配，所以只接受**完全相同**、忽略大小写、且在职的记录）→ 读取其邮箱填入 DMS 重置所需的邮箱框。邮箱永远不取自消息文本，且须在 `RESET_EMAIL_DOMAINS` 内。
+- 内部员工：只调用 DMS 的重置接口，由 DMS 发到系统里已存的邮箱（抓包里内部重置没有单独的发送步骤）。
+- 只有发起人本人能点确认；同一张卡片只执行一次；非在职员工不重置；搜索结果会再用详情里的完整手机号核对一次，防止模糊匹配到别人。
 
 **审计**：每次操作写入 SQLite `audit` 表（`feature` 列区分功能）。写 DMS **之前**先记 `attempt`，之后记 `ok`；审计写不进去则不改 DMS。手机号、邮箱脱敏，记录发起人、群、消息 ID、工号、前后状态、是否 dry run。
 
@@ -35,7 +35,7 @@ app/
   bot.py                Lark 事件、确认卡片回调、异常转 owner
   core/                 共用：dms.py（请求 / 登录 / 保活）、lark.py、security.py、audit.py、outcome.py
   features/             status.py（在职状态）、reset_pwd.py（重置密码）
-tests/                  27 个单测，DMS 响应格式取自真实 HAR
+tests/                  33 个单测，DMS 响应格式取自真实 HAR
 ```
 
 加新功能（如改手机号）：新建 `features/xxx.py`，在 `config.py` 加一组 `XXX_*` 开关，在 `router.py` 加关键词，在 `bot.py` 分发。
@@ -47,10 +47,11 @@ tests/                  27 个单测，DMS 响应格式取自真实 HAR
 | 用途 | 请求 | 状态 |
 |---|---|---|
 | 搜索外部员工 | `POST /bas-baseapi/pc/user-info/externalStaffUserPage/desensitize` | HAR 已验证 |
-| 员工详情 | `POST /bas-baseapi/pc/user-info/getUserDetail` `{userIdStr}` | HAR 已验证 |
+| 搜索内部员工 | `POST /bas-baseapi/pc/user-info/internalStaffUserPage/desensitize`（`userType:"00"`，按 `jobNumber` 或 `phoneNumber`） | HAR 已验证 |
+| 员工详情（内外部通用，含完整邮箱） | `POST /bas-baseapi/pc/user-info/getUserDetail` `{userIdStr}`；带 `/desensitize` 的版本邮箱是打码的，不能用 | HAR 已验证 |
 | 保存（改状态） | `POST /bas-baseapi/pc/user-info/externalStaffUserUpdate`，整条记录回传，仅改 `status` | HAR 已验证 |
-| 重置 / 发送密码 | `GET .../resetPwd/{userIdStr}`、`POST .../sendUserPwd {email,userId}` | 来自旧版抓包 |
-| **内部员工**：搜索、按工号查邮箱、重置 | — | **未抓包，代码里抛 `DmsNotSupported`，触发时转人工** |
+| 重置密码（外部） | `GET .../resetPwd/{userIdStr}` 然后 `POST .../sendUserPwd {email,userId}` | 来自旧版抓包 |
+| 重置密码（内部） | `GET .../resetPwd/{userIdStr}`，返回 `{userId, type:"1"}`；DMS 对短时间重复请求返回 `1100020 请求频繁` | HAR 已验证（发信行为待实测） |
 
 改状态时保存前后各读一次详情，确认状态确实变了。
 
@@ -95,12 +96,13 @@ sqlite3 audit.db "select ts,feature,event,target_user_no,detail from audit order
 |---|---|
 | `STATUS_*` / `RESET_*` | 各功能的 `ENABLED`、`DRY_RUN`（默认 true）、`ALLOWED_CHAT_IDS`、`ALLOWED_OPEN_IDS`（空 = 群内任何人） |
 | `RESET_EMAIL_DOMAINS` | 重置密码时，为提问人查到的邮箱必须属于这些域名 |
-| `INTERNAL_ENABLED` | 内部员工支持，接口抓包前保持 `false` |
+| `INTERNAL_ENABLED` | 是否允许重置**内部员工**密码（默认 `false`）。按提问人工号查邮箱不受此开关影响 |
 | `OWNER_OPEN_ID` | 异常、token 失效的接收人 |
 | `RATE_LIMIT_*` | 每人每时间窗口的最大次数 |
 
 ## 待办 / 待确认
-- 抓包「内部员工管理」：搜索、按工号查邮箱、重置密码，实现 `core/dms.py` 中三个 `DmsNotSupported` 方法后设 `INTERNAL_ENABLED=true`
+- 内部员工重置后，DMS 是否真的把新密码发到其系统邮箱（`type:"1"` 的含义）：用测试账号实测一次后再设 `INTERNAL_ENABLED=true`
+- 内部员工按手机号搜索：请求体里有 `phoneNumber` 字段，抓包里已用过，但需用真实号码再确认结果
 - 登录自动化（密码前端加密 + 偶发验证码）未实现，暂用 `DMS_TOKEN`
-- 确认 Lark 权限名与 `employee_no` 可读
+- Lark 权限名与 `employee_no` 可读性需联调确认
 - 旧版只做重置的 `audit.db` 可直接沿用，首次启动自动补列

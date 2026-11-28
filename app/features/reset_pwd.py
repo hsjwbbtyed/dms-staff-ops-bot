@@ -4,7 +4,7 @@ Two cases, same command `重置 <手机号>`:
   external staff -> password mailed to the REQUESTER: requester's Lark employee_no is looked up
                     among DMS internal staff, and that email goes into DMS's email box.
                     (External staff are not in the Lark group; an internal colleague asks for them.)
-  internal staff -> DMS mails the new password to the email it already stores.
+  internal staff -> resetPwd only; DMS mails the new password to the email it already stores.
 The email is never taken from message text. Two steps: prepare() -> confirm card -> execute().
 """
 from __future__ import annotations
@@ -14,7 +14,7 @@ from typing import Callable
 
 from ..core.audit import Audit
 from ..core.dms import (ACTIVE, EXTERNAL, INTERNAL, DmsAuthError, DmsClient, DmsError,
-                        DmsNotSupported, DmsRateLimited, Staff)
+                        DmsNotSupported, DmsRateLimited, Staff, same_phone)
 from ..core.outcome import CONFIRM, DENIED, DONE, DRY, ESCALATE, INVALID, NOTFOUND, Ctx, Outcome
 from ..core.security import email_allowed, mask_email, validate_phone
 
@@ -63,6 +63,12 @@ class ResetService:
                 self.audit.log(event="not_active", target_kind=staff.kind,
                                target_user_no=staff.user_no, **base)
                 return Outcome(DENIED, f"工号 {staff.user_no} 当前不是在职状态，不能重置密码。"), None
+            # The search may be fuzzy: confirm the unmasked phone on the record really matches.
+            if not same_phone(self.dms.get_detail(staff.user_id_str).get("phoneNumber", ""), phone):
+                reason = "详情中的手机号与查询手机号不一致"
+                self.audit.log(event="escalate", target_kind=staff.kind, target_user_no=staff.user_no,
+                               detail=reason, **base)
+                return Outcome(ESCALATE, f"{reason}，已转人工处理。", reason), None
             self.audit.log(event="search", target_kind=staff.kind, target_user_no=staff.user_no, **base)
             return Outcome(CONFIRM, ""), staff
         except Exception as e:  # noqa: BLE001

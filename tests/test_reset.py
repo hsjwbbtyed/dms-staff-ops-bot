@@ -1,7 +1,6 @@
 import pytest
 
 from app.core.audit import Audit
-from app.core.dms import DmsNotSupported
 from app.core.outcome import CONFIRM, DENIED, DONE, DRY, ESCALATE, INVALID, NOTFOUND, Ctx
 from app.features.reset_pwd import ResetService
 from tests.helpers import FakeDms
@@ -49,11 +48,57 @@ def test_external_reset_unresolvable_email_escalates_and_never_resets(tmp_path, 
     assert fake.resets == [] and fake.sends == []
 
 
-def test_internal_endpoints_not_captured_yet_escalate(tmp_path):
-    fake = FakeDms()
-    svc = ResetService(fake.client(), Audit(str(tmp_path / "a.db")), dry_run=False, internal_enabled=True,
-                       email_domains=[], employee_no_of=lambda o: "E100")
-    out = svc.execute("internal", "I1", "9", "7725550001", CTX)
-    assert out.kind == ESCALATE and "尚未接入" in out.text
-    with pytest.raises(DmsNotSupported):
-        svc.dms.find_internal_email_by_employee_no("E100")
+STAFF = dict(jobNumber="GL700509", userIdStr="I1", status="0", email="me@gofo.com", phone="8575550009")
+
+
+def real(tmp_path, fake, internal=True):
+    """ResetService wired to the real DmsClient internal methods (no monkeypatching)."""
+    return ResetService(fake.client(), Audit(str(tmp_path / "a.db")), dry_run=False, internal_enabled=internal,
+                        email_domains=["gofo.com"], employee_no_of=lambda o: "GL700509")
+
+
+def test_email_lookup_by_employee_no_exact_match_only(tmp_path):
+    dms = FakeDms(internal=[STAFF, dict(STAFF, jobNumber="GL7005091", userIdStr="I2", email="x@gofo.com")]).client()
+    assert dms.find_internal_email_by_employee_no("GL700509") == "me@gofo.com"      # fuzzy hit ignored
+    assert dms.find_internal_email_by_employee_no("gl700509") == "me@gofo.com"      # case-insensitive
+    assert dms.find_internal_email_by_employee_no("GL700") is None                  # no partial match
+    assert dms.find_internal_email_by_employee_no("") is None
+
+
+def test_email_lookup_rejects_inactive_and_duplicates(tmp_path):
+    assert FakeDms(internal=[dict(STAFF, status="1")]).client().find_internal_email_by_employee_no("GL700509") is None
+    dup = FakeDms(internal=[STAFF, dict(STAFF, userIdStr="I2")]).client()
+    with pytest.raises(Exception, match="share jobNumber"):
+        dup.find_internal_email_by_employee_no("GL700509")
+
+
+def test_external_reset_end_to_end_with_real_lookup(tmp_path):
+    fake = FakeDms(internal=[STAFF])
+    out = real(tmp_path, fake).execute("external", "E0", "1", "7725550001", CTX)
+    assert out.kind == DONE and fake.sends == [{"email": "me@gofo.com", "userId": "E0"}]
+
+
+def test_external_reset_requester_not_in_dms_escalates(tmp_path):
+    fake = FakeDms(internal=[])
+    assert real(tmp_path, fake).execute("external", "E0", "1", "7725550001", CTX).kind == ESCALATE
+    assert fake.resets == []
+
+
+def test_internal_prepare_and_reset_has_no_send_step(tmp_path):
+    fake = FakeDms(records=0, internal=[STAFF])
+    svc = real(tmp_path, fake)
+    out, staff = svc.prepare("8575550009", None, CTX)
+    assert out.kind == CONFIRM and staff.kind == "internal" and staff.user_id_str == "I1"
+    done = svc.execute("internal", "I1", "9", "8575550009", CTX)
+    assert done.kind == DONE and fake.resets == ["I1"] and fake.sends == []
+
+
+def test_internal_search_off_by_default_and_ambiguity(tmp_path):
+    assert real(tmp_path, FakeDms(records=0, internal=[STAFF]), internal=False).prepare("8575550009", None, CTX)[0].kind == NOTFOUND
+    both = FakeDms(records=1, phone="8575550009", internal=[STAFF])        # same phone in external AND internal
+    assert real(tmp_path, both).prepare("8575550009", None, CTX)[0].kind == ESCALATE
+
+
+def test_prepare_rejects_fuzzy_phone_mismatch(tmp_path):
+    fake = FakeDms(phone="7725559999")        # search returns a record whose real phone differs
+    assert make(tmp_path, fake).prepare("7725550001", None, CTX)[0].kind == ESCALATE
