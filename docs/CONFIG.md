@@ -1,0 +1,118 @@
+# 配置清单（环境变量）
+
+> **注意：本文档描述的是 `merge-staff-ops` 分支的配置项。** `main` 还没有合并这些功能，下面的 `RESET_*`、`STATUS_*`、`OWNER_OPEN_ID`、`DMS_USERNAME`/`DMS_PASSWORD`、操作日志等变量和功能在 `main` 上**不生效**；`main` 实际使用的变量见仓库根目录的 `.env.example`。合并之后本文档才与 `main` 一致。
+
+本文件只列变量名、含义和示例占位，**不含任何真实值**。真实值放在运行环境的环境变量里，不要提交到仓库。
+变量由 `app/config.py` 读取；`main.py` 启动时会读本地 `.env`（仅作开发便利，**真实环境变量优先**）。
+改完环境变量后，已运行的会话/进程不会生效，需要重启进程（云端环境则新开会话）。
+
+标记：🔒 = 密钥，请用平台的 Secrets 功能保存。
+
+## 1. 飞书应用（必填）
+
+| 变量 | 说明 |
+|---|---|
+| 🔒 `LARK_APP_ID` | 开放平台 → 应用 → 凭证与基础信息 |
+| 🔒 `LARK_APP_SECRET` | 同上 |
+| `LARK_DOMAIN` | `feishu` = open.feishu.cn；`lark` = open.larksuite.com。**必须与应用所在的开放平台一致**，否则鉴权失败（见下方说明） |
+
+> 判断方法：用你登录开放平台创建应用时的网址。`open.feishu.cn` 填 `feishu`，`open.larksuite.com` 填 `lark`。
+> 产品都叫 Lark / 飞书，用户在界面里看到的名字不决定填哪个，**应用注册在哪个开放平台才决定**。
+>
+> 实测（本仓库的应用，注册在 open.feishu.cn）：普通 HTTP 接口（取 token、读用户）两个域名都能通，
+> 但**长连接接收消息只有 `feishu` 能建立**，填 `lark` 会报 `1000040351 Incorrect domain name`，
+> 机器人收不到任何消息。所以长连接模式下必须填应用注册所在的域名。
+
+飞书应用需要：
+- 机器人能力；事件与回调订阅方式选**长连接**，订阅 `im.message.receive_v1`，回调订阅 `card.action.trigger`。
+- 权限：`im:message.group_at_msg`、`im:message:send_as_bot`、`contact:user.base:readonly`（读取姓名，用于转人工通知）。
+- 改动后需**创建版本并发布**才生效。
+
+## 2. DMS 认证（必填，二选一）
+
+| 变量 | 说明 |
+|---|---|
+| `DMS_BASE_URL` | 默认 `https://dms.gofoexpress.com/prod-api`，一般不用动 |
+| `DMS_AUTH_TAG` | 静态请求头 `auth-tag-x`，默认 `unauthorized` |
+| 🔒 `DMS_TOKEN` | 开发用：从已登录浏览器复制的 Bearer token（不带 `Bearer ` 前缀），**会过期** |
+| 🔒 `DMS_USERNAME` / 🔒 `DMS_PASSWORD` | 专用账号，启用自动登录（无头浏览器）。同时设了 `DMS_TOKEN` 时先用 token，过期后自动登录 |
+| `DMS_LOGIN_URL` | 默认 `https://dms.gofoexpress.com/login` |
+| `DMS_KEEPALIVE_S` | 保活间隔秒数，默认 `600`，`0` 关闭 |
+| `DMS_RATE_LIMIT_WAIT_S` | DMS 返回 1100020（请求频繁）时重试前等待秒数，默认 `30` |
+
+## 3. 密码重置功能（必填）
+
+| 变量 | 说明 |
+|---|---|
+| `RESET_ENABLED` | 默认 `true` |
+| `RESET_DRY_RUN` | `true` 只预览不写 DMS；`false` 真的重置。默认 `true`。上线前确认 |
+| `RESET_ALLOWED_CHAT_IDS` | 允许使用的会话 chat_id，逗号分隔。**为空则全部拒绝**，并回复当前 chat_id 供配置 |
+| `RESET_ALLOWED_OPEN_IDS` | 可选，限定谁能发起；空 = 允许会话里的所有人 |
+| `RESET_EMAIL_DOMAINS` | 新密码邮箱的域名白名单，例如 `example.com` |
+| `RESET_EMAIL_MAP` | `open_id=邮箱`，逗号分隔。**配置后是发起人邮箱的唯一来源**；不在名单里的人被拒绝并转人工 |
+| `OWNER_OPEN_ID` | 转人工通知、DMS 保活失败通知发给谁（open_id） |
+| `INTERNAL_ENABLED` | 内部员工重置，默认 `false` |
+
+`RESET_EMAIL_MAP` 与 `OWNER_OPEN_ID` 含个人标识，不要提交到仓库。
+
+### 两种指令
+
+- `重置 <手机号>`：新密码发到发起人**自己**的邮箱，来源见上面的 `RESET_EMAIL_MAP`。
+- `重置 <手机号> <邮箱>` 或 `reset <手机号> <邮箱>`：新密码发到**指令里指定的邮箱**（仅外部员工；大小写、空格不敏感，邮箱统一转小写，手机号与邮箱顺序不限）。
+  触发词：`重置`、`重置密码`、`密码重置`、`重设`、`重设密码`、`reset`、`reset password`、`reset pwd`、`resetpwd`。
+  确认卡片会显示完整的目标邮箱，点确认才执行。
+
+指令里的邮箱必须在 `RESET_EMAIL_DOMAINS` 的域名内，否则拒绝；确认时再校验一次。
+**`RESET_EMAIL_DOMAINS` 为空 = 不限制域名**，任何地址都能收到新密码，生产环境请务必设置。
+谁能发起由 `RESET_ALLOWED_CHAT_IDS` / `RESET_ALLOWED_OPEN_IDS` 控制；`RESET_ALLOWED_OPEN_IDS` 为空表示群里所有人都能发起。
+
+## 4. 状态变更功能（合并自 status bot）
+
+| 变量 | 说明 |
+|---|---|
+| `STATUS_ENABLED` | 默认 `true` |
+| `STATUS_DRY_RUN` | 默认 `true`，只预览不写 |
+| `STATUS_ALLOWED_CHAT_IDS` / `STATUS_ALLOWED_OPEN_IDS` | 同上，独立于重置功能的白名单 |
+
+## 5. 通用
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `RATE_LIMIT_COUNT` / `RATE_LIMIT_WINDOW_S` | `30` / `3600` | 每人在窗口内的次数上限 |
+| `AUDIT_DB_PATH` | `audit.db` | SQLite 审计库。云端临时容器回收后会丢，需要长期保留时放持久化位置 |
+| `DONE_EMOJI` | `DONE` | 处理成功后给原消息加的表情 |
+
+## 6. 最小可运行示例（占位）
+
+```
+LARK_APP_ID=cli_xxxxxxxx
+LARK_APP_SECRET=<secret>
+LARK_DOMAIN=feishu
+DMS_TOKEN=<token>
+RESET_ALLOWED_CHAT_IDS=oc_xxxxxxxx
+RESET_EMAIL_DOMAINS=example.com
+RESET_EMAIL_MAP=ou_xxxxxxxx=name@example.com
+OWNER_OPEN_ID=ou_xxxxxxxx
+RESET_DRY_RUN=true
+```
+
+先用 `RESET_DRY_RUN=true` 验证流程，再改 `false`。
+
+## 7. 操作日志（审计库）
+
+每条指令的每个步骤（搜索、尝试、成功、拒绝、转人工）都会写入 SQLite（`AUDIT_DB_PATH`），同时打到进程日志。字段：
+
+| 字段 | 来源 |
+|---|---|
+| 时间 `ts` | 写入时间，**UTC** |
+| 飞书 id `requester_open_id` | 消息事件 |
+| 名字 `requester_name` | 飞书通讯录，需要 `contact:user.base:readonly` |
+| 工号 `requester_employee_no` | 飞书通讯录的 `employee_no`。**需要读取工号的权限，未开通时为空**（只要能读到就自动填） |
+| 群 `chat_id` / `chat_name` | 消息事件 / 飞书群信息；私聊的群名显示为“私聊” |
+| 目标员工工号、脱敏手机号、脱敏邮箱、结果 | 重置流程本身 |
+
+名字、群名查询有 1 小时缓存，查询失败不会影响指令执行，只是对应字段为空。查看最近记录：
+
+```
+python -m app.oplog 50
+```
