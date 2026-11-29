@@ -42,3 +42,18 @@ def test_email_digits_do_not_leak_into_phone_and_mention_survives():
     assert route("@_user_1 reset 1121202600").email == ""          # no email -> old behaviour
     assert route("@_user_1 重置 1121202600").email == ""
     assert route("@_user_1 重置 1121202600 b@gofo.com").email == "b@gofo.com"
+
+
+def test_reset_synonyms_with_email_any_order():
+    for word in ("重置", "重置密码", "密码重置", "重设", "重设密码", "reset", "RESET", "Reset Password",
+                 "reset pwd", "resetpwd", "ResetPWD"):
+        for text in (f"@_user_1 {word} 1121202600 a@gofo.com", f"@_user_1 {word}  a@gofo.com   1121202600",
+                     f"@_user_1 1121202600 a@gofo.com {word}"):
+            r = route(text)
+            assert r and (r.feature, r.phone, r.email) == (RESET, "1121202600", "a@gofo.com"), text
+
+
+def test_synonyms_do_not_break_other_routing():
+    assert route("@_user_1 重置密码 离职 1121202600") is None          # still ambiguous
+    assert route("@_user_1 离职 1121202600").feature == STATUS
+    assert route("@_user_1 presetting 1121202600") is None             # "reset" inside a word is not a command
