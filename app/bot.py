@@ -25,12 +25,15 @@ from lark_oapi.event.callback.model.p2_card_action_trigger import (
 
 from .config import Config
 from .dms import DmsClient, DmsError, DmsRateLimited, Staff
+from .provision import (PDA_TAB, PERMISSIONS, is_provision_request, parse_request,
+                        provision_card, resolve_menus)
 from .security import (Audit, RateLimiter, check_access, email_allowed, extract_phone,
                        mask_email, mask_phone)
 
 log = logging.getLogger(__name__)
 
-HELP = "用法：@我 重置 <手机号>，例如：@我 重置 2562778382"
+HELP = ("用法：@我 重置 <手机号>，例如：@我 重置 2562778382\n"
+        "开临时工/虚拟号：@我 帮忙开一个DEN01的虚拟号，功能需要站点签入、签到签退…")
 
 
 class ResetBot:
@@ -92,6 +95,9 @@ class ResetBot:
                 return self._reply(message_id, denied)
 
             phone = extract_phone(text)
+            if is_provision_request(text):
+                req = parse_request(text, phone)
+                return self._send_chat(chat_id, "interactive", provision_card(req, open_id))
             if not phone:
                 return self._reply(message_id, HELP)
 
@@ -146,13 +152,27 @@ class ResetBot:
         def toast(kind: str, text: str) -> P2CardActionTriggerResponse:
             return P2CardActionTriggerResponse({"toast": {"type": kind, "content": text}})
 
-        if value.get("act") != "reset":
+        if value.get("act") not in ("reset", "provision"):
             return toast("error", "未知操作")
         if clicker != value.get("requester"):
             return toast("error", "只有发起人本人可以确认。")
         denied = check_access(self.cfg, chat_id, clicker)
         if denied:
             return toast("error", denied)
+
+        if value["act"] == "provision":
+            form = dict(getattr(ev.action, "form_value", None) or {})
+            if not (form.get("name") and form.get("phone") and form.get("org") and form.get("perms")):
+                return toast("error", "请填写完整：姓名、手机号、组织、权限。")
+            if not self.limiter.allow(clicker):
+                return toast("error", "操作过于频繁，请稍后再试。")
+            key = f"{message_id}:provision"
+            with self._done_lock:
+                if key in self._done:
+                    return toast("info", "已处理过，请勿重复提交。")
+                self._done.add(key)
+            self._pool.submit(self._do_provision, chat_id, clicker, form)
+            return toast("info", "处理中，结果稍后在群里通知。")
 
         key = f"{message_id}:{value['uid']}"
         with self._done_lock:
@@ -192,6 +212,59 @@ class ResetBot:
             self.audit.log(requester=requester, chat_id=chat_id, event="reset_error",
                            email=email, phone=phone, target_user_no=user_no, detail=str(e))
             self._send_chat(chat_id, "text", {"text": f"{mention} 重置失败，请联系管理员（不要重复点击）。"})
+
+    def _do_provision(self, chat_id: str, requester: str, form: dict) -> None:
+        name, org = str(form["name"]).strip(), str(form["org"]).strip()
+        phone = "".join(c for c in str(form["phone"]) if c.isdigit())
+        perms = [p for p in form["perms"] if p in PERMISSIONS]
+        mention = f'<at user_id="{requester}"></at>'
+        email = ""
+
+        def say(text: str) -> None:
+            self._send_chat(chat_id, "text", {"text": f"{mention} {text}"})
+        try:
+            email = self._get_email(requester) or ""
+            if not email:
+                return say("读取不到你的邮箱，无法创建。请联系管理员。")
+            if not email_allowed(self.cfg, email):
+                return say("你的邮箱域名不在允许范围内。")
+            if not 7 <= len(phone) <= 15 or not perms:
+                return say("手机号或权限无效，请重新发起。")
+
+            org_id = self.dms.find_org_id(org)
+            if org_id is None:
+                return say(f"DMS 组织树里找不到「{org}」，请核对后重新发起。")
+            if self.dms.find_internal_by_phone(phone):
+                self.audit.log(requester=requester, chat_id=chat_id, event="provision_dup", phone=phone)
+                return say(f"手机号 {mask_phone(phone)} 已存在账号，未重复创建。")
+
+            self.dms.create_temp_worker(name=name, phone=phone, org_id=org_id, email=email)
+            self.audit.log(requester=requester, chat_id=chat_id, event="provision_created",
+                           email=email, phone=phone, detail=f"org={org} perms={perms}")
+            matches = self.dms.find_internal_by_phone(phone)
+            if len(matches) != 1:
+                return say(f"账号已创建，但按手机号检索到 {len(matches)} 条，未分配权限，请人工处理。")
+            uid = matches[0].user_id_str
+
+            checked, half, missing = resolve_menus(self.dms.get_menu_tree(uid, PDA_TAB), perms)
+            if missing:
+                self.audit.log(requester=requester, chat_id=chat_id, event="provision_menu_missing",
+                               phone=phone, detail=",".join(missing))
+                return say(f"账号已创建（工号 {matches[0].user_no}），但{PDA_TAB}菜单里找不到：{'、'.join(missing)}。"
+                           "未分配任何权限，请人工处理。")
+            self.dms.assign_menus(uid, PDA_TAB, checked, half)
+            self.dms.reset_and_send(uid, email)      # initial password -> requester's mailbox
+            self.audit.log(requester=requester, chat_id=chat_id, event="provision_ok", email=email,
+                           phone=phone, target_user_no=matches[0].user_no, detail=f"perms={perms}")
+            say(f"已创建临时工 {name}（工号 {matches[0].user_no}，{mask_phone(phone)}），"
+                f"已分配{PDA_TAB}权限：{'、'.join(perms)}。初始密码已发送到 {mask_email(email)}。")
+        except DmsRateLimited:
+            say("DMS 提示请求过于频繁，请稍后再试。")
+        except Exception as e:
+            log.exception("provision failed")
+            self.audit.log(requester=requester, chat_id=chat_id, event="provision_error",
+                           email=email, phone=phone, detail=str(e))
+            say("创建失败，请联系管理员（不要重复提交，可能已部分创建）。")
 
     # ------------------------------------------------------------------ run
     def run(self) -> None:

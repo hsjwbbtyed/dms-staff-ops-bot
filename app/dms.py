@@ -15,6 +15,16 @@ import httpx
 
 log = logging.getLogger(__name__)
 
+# --- Temp-worker provisioning endpoints -------------------------------------------------
+# !! NOT yet captured from a HAR. These are best guesses following the existing
+# !! /bas-baseapi/pc/user-info/* naming; verify each path + body against a real browser
+# !! session (内部员工管理 -> 新增临时工 / 菜单分配) and fix here. Nothing else needs to change.
+EP_ORG_TREE = "/bas-baseapi/pc/dept/tree"
+EP_ADD_TEMP = "/bas-baseapi/pc/user-info/addTempUser"
+EP_INTERNAL_SEARCH = "/bas-baseapi/pc/user-info/internalStaffUserPage"
+EP_MENU_TREE = "/bas-baseapi/pc/user-menu/tree"          # per user + client tab (站点PDA)
+EP_MENU_ASSIGN = "/bas-baseapi/pc/user-menu/assign"
+
 CODE_OK = 200
 CODE_RATE_LIMITED = 1100020      # "请求频繁"
 CODE_UNAUTHORIZED = 401
@@ -125,3 +135,40 @@ class DmsClient:
         self._call("GET", f"/bas-baseapi/pc/user-info/resetPwd/{user_id_str}")
         self._call("POST", "/bas-baseapi/pc/user-info/sendUserPwd",
                    json={"email": email, "userId": user_id_str})
+
+    # -- temp-worker provisioning (endpoints above are unverified) ---------------------
+    def find_org_id(self, name: str):
+        """Depth-first search of the organisation tree for a node whose label equals `name`."""
+        body = self._call("GET", EP_ORG_TREE)
+
+        def walk(nodes):
+            for n in nodes or []:
+                if (n.get("label") or n.get("deptName")) == name:
+                    return n.get("id") or n.get("deptId")
+                hit = walk(n.get("children"))
+                if hit is not None:
+                    return hit
+            return None
+        return walk(body.get("data") or [])
+
+    def create_temp_worker(self, *, name: str, phone: str, org_id, email: str) -> None:
+        self._call("POST", EP_ADD_TEMP, json={"userName": name, "phoneNumber": phone,
+                                              "deptId": org_id, "email": email})
+
+    def find_internal_by_phone(self, phone: str) -> list[Staff]:
+        body = self._call("POST", EP_INTERNAL_SEARCH,
+                          json={"phoneNumber": phone, "pageNum": 1, "pageSize": 10})
+        records = (body.get("data") or {}).get("records") or []
+        return [Staff(user_id_str=str(r.get("userIdStr") or r.get("userId")),
+                      user_no=str(r.get("userNo", "")), name_masked=r.get("userName") or "",
+                      phone_masked=r.get("phoneNumber") or "", group_names=r.get("groupNames") or "",
+                      post_name=r.get("postName") or "", status=str(r.get("status", "")))
+                for r in records]
+
+    def get_menu_tree(self, user_id_str: str, tab: str) -> list[dict]:
+        body = self._call("POST", EP_MENU_TREE, json={"userId": user_id_str, "clientName": tab})
+        return body.get("data") or []
+
+    def assign_menus(self, user_id_str: str, tab: str, checked: list, half_checked: list) -> None:
+        self._call("POST", EP_MENU_ASSIGN, json={"userId": user_id_str, "clientName": tab,
+                                                 "menuIds": checked, "halfCheckedIds": half_checked})
