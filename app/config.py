@@ -1,4 +1,4 @@
-"""Configuration, loaded from environment variables (see .env.example)."""
+"""Configuration from environment variables (see .env.example)."""
 from __future__ import annotations
 
 import os
@@ -9,31 +9,48 @@ def _csv(name: str) -> list[str]:
     return [x.strip() for x in os.getenv(name, "").split(",") if x.strip()]
 
 
+def _bool(name: str, default: bool) -> bool:
+    v = os.getenv(name)
+    return default if v is None else v.strip().lower() in ("1", "true", "yes", "on")
+
+
 @dataclass(frozen=True)
-class Config:
-    # Lark / Feishu app
-    lark_app_id: str = ""
-    lark_app_secret: str = ""
-    lark_domain: str = "lark"       # "lark" = open.larksuite.com, "feishu" = open.feishu.cn
-
-    # DMS
-    dms_base_url: str = "https://dms.gofoexpress.com/prod-api"
-    dms_auth_tag: str = ""          # static `auth-tag-x` header seen in every request
-    dms_token: str = ""             # dev only: bearer token copied from a browser session
-    dms_username: str = ""          # service account (used once login is implemented)
-    dms_password: str = ""
-    dms_user_type: str = "01"       # "01" = external staff, hard-coded on purpose
-
-    # Access control
+class FeatureCfg:
+    """Per-feature switches: each feature is enabled, dry-run and whitelisted on its own."""
+    enabled: bool = True
+    dry_run: bool = True                       # safe by default
     allowed_chat_ids: list[str] = field(default_factory=list)
     allowed_open_ids: list[str] = field(default_factory=list)   # empty = anyone in allowed chats
-    allowed_email_domains: list[str] = field(default_factory=list)
 
-    # Rate limit per requester
-    rate_limit_count: int = 5
+    @classmethod
+    def from_env(cls, prefix: str) -> "FeatureCfg":
+        return cls(enabled=_bool(f"{prefix}_ENABLED", True), dry_run=_bool(f"{prefix}_DRY_RUN", True),
+                   allowed_chat_ids=_csv(f"{prefix}_ALLOWED_CHAT_IDS"),
+                   allowed_open_ids=_csv(f"{prefix}_ALLOWED_OPEN_IDS"))
+
+
+@dataclass(frozen=True)
+class Config:
+    lark_app_id: str = ""
+    lark_app_secret: str = ""
+    lark_domain: str = "lark"
+    dms_base_url: str = "https://dms.gofoexpress.com/prod-api"
+    dms_auth_tag: str = "unauthorized"
+    dms_token: str = ""
+    dms_username: str = ""
+    dms_login_url: str = "https://dms.gofoexpress.com/login"
+    dms_password: str = ""
+    dms_keepalive_s: int = 600
+    dms_rate_limit_wait_s: float = 30
+    owner_open_id: str = ""
+    done_emoji: str = "DONE"
+    rate_limit_count: int = 30
     rate_limit_window_s: int = 3600
-
     audit_db_path: str = "audit.db"
+    status: FeatureCfg = field(default_factory=FeatureCfg)
+    reset: FeatureCfg = field(default_factory=FeatureCfg)
+    reset_email_domains: list[str] = field(default_factory=list)
+    internal_enabled: bool = False
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -42,14 +59,20 @@ class Config:
             lark_app_secret=os.getenv("LARK_APP_SECRET", ""),
             lark_domain=os.getenv("LARK_DOMAIN", "lark").lower(),
             dms_base_url=os.getenv("DMS_BASE_URL", cls.dms_base_url).rstrip("/"),
-            dms_auth_tag=os.getenv("DMS_AUTH_TAG", ""),
+            dms_auth_tag=os.getenv("DMS_AUTH_TAG", cls.dms_auth_tag),
             dms_token=os.getenv("DMS_TOKEN", ""),
             dms_username=os.getenv("DMS_USERNAME", ""),
+            dms_login_url=os.getenv("DMS_LOGIN_URL", cls.dms_login_url),
             dms_password=os.getenv("DMS_PASSWORD", ""),
-            allowed_chat_ids=_csv("ALLOWED_CHAT_IDS"),
-            allowed_open_ids=_csv("ALLOWED_OPEN_IDS"),
-            allowed_email_domains=[d.lower() for d in _csv("ALLOWED_EMAIL_DOMAINS")],
-            rate_limit_count=int(os.getenv("RATE_LIMIT_COUNT", "5")),
+            dms_keepalive_s=int(os.getenv("DMS_KEEPALIVE_S", "600")),
+            dms_rate_limit_wait_s=float(os.getenv("DMS_RATE_LIMIT_WAIT_S", "30")),
+            owner_open_id=os.getenv("OWNER_OPEN_ID", ""),
+            done_emoji=os.getenv("DONE_EMOJI", "DONE"),
+            rate_limit_count=int(os.getenv("RATE_LIMIT_COUNT", "30")),
             rate_limit_window_s=int(os.getenv("RATE_LIMIT_WINDOW_S", "3600")),
             audit_db_path=os.getenv("AUDIT_DB_PATH", "audit.db"),
+            status=FeatureCfg.from_env("STATUS"),
+            reset=FeatureCfg.from_env("RESET"),
+            reset_email_domains=[d.lower() for d in _csv("RESET_EMAIL_DOMAINS")],
+            internal_enabled=_bool("INTERNAL_ENABLED", False),
         )

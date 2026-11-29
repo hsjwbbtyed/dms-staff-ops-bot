@@ -1,0 +1,67 @@
+import json
+from types import SimpleNamespace as NS
+
+from app.bot import StaffOpsBot
+from app.config import Config, FeatureCfg
+from app.core.audit import Audit
+from app.core.outcome import Ctx
+from tests.helpers import FakeDms, FakeLark
+
+CTX = Ctx("ou_1", "oc_1", "om_1")
+
+
+def bot(tmp_path, fake, *, status_dry=False, reset_dry=False):
+    cfg = Config(status=FeatureCfg(True, status_dry, ["oc_1"], []),
+                 reset=FeatureCfg(True, reset_dry, ["oc_1"], []), reset_email_domains=["gofo.com"])
+    lark = FakeLark()
+    b = StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "a.db")), lark)
+    b.reset.dms.find_internal_email_by_employee_no = lambda no: "me@gofo.com"
+    return b, lark
+
+
+def test_status_success_reacts_and_echoes(tmp_path):
+    b, lark = bot(tmp_path, FakeDms())
+    b._handle(CTX, "@_user_1 离职 7725550001")
+    assert lark.reactions == ["om_1"] and "已由「在职」改为「离职」" in lark.replies[0] and lark.owner == []
+
+
+def test_not_found_replies_without_bothering_owner(tmp_path):
+    b, lark = bot(tmp_path, FakeDms(records=0))
+    b._handle(CTX, "@_user_1 离职 7725550001")
+    assert lark.replies == ["7725550001 不存在，请核对手机号后重发。"] and lark.owner == [] and lark.reactions == []
+
+
+def test_anomaly_dms_owner(tmp_path):
+    b, lark = bot(tmp_path, FakeDms(records=2))
+    b._handle(CTX, "@_user_1 离职 7725550001")
+    assert len(lark.owner) == 1 and "需人工处理" in lark.owner[0] and lark.reactions == []
+
+
+def test_feature_whitelist_is_separate(tmp_path):
+    fake = FakeDms()
+    b, lark = bot(tmp_path, fake)
+    b.cfg.reset.allowed_chat_ids.clear()
+    b.cfg.reset.allowed_chat_ids.append("oc_other")
+    b._handle(CTX, "@_user_1 重置 7725550001")
+    assert "未开通" in lark.replies[0] and fake.resets == []
+    b._handle(Ctx("ou_1", "oc_1", "om_2"), "@_user_1 离职 7725550001")      # status still allowed
+    assert lark.reactions == ["om_2"]
+
+
+def test_reset_flow_card_then_confirm(tmp_path):
+    fake = FakeDms()
+    b, lark = bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 重置 7725550001")
+    (msg_type, card), = lark.sent
+    assert msg_type == "interactive" and fake.resets == []           # nothing happens before the click
+    value = card["elements"][1]["actions"][0]["value"]
+    b._do_reset("oc_1", "card1", "ou_1", value)
+    assert fake.sends == [{"email": "me@gofo.com", "userId": "E0"}]
+    assert "已发送到 me***@gofo.com" in lark.sent[-1][1]["text"]
+
+
+def test_help_and_missing_phone(tmp_path):
+    b, lark = bot(tmp_path, FakeDms())
+    b._handle(CTX, "@_user_1 你好")
+    b._handle(CTX, "@_user_1 离职")
+    assert "用法" in lark.replies[0] and "没有识别到手机号" in lark.replies[1]
