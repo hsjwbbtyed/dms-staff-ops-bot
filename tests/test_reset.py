@@ -111,3 +111,15 @@ def test_profile_email_preferred_over_employee_no(tmp_path):
     r.profile_email_of = lambda oid: "x@evil.com"
     email, problem = r._requester_email(Ctx(requester="ou_x", chat_id="oc_x", message_id="om_x"))
     assert not email and "域名" in problem
+
+
+def test_email_map_is_sole_source_when_configured(tmp_path):
+    r = make(tmp_path, FakeDms())
+    r.profile_email_of = lambda oid: "me@gofo.com"       # must be ignored once a map exists
+    r.email_map = {"ou_ok": "ok@gofo.com"}
+    ctx = lambda o: Ctx(requester=o, chat_id="oc_x", message_id="om_x")
+    assert r._requester_email(ctx("ou_ok"))[0] == "ok@gofo.com"
+    email, problem = r._requester_email(ctx("ou_other"))
+    assert not email and "登记" in problem
+    r.email_map = {"ou_bad": "x@evil.com"}
+    assert not r._requester_email(ctx("ou_bad"))[0]

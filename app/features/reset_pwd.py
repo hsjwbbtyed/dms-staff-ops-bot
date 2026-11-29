@@ -26,10 +26,12 @@ KIND_NAME = {EXTERNAL: "外部员工", INTERNAL: "内部员工"}
 class ResetService:
     def __init__(self, dms: DmsClient, audit: Audit, *, dry_run: bool, internal_enabled: bool,
                  email_domains: list[str], employee_no_of: Callable[[str], str | None],
-                 profile_email_of: Callable[[str], str | None] | None = None):
+                 profile_email_of: Callable[[str], str | None] | None = None,
+                 email_map: dict[str, str] | None = None):
         self.dms, self.audit, self.dry_run = dms, audit, dry_run
         self.internal_enabled, self.email_domains = internal_enabled, email_domains
         self.employee_no_of = employee_no_of      # Lark open_id -> employee_no
+        self.email_map = email_map or {}
         self.profile_email_of = profile_email_of  # Lark open_id -> mailbox in the requester's own profile
 
     def _base(self, ctx: Ctx, **kw) -> dict:
@@ -108,6 +110,13 @@ class ResetService:
 
     def _requester_email(self, ctx: Ctx) -> tuple[str, str]:
         """Requester's Lark employee_no -> DMS internal staff -> email. Returns (email, problem)."""
+        if self.email_map:              # admin-maintained allowlist: the only source when configured
+            email = self.email_map.get(ctx.requester, "")
+            if not email:
+                return "", "提问人不在 RESET_EMAIL_MAP 登记名单里"
+            if not email_allowed(self.email_domains, email):
+                return "", "登记的邮箱域名不在允许范围内"
+            return email, ""
         if self.profile_email_of:       # preferred: the requester's own Lark profile mailbox
             email = self.profile_email_of(ctx.requester)
             if email:
