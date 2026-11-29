@@ -90,3 +90,25 @@ def test_search_is_not_retried():
     with pytest.raises(DmsRateLimited):
         c.search_external_by_phone("7725550001")
     assert slept == [] and state["n"] == 1
+
+
+def test_login_provider_caches_and_refreshes():
+    from app.core.dms import DmsAuthError, LoginTokenProvider, StaticTokenProvider
+    calls = []
+    lp = LoginTokenProvider("u", "p", login=lambda u, p, url, t: calls.append(1) or f"tok{len(calls)}")
+    assert lp.get() == "tok1" and lp.get() == "tok1" and len(calls) == 1
+    assert lp.refresh() == "tok2" and lp.get() == "tok2"
+    sp = StaticTokenProvider("old", fallback=lp)
+    assert sp.get() == "old" and sp.refresh() == "tok3" and sp.get() == "tok3"
+    try:
+        StaticTokenProvider("old").refresh()
+        raise AssertionError("expected DmsAuthError")
+    except DmsAuthError:
+        pass
+
+
+def test_login_provider_without_credentials_needs_human():
+    import pytest
+    from app.core.dms import LoginNeedsHuman, LoginTokenProvider
+    with pytest.raises(LoginNeedsHuman):
+        LoginTokenProvider("", "").get()

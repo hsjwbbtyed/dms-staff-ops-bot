@@ -38,6 +38,7 @@ class Config:
     dms_auth_tag: str = "unauthorized"
     dms_token: str = ""
     dms_username: str = ""
+    dms_login_url: str = "https://dms.gofoexpress.com/login"
     dms_password: str = ""
     dms_keepalive_s: int = 600
     dms_rate_limit_wait_s: float = 30
@@ -61,6 +62,7 @@ class Config:
             dms_auth_tag=os.getenv("DMS_AUTH_TAG", cls.dms_auth_tag),
             dms_token=os.getenv("DMS_TOKEN", ""),
             dms_username=os.getenv("DMS_USERNAME", ""),
+            dms_login_url=os.getenv("DMS_LOGIN_URL", cls.dms_login_url),
             dms_password=os.getenv("DMS_PASSWORD", ""),
             dms_keepalive_s=int(os.getenv("DMS_KEEPALIVE_S", "600")),
             dms_rate_limit_wait_s=float(os.getenv("DMS_RATE_LIMIT_WAIT_S", "30")),

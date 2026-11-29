@@ -17,6 +17,8 @@ status: "0" = 在职, "1" = 离职.  Auth: `Authorization: Bearer <JWT>` + stati
 from __future__ import annotations
 
 import logging
+import os
+import threading
 import time
 from dataclasses import dataclass
 from typing import Protocol
@@ -70,29 +72,85 @@ class TokenProvider(Protocol):
 
 
 class StaticTokenProvider:
-    """DEV: a Bearer token copied from a browser session. It expires."""
+    """DEV: a Bearer token copied from a browser session. It expires.
+    With a `fallback` (e.g. LoginTokenProvider) an expired token is replaced by a fresh login."""
 
-    def __init__(self, token: str):
-        self._token = token
+    def __init__(self, token: str, fallback: "TokenProvider | None" = None):
+        self._token, self._fallback = token, fallback
 
     def get(self) -> str:
         return self._token
 
     def refresh(self) -> str:
-        raise DmsAuthError(CODE_UNAUTHORIZED, "token expired; log in again / implement LoginTokenProvider")
+        if self._fallback is None:
+            raise DmsAuthError(CODE_UNAUTHORIZED, "token expired; set DMS_USERNAME/DMS_PASSWORD for auto login")
+        self._token = self._fallback.refresh()
+        return self._token
+
+
+class LoginNeedsHuman(DmsAuthError):
+    """Auto login got stuck (captcha / unexpected page): a person must log in or supply a token."""
+
+
+def _browser_login(username: str, password: str, login_url: str, timeout_s: float) -> str:
+    """Log in through the real DMS login page in headless Chromium (the page encrypts the
+    password itself) and return the Bearer token the page then sends to the API."""
+    from playwright.sync_api import sync_playwright  # lazy: only needed for auto login
+
+    token: list[str] = []
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(args=["--no-sandbox"],
+                                     executable_path=os.getenv("CHROMIUM_PATH") or None)
+        try:
+            page = browser.new_page()
+
+            def on_request(req) -> None:
+                auth = req.headers.get("authorization", "")
+                if auth.lower().startswith("bearer ") and "/prod-api/" in req.url and not token:
+                    token.append(auth[7:].strip())
+
+            page.on("request", on_request)
+            page.goto(login_url, wait_until="networkidle", timeout=timeout_s * 1000)
+            page.locator("input[type=text]").first.fill(username)
+            page.locator("input[type=password]").first.fill(password)
+            page.locator("button[type=submit]").first.click()
+            deadline = time.time() + timeout_s
+            while not token and time.time() < deadline:
+                page.wait_for_timeout(500)
+        finally:
+            browser.close()
+    if not token:
+        raise LoginNeedsHuman(CODE_UNAUTHORIZED, "auto login got no token (captcha or wrong credentials?)")
+    return token[0]
 
 
 class LoginTokenProvider:
-    """TODO: POST /bas-baseapi/pc/login (password encrypted client-side, occasional captcha).
-    Ask the DMS admin for a captcha-free service account or a long-lived token."""
+    """Auto login via headless browser (see _browser_login). Caches the token; refresh() logs in again.
+    If a captcha or bad credentials block it, raises LoginNeedsHuman (the bot then DMs the owner)."""
 
-    def __init__(self, username: str, password: str):
-        self.username, self.password = username, password
+    def __init__(self, username: str, password: str, login_url: str = "https://dms.gofoexpress.com/login",
+                 timeout_s: float = 45, login=_browser_login):
+        self.username, self.password, self.login_url = username, password, login_url
+        self._timeout, self._login = timeout_s, login
+        self._token = ""
+        self._lock = threading.Lock()
 
     def get(self) -> str:
-        raise NotImplementedError("login flow not implemented yet")
+        with self._lock:
+            if not self._token:
+                self._token = self._do_login()
+            return self._token
 
-    refresh = get
+    def refresh(self) -> str:
+        with self._lock:
+            self._token = self._do_login()
+            return self._token
+
+    def _do_login(self) -> str:
+        if not (self.username and self.password):
+            raise LoginNeedsHuman(CODE_UNAUTHORIZED, "DMS_USERNAME / DMS_PASSWORD not set")
+        log.info("DMS auto login as %s", self.username[:2] + "***")
+        return self._login(self.username, self.password, self.login_url, self._timeout)
 
 
 def digits(s: str) -> str:

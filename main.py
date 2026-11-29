@@ -11,8 +11,11 @@ def main() -> None:
     cfg = Config.from_env()
     if not (cfg.lark_app_id and cfg.lark_app_secret):
         raise SystemExit("LARK_APP_ID / LARK_APP_SECRET not set (copy .env.example to .env and load it)")
-    tokens = (StaticTokenProvider(cfg.dms_token) if cfg.dms_token
-              else LoginTokenProvider(cfg.dms_username, cfg.dms_password))
+    login = (LoginTokenProvider(cfg.dms_username, cfg.dms_password, cfg.dms_login_url)
+             if cfg.dms_username and cfg.dms_password else None)
+    # a static DMS_TOKEN is used first; when it expires (and credentials exist) log in automatically
+    tokens = StaticTokenProvider(cfg.dms_token, fallback=login) if cfg.dms_token else (
+        login or LoginTokenProvider("", ""))
     dms = DmsClient(cfg.dms_base_url, cfg.dms_auth_tag, tokens, rate_limit_wait_s=cfg.dms_rate_limit_wait_s)
     logging.info("starting: status(enabled=%s dry_run=%s) reset(enabled=%s dry_run=%s internal=%s)",
                  cfg.status.enabled, cfg.status.dry_run, cfg.reset.enabled, cfg.reset.dry_run,

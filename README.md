@@ -104,6 +104,6 @@ sqlite3 audit.db "select ts,feature,event,target_user_no,detail from audit order
 ## 待办 / 待确认
 - 内部员工重置：已实测，被重置员工本人的系统邮箱收到邮件且可登录。可按需设 `INTERNAL_ENABLED=true`
 - 内部员工按手机号搜索：请求体里有 `phoneNumber` 字段，抓包里已用过，但需用真实号码再确认结果
-- 登录自动化（密码前端加密 + 偶发验证码）未实现，暂用 `DMS_TOKEN`
+- 登录自动化：已实现（无头浏览器走真实登录页，`DMS_USERNAME` / `DMS_PASSWORD`，需 `playwright`）；`DMS_TOKEN` 若设置则优先使用，过期后自动登录。遇验证码/凭证错误时抛 `LoginNeedsHuman`，**尚未用真实账号验证**
 - Lark 权限名与 `employee_no` 可读性需联调确认
 - 旧版只做重置的 `audit.db` 可直接沿用，首次启动自动补列
