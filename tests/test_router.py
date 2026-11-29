@@ -57,3 +57,15 @@ def test_synonyms_do_not_break_other_routing():
     assert route("@_user_1 重置密码 离职 1121202600") is None          # still ambiguous
     assert route("@_user_1 离职 1121202600").feature == STATUS
     assert route("@_user_1 presetting 1121202600") is None             # "reset" inside a word is not a command
+
+
+def test_phone_glued_to_email_without_space():
+    r = route("@_user_1 重置密码 1121202600Shijie.hong@gofo.com")
+    assert (r.phone, r.email) == ("1121202600", "shijie.hong@gofo.com")
+    r = route("@_user_1 reset 112-120-2600 a@gofo.com")                  # separators: phone is found normally
+    assert (r.phone, r.email) == ("1121202600", "a@gofo.com")
+
+
+def test_mailbox_starting_with_digits_is_not_cut_when_phone_exists():
+    r = route("@_user_1 reset 1121202600 12345678abc@gofo.com")
+    assert (r.phone, r.email) == ("1121202600", "12345678abc@gofo.com")

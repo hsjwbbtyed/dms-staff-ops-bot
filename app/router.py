@@ -44,6 +44,12 @@ def route(text: str) -> Route | None:
     active = any(k in t for k in ("在职", "复职", "恢复"))
     dry = "试运行" in t or bool(re.search(r"\bdry\b", t, re.I))
     phone = extract_phone_digits(text)
+    if phone is None and email:
+        # "1121202600shijie@gofo.com" (no space): the mailbox regex swallowed the phone. Only peel the
+        # digits off when no other phone exists, so a real mailbox that starts with digits is never cut.
+        g = re.match(r"(\d{7,})(?=[a-z_])(.+)", email)
+        if g:
+            phone, email = g.group(1), g.group(2)
     if reset and not (left or active):
         hint = INTERNAL if "内部" in t else EXTERNAL if "外部" in t else None
         return Route(RESET, phone, dry=dry, kind_hint=hint, email=email)
