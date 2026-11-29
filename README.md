@@ -31,6 +31,11 @@ a group chat bot to reset pwd
 - 手机号：1121202600
 联调只用这个账号，不要拿真人账号测试。DMS 对重复发送有限流（code 1100020），连续测试请间隔一段时间。
 
+## 多个机器人（每个 Lark 应用一份 env 文件）
+每个机器人的 App ID/Secret 不同：为每个应用建一份 env 文件（如 `.env.staffops`、`.env.other`，已被 `.gitignore` 排除），启动时指定：
+`python main.py --env .env.staffops`（或 `BOT_ENV_FILE=.env.staffops python main.py`）。已导出的同名环境变量优先于文件。
+私聊使用：给机器人发任意消息，它会回复该私聊的 chat_id，填入 `ALLOWED_CHAT_IDS` 后重启。
+
 ## 换电脑
 1. `git clone` 本仓库，`pip install -r requirements.txt`
 2. 复制 `.env.example` 为 `.env`，填入密钥（`.env` 不在仓库里，请用密码管理器带过去）
