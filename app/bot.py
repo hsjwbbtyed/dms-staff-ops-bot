@@ -94,10 +94,14 @@ class StaffOpsBot:
                 out = self.status.run(r.phone, r.status, r.dry, ctx)
                 self._deliver(out, ctx, r)
             else:
+                if r.email:
+                    bad = self.reset.check_target_email(r.email, r.phone, ctx)
+                    if bad:
+                        return self._deliver(bad, ctx, r)
                 out, staff = self.reset.prepare(r.phone, r.kind_hint, ctx)
                 if out.kind == CONFIRM and staff:
                     phone = validate_phone(r.phone)[0] or r.phone
-                    self.lark.send(ctx.chat_id, "interactive", confirm_card(staff, ctx, phone))
+                    self.lark.send(ctx.chat_id, "interactive", confirm_card(staff, ctx, phone, r.email))
                 else:
                     self._deliver(out, ctx, r)
         except Exception:  # noqa: BLE001
@@ -142,7 +146,8 @@ class StaffOpsBot:
 
     def _do_reset(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
         ctx = Ctx(requester, chat_id, card_msg)
-        out = self.reset.execute(value["kind"], value["uid"], value.get("no", ""), value.get("phone", ""), ctx)
+        out = self.reset.execute(value["kind"], value["uid"], value.get("no", ""), value.get("phone", ""), ctx,
+                                 value.get("email", ""))
         mention = f'<at user_id="{requester}"></at>'
         self.lark.send(chat_id, "text", {"text": f"{mention} {out.text}"})
         if out.kind == ESCALATE:

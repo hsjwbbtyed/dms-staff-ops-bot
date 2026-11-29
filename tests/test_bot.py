@@ -65,3 +65,26 @@ def test_help_and_missing_phone(tmp_path):
     b._handle(CTX, "@_user_1 你好")
     b._handle(CTX, "@_user_1 离职")
     assert "用法" in lark.replies[0] and "没有识别到手机号" in lark.replies[1]
+
+
+def _card_value(lark):
+    card = [c for c in lark.sent if c[0] == "interactive"][0][1]
+    return card, card["elements"][1]["actions"][0]["value"]
+
+
+def test_reset_with_email_in_command_end_to_end(tmp_path):
+    fake = FakeDms()
+    b, lark = bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1  RESET  7725550001   Boss@Gofo.com")
+    card, value = _card_value(lark)
+    assert value["email"] == "boss@gofo.com" and "boss@gofo.com" in json.dumps(card, ensure_ascii=False)
+    b._do_reset("oc_1", "om_card", "ou_1", value)
+    assert fake.sends == [{"email": "boss@gofo.com", "userId": "E0"}]
+
+
+def test_reset_with_foreign_domain_is_refused_before_any_card(tmp_path):
+    fake = FakeDms()
+    b, lark = bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 reset 7725550001 me@evil.com")
+    assert not [c for c in lark.sent if c[0] == "interactive"]
+    assert "域名不在允许范围" in lark.replies[0] and fake.resets == []

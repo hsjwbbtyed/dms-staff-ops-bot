@@ -53,6 +53,16 @@
 
 `RESET_EMAIL_MAP` 与 `OWNER_OPEN_ID` 含个人标识，不要提交到仓库。
 
+### 两种指令
+
+- `重置 <手机号>`：新密码发到发起人**自己**的邮箱，来源见上面的 `RESET_EMAIL_MAP`。
+- `reset <手机号> <邮箱>`：新密码发到**指令里指定的邮箱**（仅外部员工；`reset` 大小写、空格不敏感，邮箱统一转小写）。
+  确认卡片会显示完整的目标邮箱，点确认才执行。
+
+指令里的邮箱必须在 `RESET_EMAIL_DOMAINS` 的域名内，否则拒绝；确认时再校验一次。
+**`RESET_EMAIL_DOMAINS` 为空 = 不限制域名**，任何地址都能收到新密码，生产环境请务必设置。
+谁能发起由 `RESET_ALLOWED_CHAT_IDS` / `RESET_ALLOWED_OPEN_IDS` 控制；`RESET_ALLOWED_OPEN_IDS` 为空表示群里所有人都能发起。
+
 ## 4. 状态变更功能（合并自 status bot）
 
 | 变量 | 说明 |

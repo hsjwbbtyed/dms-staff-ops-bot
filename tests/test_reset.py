@@ -123,3 +123,19 @@ def test_email_map_is_sole_source_when_configured(tmp_path):
     assert not email and "登记" in problem
     r.email_map = {"ou_bad": "x@evil.com"}
     assert not r._requester_email(ctx("ou_bad"))[0]
+
+
+def test_email_override_is_used_instead_of_requesters(tmp_path):
+    fake = FakeDms()
+    out = make(tmp_path, fake).execute("external", "E0", "1", "7725550001", CTX, "Other@Gofo.com")
+    assert out.kind == DONE and "ot***@gofo.com" in out.text
+    assert fake.sends == [{"email": "other@gofo.com", "userId": "E0"}]
+
+
+def test_email_override_outside_allowed_domains_is_denied_and_never_resets(tmp_path):
+    fake = FakeDms()
+    svc = make(tmp_path, fake)
+    assert svc.check_target_email("x@evil.com", "7725550001", CTX).kind == DENIED
+    assert svc.check_target_email("x@gofo.com", "7725550001", CTX) is None
+    assert svc.execute("external", "E0", "1", "7725550001", CTX, "x@evil.com").kind == DENIED
+    assert fake.resets == [] and fake.sends == []

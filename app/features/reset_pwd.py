@@ -78,17 +78,31 @@ class ResetService:
         except Exception as e:  # noqa: BLE001
             return self._error(e, base), None
 
+    def check_target_email(self, email: str, phone: str, ctx: Ctx) -> Outcome | None:
+        """Mailbox typed in the command: must be inside the allowed domains. None = fine."""
+        if email_allowed(self.email_domains, email):
+            return None
+        self.audit.log(event="email_domain_denied", email=email, **self._base(ctx, phone=phone))
+        return Outcome(DENIED, f"邮箱域名不在允许范围内（允许：{', '.join(self.email_domains) or '无'}）。")
+
     # ------------------------------------------------------------------ step 2
-    def execute(self, kind: str, user_id_str: str, user_no: str, phone: str, ctx: Ctx) -> Outcome:
-        """Run after the requester clicked confirm."""
+    def execute(self, kind: str, user_id_str: str, user_no: str, phone: str, ctx: Ctx,
+                email_override: str = "") -> Outcome:
+        """Run after the requester clicked confirm. email_override = mailbox typed in the command."""
         base = self._base(ctx, phone=phone, target_kind=kind, target_user_no=user_no)
         email = ""
         try:
             if kind == EXTERNAL:
-                email, problem = self._requester_email(ctx)
-                if problem:
-                    self.audit.log(event="email_unresolved", detail=problem, **base)
-                    return Outcome(ESCALATE, "查不到你的邮箱，已转人工处理。", problem)
+                if email_override:
+                    email = email_override.strip().lower()
+                    denied = self.check_target_email(email, phone, ctx)   # re-checked at execution time
+                    if denied:
+                        return denied
+                else:
+                    email, problem = self._requester_email(ctx)
+                    if problem:
+                        self.audit.log(event="email_unresolved", detail=problem, **base)
+                        return Outcome(ESCALATE, "查不到你的邮箱，已转人工处理。", problem)
                 base["email"] = email
                 if self.dry_run:
                     self.audit.log(event="dry_run", **base)
@@ -155,9 +169,11 @@ class ResetService:
         return Outcome(ESCALATE, "机器人内部错误，已转人工处理。", repr(e))
 
 
-def confirm_card(staff: Staff, ctx: Ctx, phone: str) -> dict:
+def confirm_card(staff: Staff, ctx: Ctx, phone: str, email: str = "") -> dict:
     """Lark interactive card: masked info + a confirm button only the requester may press."""
-    if staff.kind == EXTERNAL:
+    if staff.kind == EXTERNAL and email:
+        tail = f"确认后将重置该员工密码，并把新密码发送到你在指令里指定的邮箱：**{email}**。请核对无误再点确认。"
+    elif staff.kind == EXTERNAL:
         tail = "确认后将重置该员工密码，并把新密码发送到**你本人**的企业邮箱（按你的工号在 DMS 内部员工中查得）。"
     else:
         tail = "确认后将重置该员工密码，新密码由 DMS 发送到其**系统中已存的邮箱**。"
@@ -171,4 +187,5 @@ def confirm_card(staff: Staff, ctx: Ctx, phone: str) -> dict:
                     "tag": "button", "type": "danger",
                     "text": {"tag": "plain_text", "content": "确认重置"},
                     "value": {"act": "reset", "kind": staff.kind, "uid": staff.user_id_str,
-                              "no": staff.user_no, "requester": ctx.requester, "phone": phone}}]}]}
+                              "no": staff.user_no, "requester": ctx.requester, "phone": phone,
+                              "email": email if staff.kind == EXTERNAL else ""}}]}]}
