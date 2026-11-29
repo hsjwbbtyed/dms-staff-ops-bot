@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
@@ -44,6 +45,7 @@ class StaffOpsBot:
     # ------------------------------------------------------------------ message event
     def on_message(self, data) -> None:
         msg = data.event.message
+        self._log_incoming(data)
         if msg.message_type != "text" or (msg.chat_type == "group" and not msg.mentions):
             return
         with self._lock:
@@ -52,6 +54,19 @@ class StaffOpsBot:
             self._seen.add(msg.message_id)
         self._pool.submit(self._handle, Ctx(data.event.sender.sender_id.open_id, msg.chat_id,
                                             msg.message_id), json.loads(msg.content).get("text", ""))
+
+    @staticmethod
+    def _log_incoming(data) -> None:
+        """Log every inbound message (any type, any chat), phone numbers masked. Never raises."""
+        try:
+            msg, sender = data.event.message, data.event.sender.sender_id.open_id
+            text = ""
+            if msg.message_type == "text":
+                text = re.sub(r"\d{7,}", lambda m: mask_phone(m.group(0)), json.loads(msg.content).get("text", ""))
+            log.info("incoming message: type=%s chat_type=%s sender=%s chat=%s msg=%s text=%r",
+                     msg.message_type, msg.chat_type, sender, msg.chat_id, msg.message_id, text)
+        except Exception:  # noqa: BLE001
+            log.exception("failed to log incoming message")
 
     def _handle(self, ctx: Ctx, text: str) -> None:
         try:
