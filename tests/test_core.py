@@ -88,37 +88,86 @@ def test_parse_provision_request():
     assert parse_request("开号 den02 只要查单").permissions == ["扫描查单"]
 
 
-def test_resolve_menus_marks_parents_half_checked():
-    tree = [{"id": 1, "label": "入库", "children": [{"id": 2, "label": "站点签入"},
-                                                    {"id": 3, "label": "集包签入"}]},
-            {"id": 4, "label": "出库", "children": [{"id": 5, "label": "司机签到"},
-                                                    {"id": 6, "label": "司机签退"}]},
-            {"id": 7, "label": "查单"}]
-    checked, half, missing = resolve_menus(tree, ["站点签入", "签到签退", "扫描查单", "上架"])
-    assert sorted(checked) == [2, 5, 6, 7] and sorted(half) == [1, 4] and missing == ["上架"]
+def _m(i, name, kids=(), parent=0):
+    return {"menuId": i, "menuName": name, "parentId": parent, "children": list(kids)}
+
+
+# Shape of GET /base/menu/getTreeList/4 (站点PDA), trimmed.
+TREE = [
+    _m(16789, "入库", [_m(16790, "站点签入", parent=16789), _m(16816, "集包签入", parent=16789)]),
+    _m(16788, "出库", [_m(16795, "司机签到", parent=16788), _m(16796, "司机签退", parent=16788)]),
+    _m(16785, "查单", [_m(16797, "扫描查单", [_m(16811, "查看", parent=16797),
+                                             _m(17629, "查看手机号", parent=16797)], 16785),
+                       _m(16798, "扫库位号", parent=16785)]),
+    _m(16786, "异常件", [_m(16800, "退回站点", [_m(18260, "退回且重派", parent=16800)], 16786),
+                         _m(16801, "上架", parent=16786), _m(16984, "重派扫描", parent=16786)]),
+]
+
+
+def test_resolve_menus_matches_har_format():
+    entries, missing = resolve_menus(TREE, ["站点签入", "签到签退", "扫描查单", "退回站点", "重派扫描", "上架"], 505417, 4)
+    assert missing == []
+    by = {e["menuId"]: e for e in entries}
+    # leaves carry parentNode; nodes with children / top-level ones do not (as in the real request)
+    assert by[16795] == {"menuId": 16795, "userId": 505417, "systemType": 4, "parentNode": 16788}
+    assert by[16797] == {"menuId": 16797, "userId": 505417, "systemType": 4}
+    assert by[16811]["parentNode"] == 16797 and by[18260]["parentNode"] == 16800
+    assert 16785 in by and 16788 in by and 16789 in by and 16786 in by      # ancestors
+    assert 16798 not in by and 16816 not in by                             # unrelated siblings
+    assert entries[0]["menuId"] in (16789, 16788, 16785, 16786)           # parents first
+    assert resolve_menus(TREE, ["站点签入"], 1, 4)[0][-1]["menuId"] == 16790
+
+
+def test_resolve_menus_reports_missing():
+    _, missing = resolve_menus([_m(1, "入库", [_m(2, "站点签入", parent=1)])], ["站点签入", "上架"], 1, 4)
+    assert missing == ["上架"]
 
 
 def test_provision_card_prefill():
     card = provision_card(parse_request(REQ, "5551234567"), "ou_1")
-    form = card["elements"][1]
-    by = {e["name"]: e for e in form["elements"]}
-    assert by["org"]["default_value"] == "DEN01" and by["phone"]["default_value"] == "5551234567"
-    assert len(by["perms"]["selected_values"]) == 6
+    by = {e["name"]: e for e in card["elements"][1]["elements"]}
+    assert by["station"]["default_value"] == "DEN01" and by["phone"]["default_value"] == "5551234567"
+    assert len(by["perms"]["selected_values"]) == 6 and by["dept"]["required"] is False
     assert by["submit"]["value"] == {"act": "provision", "requester": "ou_1"}
 
 
 def test_provision_dms_calls():
-    calls = []
+    seen = {}
 
     def handler(req: httpx.Request):
-        calls.append((req.method, req.url.path))
-        if req.url.path.endswith("/dept/tree"):
-            return httpx.Response(200, json={"code": 200, "data": [
-                {"id": 9, "label": "Gofo", "children": [{"id": 10, "label": "DEN01"}]}]})
+        seen[req.url.path.split("prod-api")[-1]] = json.loads(req.content) if req.content else None
+        p = req.url.path
+        if p.endswith("/activeGroupTree/1"):
+            return httpx.Response(200, json={"code": 200, "data": [{"groupId": 1, "groupName": "Gofo-Express", "type": 1, "childsNode": [
+                {"groupId": 5000001, "groupName": "美西大区", "type": 7, "childsNode": [
+                    {"groupId": 206, "groupName": "DEN01", "type": 3, "childsNode": [
+                        {"groupId": 209, "groupName": "DEN-CBL", "type": 2, "childsNode": None}]}]}]}]})
+        if p.endswith("/treeListV2"):
+            return httpx.Response(200, json={"code": 200, "data": [{"deptId": 1, "deptName": "Root", "children": [
+                {"deptId": 84, "deptName": "WE Team", "children": []}]}]})
+        if "listGroupPostLessCurrWeight" in p:
+            return httpx.Response(200, json={"code": 200, "data": [{"postId": 169, "postName": "PDA签到、签退、查单"}]})
+        if p.endswith("/internalStaffInformalUserAdd"):
+            return httpx.Response(200, json={"code": 200, "data": {"userId": "ENC", "type": "2"}})
+        if p.endswith("/internalStaffUserPage/desensitize"):
+            return httpx.Response(200, json={"code": 200, "data": {"records": [
+                {"userId": 505417, "userIdStr": "ENC", "userNo": "505417", "userMold": "1"}]}})
+        if p.endswith("/getMenuSystemType"):
+            return httpx.Response(200, json={"code": 200, "data": [{"key": 4, "label": "站点PDA"}]})
         return httpx.Response(200, json={"code": 200, "data": None})
 
     c = _client(handler)
-    assert c.find_org_id("DEN01") == 10 and c.find_org_id("NOPE") is None
-    c.create_temp_worker(name="n", phone="123", org_id=10, email="a@gofo.com")
-    c.assign_menus("U", "站点PDA", [2], [1])
-    assert [m for m, _ in calls[-2:]] == ["POST", "POST"]
+    assert c.find_group("den01") == (206, "美西大区") and c.find_group("NOPE") is None
+    assert c.find_dept_id("WE Team") == 84 and c.find_post_id(206, "PDA签到、签退、查单") == 169
+    assert c.create_temp_worker(user_no="000002", name="n", phone="123", dept_id=84, group_id=206,
+                                post_id=169) == "ENC"
+    assert seen["/bas-baseapi/pc/user-info/internalStaffInformalUserAdd"] == {
+        "userNo": "000002", "userName": "n", "status": "0", "userMold": "1", "openLogin": 0,
+        "userType": "00", "country": "US", "depts": [84], "phoneNumber": "123",
+        "baseUserGroupsDTOList": [{"groupId": 206, "postList": [169]}]}
+    [st] = c.find_internal_by_phone("123")
+    assert st.user_id == 505417 and st.user_mold == "1"
+    assert seen["/bas-baseapi/pc/user-info/internalStaffUserPage/desensitize"]["userType"] == "00"
+    assert c.system_type("站点PDA") == 4
+    c.bind_menus("ENC", [{"menuId": 1}])
+    assert seen["/bas-baseapi/pc/user-info/userBindMenu"] == {"list": [{"menuId": 1}], "userIdStr": "ENC"}

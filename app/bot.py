@@ -25,7 +25,7 @@ from lark_oapi.event.callback.model.p2_card_action_trigger import (
 
 from .config import Config
 from .dms import DmsClient, DmsError, DmsRateLimited, Staff
-from .provision import (PDA_TAB, PERMISSIONS, is_provision_request, parse_request,
+from .provision import (DEFAULT_POST, PDA_TAB, PERMISSIONS, REGION_TEAM, is_provision_request, parse_request,
                         provision_card, resolve_menus)
 from .security import (Audit, RateLimiter, check_access, email_allowed, extract_phone,
                        mask_email, mask_phone)
@@ -162,7 +162,7 @@ class ResetBot:
 
         if value["act"] == "provision":
             form = dict(getattr(ev.action, "form_value", None) or {})
-            if not (form.get("name") and form.get("phone") and form.get("org") and form.get("perms")):
+            if not (form.get("name") and form.get("phone") and form.get("station") and form.get("perms")):
                 return toast("error", "请填写完整：姓名、手机号、组织、权限。")
             if not self.limiter.allow(clicker):
                 return toast("error", "操作过于频繁，请稍后再试。")
@@ -214,7 +214,8 @@ class ResetBot:
             self._send_chat(chat_id, "text", {"text": f"{mention} 重置失败，请联系管理员（不要重复点击）。"})
 
     def _do_provision(self, chat_id: str, requester: str, form: dict) -> None:
-        name, org = str(form["name"]).strip(), str(form["org"]).strip()
+        name, station = str(form["name"]).strip(), str(form["station"]).strip()
+        dept_name = str(form.get("dept") or "").strip()
         phone = "".join(c for c in str(form["phone"]) if c.isdigit())
         perms = [p for p in form["perms"] if p in PERMISSIONS]
         mention = f'<at user_id="{requester}"></at>'
@@ -231,32 +232,47 @@ class ResetBot:
             if not 7 <= len(phone) <= 15 or not perms:
                 return say("手机号或权限无效，请重新发起。")
 
-            org_id = self.dms.find_org_id(org)
-            if org_id is None:
-                return say(f"DMS 组织树里找不到「{org}」，请核对后重新发起。")
+            grp = self.dms.find_group(station)
+            if not grp:
+                return say(f"DMS 里找不到站点「{station}」，请核对后重新发起。")
+            group_id, region = grp
+            dept_name = dept_name or REGION_TEAM.get(region, "")
+            dept_id = self.dms.find_dept_id(dept_name) if dept_name else None
+            if dept_id is None:
+                return say(f"站点 {station}（{region}）找不到对应的所属组织，请在表单「所属组织」里手动填写部门名称。")
+            post_id = self.dms.find_post_id(group_id, DEFAULT_POST)
+            if post_id is None:
+                return say(f"站点 {station} 下没有岗位「{DEFAULT_POST}」，请联系管理员。")
             if self.dms.find_internal_by_phone(phone):
                 self.audit.log(requester=requester, chat_id=chat_id, event="provision_dup", phone=phone)
                 return say(f"手机号 {mask_phone(phone)} 已存在账号，未重复创建。")
 
-            self.dms.create_temp_worker(name=name, phone=phone, org_id=org_id, email=email)
+            uid = self.dms.create_temp_worker(user_no=self.dms.next_user_no(), name=name, phone=phone,
+                                              dept_id=dept_id, group_id=group_id, post_id=post_id)
             self.audit.log(requester=requester, chat_id=chat_id, event="provision_created",
-                           email=email, phone=phone, detail=f"org={org} perms={perms}")
-            matches = self.dms.find_internal_by_phone(phone)
+                           email=email, phone=phone, detail=f"station={station} dept={dept_name} perms={perms}")
+            # Re-search by phone (as the UI flow does) to get the numeric user id.
+            matches = [m for m in self.dms.find_internal_by_phone(phone) if m.user_id_str == uid] \
+                or self.dms.find_internal_by_phone(phone)
             if len(matches) != 1:
                 return say(f"账号已创建，但按手机号检索到 {len(matches)} 条，未分配权限，请人工处理。")
-            uid = matches[0].user_id_str
+            staff = matches[0]
 
-            checked, half, missing = resolve_menus(self.dms.get_menu_tree(uid, PDA_TAB), perms)
+            system_type = self.dms.system_type(PDA_TAB)
+            if system_type is None:
+                return say(f"账号已创建（工号 {staff.user_no}），但找不到菜单系统「{PDA_TAB}」，未分配权限，请人工处理。")
+            entries, missing = resolve_menus(self.dms.get_menu_tree(system_type), perms,
+                                             staff.user_id, system_type)
             if missing:
                 self.audit.log(requester=requester, chat_id=chat_id, event="provision_menu_missing",
                                phone=phone, detail=",".join(missing))
-                return say(f"账号已创建（工号 {matches[0].user_no}），但{PDA_TAB}菜单里找不到：{'、'.join(missing)}。"
+                return say(f"账号已创建（工号 {staff.user_no}），但{PDA_TAB}菜单里找不到：{'、'.join(missing)}。"
                            "未分配任何权限，请人工处理。")
-            self.dms.assign_menus(uid, PDA_TAB, checked, half)
-            self.dms.reset_and_send(uid, email)      # initial password -> requester's mailbox
+            self.dms.bind_menus(staff.user_id_str, entries)
+            self.dms.send_pwd(staff.user_id_str, email)      # initial password -> requester's mailbox
             self.audit.log(requester=requester, chat_id=chat_id, event="provision_ok", email=email,
-                           phone=phone, target_user_no=matches[0].user_no, detail=f"perms={perms}")
-            say(f"已创建临时工 {name}（工号 {matches[0].user_no}，{mask_phone(phone)}），"
+                           phone=phone, target_user_no=staff.user_no, detail=f"perms={perms}")
+            say(f"已创建临时工 {name}（工号 {staff.user_no}，站点 {station}，{mask_phone(phone)}），"
                 f"已分配{PDA_TAB}权限：{'、'.join(perms)}。初始密码已发送到 {mask_email(email)}。")
         except DmsRateLimited:
             say("DMS 提示请求过于频繁，请稍后再试。")

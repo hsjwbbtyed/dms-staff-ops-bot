@@ -21,9 +21,10 @@ a group chat bot to reset pwd
 创建临时工 → 按手机号检索 → 菜单分配「站点PDA」→ 初始密码发到发起人本人飞书企业邮箱。
 代码：`app/provision.py`（解析/卡片/菜单匹配）、`app/bot.py: _do_provision`、`app/dms.py` 末尾的 provisioning 方法。
 
-**⚠️ 待联调**：新增临时工 / 组织树 / 内部员工检索 / 菜单树 / 菜单分配 的 DMS 接口路径与 body 目前是按命名惯例的**推测值**
-（`app/dms.py` 顶部 `EP_*` 常量），需用浏览器 HAR 对照修正；表单卡片 JSON 也需在真实租户验证。
-「退回站点 / 重派扫描 / 上架」在菜单树中的节点名需确认（`app/provision.py: PERMISSIONS`）。
+接口均来自 HAR 抓包（创建：`internalStaffInformalUserAdd`；检索：`internalStaffUserPage/desensitize`；菜单：`getTreeList/{systemType}` + `userBindMenu`；密码：`sendUserPwd`）。
+站点 → group（`activeGroupTree`），所属组织默认按站点所属大区映射（美西大区→WE Team 等，见 `app/provision.py: REGION_TEAM`，表单可手填覆盖），岗位固定为「PDA签到、签退、查单」。
+
+**待联调**：表单卡片 JSON 需在真实 Lark 租户验证；`userBindMenu` 的 `parentNode` 规则是按一次抓包推断的（叶子节点带 parentNode，有子节点/顶层的不带）。
 
 ## 测试账号（DMS 外部员工，仅用于联调）
 - 姓名：reset test
