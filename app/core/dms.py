@@ -17,6 +17,7 @@ status: "0" = 在职, "1" = 离职.  Auth: `Authorization: Bearer <JWT>` + stati
 from __future__ import annotations
 
 import logging
+import re
 import os
 import threading
 import time
@@ -113,6 +114,13 @@ def _browser_login(username: str, password: str, login_url: str, timeout_s: floa
             page.goto(login_url, wait_until="networkidle", timeout=timeout_s * 1000)
             page.locator("input[type=text]").first.fill(username)
             page.locator("input[type=password]").first.fill(password)
+            # The login page has a mandatory "I agree to the Terms of Use / Privacy Policy" box
+            # (and an optional "Remember password" one that must stay untouched).
+            for box in page.locator("input[type=checkbox]").all():
+                label = box.locator("xpath=ancestor::label[1]")
+                text = label.inner_text() if label.count() else ""
+                if re.search(r"agree|同意", text, re.I) and not box.is_checked():
+                    box.check(force=True)
             page.locator("button[type=submit]").first.click()
             deadline = time.time() + timeout_s
             while not token and time.time() < deadline:

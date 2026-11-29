@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 
 import lark_oapi as lark
 from lark_oapi.api.contact.v3 import GetUserRequest
@@ -47,14 +48,42 @@ class Lark:
         if not resp.success():
             log.error("send failed: %s %s", resp.code, resp.msg)
 
+    _TTL_S = 3600
+
+    def _cached(self, key: str, fetch):
+        """Tiny TTL cache: audit rows repeat the same few lookups for every command."""
+        cache = self.__dict__.setdefault("_cache", {})
+        hit = cache.get(key)
+        if hit and time.time() - hit[0] < self._TTL_S:
+            return hit[1]
+        value = fetch()
+        if value:                       # never cache a failed/empty lookup
+            cache[key] = (time.time(), value)
+        return value
+
+    def profile(self, open_id: str) -> dict:
+        """{'name', 'employee_no'} of a Lark user; fields are '' when the app may not read them."""
+        def fetch() -> dict:
+            try:
+                resp = self.client.contact.v3.user.get(
+                    GetUserRequest.builder().user_id(open_id).user_id_type("open_id").build())
+                if resp.success() and resp.data and resp.data.user:
+                    u = resp.data.user
+                    return {"name": getattr(u, "name", "") or "", "employee_no": getattr(u, "employee_no", "") or ""}
+            except Exception:  # noqa: BLE001 - audit must never break because a lookup failed
+                log.exception("profile lookup failed")
+            return {}
+        return self._cached("u:" + open_id, fetch) or {"name": "", "employee_no": ""}
+
+    def identity(self, open_id: str, chat_id: str) -> dict:
+        """Who + where, for the operation log."""
+        p = self.profile(open_id)
+        label = self._cached("c:" + chat_id, lambda: self.chat_label(chat_id) if chat_id else "")
+        return {"name": p["name"], "employee_no": p["employee_no"], "chat_name": label or ""}
+
     def user_name(self, open_id: str) -> str:
         """Display name for escalation notes; '' when unreadable."""
-        try:
-            resp = self.client.contact.v3.user.get(
-                GetUserRequest.builder().user_id(open_id).user_id_type("open_id").build())
-            return (resp.data.user.name or "") if resp.success() and resp.data and resp.data.user else ""
-        except Exception:  # noqa: BLE001 - never let a name lookup break an escalation
-            return ""
+        return self.profile(open_id)["name"]
 
     def chat_label(self, chat_id: str) -> str:
         """Group name, or '私聊' for a p2p chat; falls back to the bare chat_id."""

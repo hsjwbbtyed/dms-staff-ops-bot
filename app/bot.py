@@ -36,6 +36,7 @@ class StaffOpsBot:
                                   employee_no_of=self.lark.employee_no,
                                   profile_email_of=self.lark.profile_email,
                                   email_map=cfg.reset_email_map)
+        audit.identify = getattr(self.lark, "identity", None)
         self.limiter = RateLimiter(cfg.rate_limit_count, cfg.rate_limit_window_s)
         self._pool = ThreadPoolExecutor(max_workers=4)
         self._seen: set[str] = set()        # Lark may redeliver events

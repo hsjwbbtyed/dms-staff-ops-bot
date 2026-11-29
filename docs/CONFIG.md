@@ -95,3 +95,22 @@ RESET_DRY_RUN=true
 ```
 
 先用 `RESET_DRY_RUN=true` 验证流程，再改 `false`。
+
+## 7. 操作日志（审计库）
+
+每条指令的每个步骤（搜索、尝试、成功、拒绝、转人工）都会写入 SQLite（`AUDIT_DB_PATH`），同时打到进程日志。字段：
+
+| 字段 | 来源 |
+|---|---|
+| 时间 `ts` | 写入时间，**UTC** |
+| 飞书 id `requester_open_id` | 消息事件 |
+| 名字 `requester_name` | 飞书通讯录，需要 `contact:user.base:readonly` |
+| 工号 `requester_employee_no` | 飞书通讯录的 `employee_no`。**需要读取工号的权限，未开通时为空**（只要能读到就自动填） |
+| 群 `chat_id` / `chat_name` | 消息事件 / 飞书群信息；私聊的群名显示为“私聊” |
+| 目标员工工号、脱敏手机号、脱敏邮箱、结果 | 重置流程本身 |
+
+名字、群名查询有 1 小时缓存，查询失败不会影响指令执行，只是对应字段为空。查看最近记录：
+
+```
+python -m app.oplog 50
+```

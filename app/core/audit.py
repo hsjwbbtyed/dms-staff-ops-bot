@@ -16,13 +16,16 @@ log = logging.getLogger(__name__)
 COLUMNS = {"feature": "TEXT", "requester_open_id": "TEXT", "chat_id": "TEXT", "message_id": "TEXT",
            "phone_masked": "TEXT", "email_masked": "TEXT", "target_kind": "TEXT",
            "target_user_no": "TEXT", "event": "TEXT", "from_status": "TEXT", "to_status": "TEXT",
-           "dry_run": "INTEGER", "detail": "TEXT"}
+           "dry_run": "INTEGER", "detail": "TEXT",
+           "requester_name": "TEXT", "requester_employee_no": "TEXT", "chat_name": "TEXT"}
 
 
 class Audit:
     def __init__(self, path: str):
         self._conn = sqlite3.connect(path, check_same_thread=False)
         self._lock = threading.Lock()
+        # optional (open_id, chat_id) -> {"name","employee_no","chat_name"}; set by the bot
+        self.identify = None
         self._conn.execute("CREATE TABLE IF NOT EXISTS audit "
                            "(id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT)")
         have = {r[1] for r in self._conn.execute("PRAGMA table_info(audit)")}
@@ -35,15 +38,24 @@ class Audit:
             phone: str = "", email: str = "", target_kind: str = "", target_user_no: str = "",
             from_status: str = "", to_status: str = "", dry_run: bool = False,
             detail: str = "") -> None:
+        who: dict = {}
+        if self.identify and requester:           # looked up before taking the lock (network call)
+            try:
+                who = self.identify(requester, chat_id) or {}
+            except Exception:  # noqa: BLE001 - a failed lookup must never block the audit write
+                log.exception("identity lookup failed")
         with self._lock:
             self._conn.execute(
                 "INSERT INTO audit (ts,feature,requester_open_id,chat_id,message_id,phone_masked,"
-                "email_masked,target_kind,target_user_no,event,from_status,to_status,dry_run,detail) "
-                "VALUES (datetime('now'),?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "email_masked,target_kind,target_user_no,event,from_status,to_status,dry_run,detail,"
+                "requester_name,requester_employee_no,chat_name) "
+                "VALUES (datetime('now'),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (feature, requester, chat_id, message_id, mask_phone(phone) if phone else "",
                  mask_email(email) if email else "", target_kind, target_user_no, event,
-                 from_status, to_status, int(dry_run), detail))
+                 from_status, to_status, int(dry_run), detail,
+                 who.get("name", ""), who.get("employee_no", ""), who.get("chat_name", "")))
             self._conn.commit()
-        log.info("audit %s/%s phone=%s email=%s user_no=%s dry_run=%s detail=%s", feature, event,
+        log.info("audit %s/%s by=%s(%s) in=%s phone=%s email=%s user_no=%s dry_run=%s detail=%s", feature, event,
+                 who.get("name") or "-", requester or "-", who.get("chat_name") or chat_id or "-",
                  mask_phone(phone) if phone else "-", mask_email(email) if email else "-",
                  target_user_no or "-", dry_run, detail or "-")
