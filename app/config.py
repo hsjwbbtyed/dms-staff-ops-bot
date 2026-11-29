@@ -40,7 +40,7 @@ class Config:
         return cls(
             lark_app_id=os.getenv("LARK_APP_ID", ""),
             lark_app_secret=os.getenv("LARK_APP_SECRET", ""),
-            lark_domain=os.getenv("LARK_DOMAIN", "lark").lower(),
+            lark_domain=os.getenv("LARK_DOMAIN", "lark").strip().rstrip("/"),
             dms_base_url=os.getenv("DMS_BASE_URL", cls.dms_base_url).rstrip("/"),
             dms_auth_tag=os.getenv("DMS_AUTH_TAG", ""),
             dms_token=os.getenv("DMS_TOKEN", ""),

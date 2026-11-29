@@ -40,7 +40,10 @@ class ResetBot:
     def __init__(self, cfg: Config, dms: DmsClient, audit: Audit):
         self.cfg, self.dms, self.audit = cfg, dms, audit
         self.limiter = RateLimiter(cfg.rate_limit_count, cfg.rate_limit_window_s)
-        self.domain = lark.FEISHU_DOMAIN if cfg.lark_domain == "feishu" else lark.LARK_DOMAIN
+        # LARK_DOMAIN: "feishu" | "lark" | a full base URL (e.g. https://open.larkenterprise.com)
+        d = cfg.lark_domain
+        self.domain = (d if d.startswith("http") else
+                       lark.FEISHU_DOMAIN if d == "feishu" else lark.LARK_DOMAIN)
         self.client = (lark.Client.builder().app_id(cfg.lark_app_id)
                        .app_secret(cfg.lark_app_secret).domain(self.domain).build())
         self._pool = ThreadPoolExecutor(max_workers=4)
