@@ -5,10 +5,13 @@ Phone/email are stored masked.
 """
 from __future__ import annotations
 
+import logging
 import sqlite3
 import threading
 
 from .security import mask_email, mask_phone
+
+log = logging.getLogger(__name__)
 
 COLUMNS = {"feature": "TEXT", "requester_open_id": "TEXT", "chat_id": "TEXT", "message_id": "TEXT",
            "phone_masked": "TEXT", "email_masked": "TEXT", "target_kind": "TEXT",
@@ -41,3 +44,6 @@ class Audit:
                  mask_email(email) if email else "", target_kind, target_user_no, event,
                  from_status, to_status, int(dry_run), detail))
             self._conn.commit()
+        log.info("audit %s/%s phone=%s email=%s user_no=%s dry_run=%s detail=%s", feature, event,
+                 mask_phone(phone) if phone else "-", mask_email(email) if email else "-",
+                 target_user_no or "-", dry_run, detail or "-")
