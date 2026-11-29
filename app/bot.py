@@ -114,7 +114,7 @@ class StaffOpsBot:
             what = what or (f"{r.feature} " + (STATUS_NAME.get(r.status, "") if r.feature == STATUS else "") if r else "")
             self.lark.dm_owner(
                 f"⚠️ 需人工处理：{out.owner_note}\n功能：{what.strip()} 手机 {mask_phone(phone) if phone else '-'}\n"
-                f"发起人 open_id：{ctx.requester}\n群 chat_id：{ctx.chat_id}\n消息 ID：{ctx.message_id}")
+                f"{self.lark.who(ctx.requester, ctx.chat_id)}\n消息 ID：{ctx.message_id}")
 
     # ------------------------------------------------------------------ card callback
     def on_card(self, data: P2CardActionTrigger) -> P2CardActionTriggerResponse:
@@ -147,7 +147,7 @@ class StaffOpsBot:
         self.lark.send(chat_id, "text", {"text": f"{mention} {out.text}"})
         if out.kind == ESCALATE:
             self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：重置密码 工号 {value.get('no', '')} "
-                               f"手机 {mask_phone(value.get('phone', ''))}\n发起人 open_id：{requester}\n群 chat_id：{chat_id}")
+                               f"手机 {mask_phone(value.get('phone', ''))}\n{self.lark.who(requester, chat_id)}")
 
     # ------------------------------------------------------------------ run
     def keepalive_loop(self) -> None:

@@ -47,6 +47,31 @@ class Lark:
         if not resp.success():
             log.error("send failed: %s %s", resp.code, resp.msg)
 
+    def user_name(self, open_id: str) -> str:
+        """Display name for escalation notes; '' when unreadable."""
+        try:
+            resp = self.client.contact.v3.user.get(
+                GetUserRequest.builder().user_id(open_id).user_id_type("open_id").build())
+            return (resp.data.user.name or "") if resp.success() and resp.data and resp.data.user else ""
+        except Exception:  # noqa: BLE001 - never let a name lookup break an escalation
+            return ""
+
+    def chat_label(self, chat_id: str) -> str:
+        """Group name, or '私聊' for a p2p chat; falls back to the bare chat_id."""
+        try:
+            from lark_oapi.api.im.v1 import GetChatRequest
+            resp = self.client.im.v1.chat.get(GetChatRequest.builder().chat_id(chat_id).build())
+            if resp.success() and resp.data:
+                return resp.data.name or ("私聊" if getattr(resp.data, "chat_mode", "") == "p2p" else chat_id)
+        except Exception:  # noqa: BLE001
+            pass
+        return chat_id
+
+    def who(self, open_id: str, chat_id: str) -> str:
+        """One block for owner notes: requester name/open_id and where they asked."""
+        return (f"发起人：{self.user_name(open_id) or '(读不到姓名)'}（{open_id}）\n"
+                f"来自：{self.chat_label(chat_id)}（{chat_id}）")
+
     def dm_owner(self, text: str) -> None:
         if not self.cfg.owner_open_id:
             log.error("OWNER_OPEN_ID not set; cannot escalate: %s", text)

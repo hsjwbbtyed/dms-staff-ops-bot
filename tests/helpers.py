@@ -78,3 +78,4 @@ class FakeLark:
     def dm_owner(self, text): self.owner.append(text)
     def employee_no(self, open_id): return self._eno
     def profile_email(self, open_id): return None
+    def who(self, open_id, chat_id): return f"发起人：{open_id}\n来自：{chat_id}"
