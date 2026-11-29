@@ -75,6 +75,7 @@ class ResetBot:
     def on_message(self, data) -> None:
         msg = data.event.message
         open_id = data.event.sender.sender_id.open_id
+        log.info("INCOMING [%s/%s] %s", msg.chat_type, msg.message_type, msg.content)
         if msg.message_type != "text":
             return
         # In groups only react when the bot is @-mentioned (Lark already filters by scope,
