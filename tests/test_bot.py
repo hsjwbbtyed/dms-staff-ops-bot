@@ -57,7 +57,7 @@ def test_reset_flow_card_then_confirm(tmp_path):
     value = card["elements"][1]["actions"][0]["value"]
     b._do_reset("oc_1", "card1", "ou_1", value)
     assert fake.sends == [{"email": "me@gofo.com", "userId": "E0"}]
-    assert "已发送到 me***@gofo.com" in lark.sent[-1][1]["text"]
+    assert "已发送到 me@gofo.com" in lark.sent[-1][1]["text"]
 
 
 def test_help_and_missing_phone(tmp_path):

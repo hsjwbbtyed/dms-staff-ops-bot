@@ -16,7 +16,7 @@ from ..core.audit import Audit
 from ..core.dms import (ACTIVE, EXTERNAL, INTERNAL, DmsAuthError, DmsClient, DmsError,
                         DmsNotSupported, DmsRateLimited, Staff, same_phone)
 from ..core.outcome import CONFIRM, DENIED, DONE, DRY, ESCALATE, INVALID, NOTFOUND, Ctx, Outcome
-from ..core.security import email_allowed, mask_email, validate_phone
+from ..core.security import email_allowed, validate_phone
 
 log = logging.getLogger(__name__)
 FEATURE = "reset_pwd"
@@ -106,11 +106,11 @@ class ResetService:
                 base["email"] = email
                 if self.dry_run:
                     self.audit.log(event="dry_run", **base)
-                    return Outcome(DRY, f"[试运行] 将重置工号 {user_no} 的密码，并发送到 {mask_email(email)}，未写入 DMS。")
+                    return Outcome(DRY, f"[试运行] 将重置工号 {user_no} 的密码，并发送到 {email}，未写入 DMS。")
                 self.audit.log(event="attempt", **base)
                 self.dms.reset_external_and_send(user_id_str, email)
                 self.audit.log(event="ok", **base)
-                return Outcome(DONE, f"工号 {user_no} 的密码已重置，新密码已发送到 {mask_email(email)}。")
+                return Outcome(DONE, f"工号 {user_no} 的密码已重置，新密码已发送到 {email}。")
             # internal
             if self.dry_run:
                 self.audit.log(event="dry_run", **base)

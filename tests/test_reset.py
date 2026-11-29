@@ -31,7 +31,7 @@ def test_prepare_rejections(tmp_path):
 def test_external_reset_mails_requesters_email(tmp_path):
     fake = FakeDms()
     out = make(tmp_path, fake).execute("external", "E0", "1", "7725550001", CTX)
-    assert out.kind == DONE and "me***@gofo.com" in out.text
+    assert out.kind == DONE and "me@gofo.com" in out.text
     assert fake.resets == ["E0"] and fake.sends == [{"email": "me@gofo.com", "userId": "E0"}]
 
 
@@ -128,7 +128,7 @@ def test_email_map_is_sole_source_when_configured(tmp_path):
 def test_email_override_is_used_instead_of_requesters(tmp_path):
     fake = FakeDms()
     out = make(tmp_path, fake).execute("external", "E0", "1", "7725550001", CTX, "Other@Gofo.com")
-    assert out.kind == DONE and "ot***@gofo.com" in out.text
+    assert out.kind == DONE and "other@gofo.com" in out.text
     assert fake.sends == [{"email": "other@gofo.com", "userId": "E0"}]
 
 
