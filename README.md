@@ -4,7 +4,7 @@ a group chat bot to reset pwd
 
 ## DMS 外部员工密码重置机器人 (Lark)
 
-群里 `@机器人 重置 <手机号>` → 搜索 → 确认卡片 → 重置密码并发送到**发起人本人**的企业邮箱。
+群里 `@机器人 重置 <手机号>` → 搜索 → 确认卡片 → 重置密码并发送到**发起人本人**的企业邮箱。（目前bot没有开放读取profile里business emial的权限，因此目标邮箱需要指令里带上，顺序不限）
 
 ## 运行
 1. `pip install -r requirements.txt`
