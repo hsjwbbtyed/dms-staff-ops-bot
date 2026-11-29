@@ -88,3 +88,32 @@ def test_reset_with_foreign_domain_is_refused_before_any_card(tmp_path):
     b._handle(CTX, "@_user_1 reset 7725550001 me@evil.com")
     assert not [c for c in lark.sent if c[0] == "interactive"]
     assert "域名不在允许范围" in lark.replies[0] and fake.resets == []
+
+
+def test_dry_keyword_on_reset_previews_and_never_writes_even_with_dry_run_off(tmp_path):
+    fake = FakeDms()
+    b, lark = bot(tmp_path, fake, reset_dry=False)          # RESET_DRY_RUN=false: would really reset
+    b._handle(CTX, "@_user_1 重置 7725550001 试运行 a@gofo.com")
+    card, value = _card_value(lark)
+    assert value["dry"] is True and "试运行" in json.dumps(card, ensure_ascii=False)
+    b._do_reset("oc_1", "om_card", "ou_1", value)
+    assert fake.resets == [] and fake.sends == []
+    assert "试运行" in lark.sent[-1][1]["text"]
+
+
+def test_reset_without_dry_keyword_still_really_resets_when_dry_run_off(tmp_path):
+    fake = FakeDms()
+    b, lark = bot(tmp_path, fake, reset_dry=False)
+    b._handle(CTX, "@_user_1 reset 7725550001 a@gofo.com")
+    _, value = _card_value(lark)
+    assert value["dry"] is False
+    b._do_reset("oc_1", "om_card", "ou_1", value)
+    assert fake.sends == [{"email": "a@gofo.com", "userId": "E0"}]
+
+
+def test_token_failure_note_to_owner_tells_how_to_get_a_new_token(tmp_path):
+    from app.core.dms import DmsAuthError
+    b, lark = bot(tmp_path, FakeDms())
+    out = b.reset._error(DmsAuthError(401, "expired"), {"feature": "reset_pwd", "requester": "ou_1",
+                                                         "chat_id": "oc_1", "message_id": "om_1", "dry_run": False})
+    assert "Authorization" in out.owner_note and "DMS_TOKEN" in out.owner_note and "GET_DMS_TOKEN" in out.owner_note

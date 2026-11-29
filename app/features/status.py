@@ -9,7 +9,7 @@ import logging
 
 from ..core.audit import Audit
 from ..core.dms import STATUS_NAME, DmsAuthError, DmsClient, DmsError, DmsRateLimited, same_phone
-from ..core.outcome import DENIED, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, Ctx, Outcome
+from ..core.outcome import DENIED, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, TOKEN_HELP, Ctx, Outcome
 from ..core.security import validate_phone
 
 log = logging.getLogger(__name__)
@@ -74,7 +74,7 @@ class StatusService:
             return Outcome(DENIED, "DMS 提示请求过于频繁，请稍后再试。")
         except DmsAuthError as e:
             self.audit.log(event="auth_error", target_user_no=user_no, detail=str(e), **base)
-            return Outcome(ESCALATE, "DMS 登录已失效，已通知管理员，请稍后再试。", f"DMS token 失效/无权限：{e}")
+            return Outcome(ESCALATE, "DMS 登录已失效，已通知管理员，请稍后再试。", f"DMS token 失效/无权限：{e}\n{TOKEN_HELP}")
         except DmsError as e:
             log.exception("DMS error")
             self.audit.log(event="dms_error", target_user_no=user_no, detail=str(e), **base)

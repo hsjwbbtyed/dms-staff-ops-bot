@@ -7,7 +7,7 @@ Lark 群机器人：在群里 @ 它，完成 DMS 员工的日常运维操作。�
 | 在职状态 | `@bot 离职 <手机号>` / `@bot 在职 <手机号>` | 仅外部员工；已是目标状态则不改 |
 | 重置密码 | `@bot 重置 <手机号>` / `@bot 重置 <手机号> <邮箱>` | 外部、内部员工；需点确认卡片。可加 `内部` / `外部` 指定类型 |
 
-所有指令可加 `dry` 或 `试运行`：只预览，不写入。完整环境变量清单见 [`docs/CONFIG.md`](docs/CONFIG.md)。
+所有指令可加 `dry` 或 `试运行`：只预览，不写入。完整环境变量清单见 [`docs/CONFIG.md`](docs/CONFIG.md)；token 怎么拿见 [`docs/GET_DMS_TOKEN.md`](docs/GET_DMS_TOKEN.md)；踩过的坑与上线检查清单见 [`docs/PITFALLS.md`](docs/PITFALLS.md)。
 
 ## 指令格式
 

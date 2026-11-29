@@ -15,7 +15,7 @@ from typing import Callable
 from ..core.audit import Audit
 from ..core.dms import (ACTIVE, EXTERNAL, INTERNAL, DmsAuthError, DmsClient, DmsError,
                         DmsNotSupported, DmsRateLimited, Staff, same_phone)
-from ..core.outcome import CONFIRM, DENIED, DONE, DRY, ESCALATE, INVALID, NOTFOUND, Ctx, Outcome
+from ..core.outcome import CONFIRM, DENIED, DONE, DRY, ESCALATE, INVALID, NOTFOUND, TOKEN_HELP, Ctx, Outcome
 from ..core.security import email_allowed, validate_phone
 
 log = logging.getLogger(__name__)
@@ -87,9 +87,12 @@ class ResetService:
 
     # ------------------------------------------------------------------ step 2
     def execute(self, kind: str, user_id_str: str, user_no: str, phone: str, ctx: Ctx,
-                email_override: str = "") -> Outcome:
-        """Run after the requester clicked confirm. email_override = mailbox typed in the command."""
+                email_override: str = "", dry: bool = False) -> Outcome:
+        """Run after the requester clicked confirm. email_override = mailbox typed in the command.
+        dry = the command carried `dry` / `试运行`: preview only, even when RESET_DRY_RUN is off."""
+        dry_run = self.dry_run or dry
         base = self._base(ctx, phone=phone, target_kind=kind, target_user_no=user_no)
+        base["dry_run"] = dry_run
         email = ""
         try:
             if kind == EXTERNAL:
@@ -104,7 +107,7 @@ class ResetService:
                         self.audit.log(event="email_unresolved", detail=problem, **base)
                         return Outcome(ESCALATE, "查不到你的邮箱，已转人工处理。", problem)
                 base["email"] = email
-                if self.dry_run:
+                if dry_run:
                     self.audit.log(event="dry_run", **base)
                     return Outcome(DRY, f"[试运行] 将重置工号 {user_no} 的密码，并发送到 {email}，未写入 DMS。")
                 self.audit.log(event="attempt", **base)
@@ -112,7 +115,7 @@ class ResetService:
                 self.audit.log(event="ok", **base)
                 return Outcome(DONE, f"工号 {user_no} 的密码已重置，新密码已发送到 {email}。")
             # internal
-            if self.dry_run:
+            if dry_run:
                 self.audit.log(event="dry_run", **base)
                 return Outcome(DRY, f"[试运行] 将重置内部员工 {user_no} 的密码，由 DMS 发送到其系统已存邮箱，未写入 DMS。")
             self.audit.log(event="attempt", **base)
@@ -153,7 +156,7 @@ class ResetService:
             return Outcome(DENIED, "DMS 提示请求过于频繁，请稍后再试。")
         if isinstance(e, DmsAuthError):
             self.audit.log(event="auth_error", detail=str(e), **base)
-            return Outcome(ESCALATE, "DMS 登录已失效，已通知管理员，请稍后再试。", f"DMS token 失效/无权限：{e}")
+            return Outcome(ESCALATE, "DMS 登录已失效，已通知管理员，请稍后再试。", f"DMS token 失效/无权限：{e}\n{TOKEN_HELP}")
         if isinstance(e, DmsNotSupported):
             self.audit.log(event="not_supported", detail=str(e), **base)
             return Outcome(ESCALATE, "该操作所需的 DMS 接口尚未接入，已转人工处理。", str(e))
@@ -169,7 +172,7 @@ class ResetService:
         return Outcome(ESCALATE, "机器人内部错误，已转人工处理。", repr(e))
 
 
-def confirm_card(staff: Staff, ctx: Ctx, phone: str, email: str = "") -> dict:
+def confirm_card(staff: Staff, ctx: Ctx, phone: str, email: str = "", dry: bool = False) -> dict:
     """Lark interactive card: masked info + a confirm button only the requester may press."""
     if staff.kind == EXTERNAL and email:
         tail = f"确认后将重置该员工密码，并把新密码发送到你在指令里指定的邮箱：**{email}**。请核对无误再点确认。"
@@ -177,6 +180,8 @@ def confirm_card(staff: Staff, ctx: Ctx, phone: str, email: str = "") -> dict:
         tail = "确认后将重置该员工密码，并把新密码发送到**你本人**的企业邮箱（按你的工号在 DMS 内部员工中查得）。"
     else:
         tail = "确认后将重置该员工密码，新密码由 DMS 发送到其**系统中已存的邮箱**。"
+    if dry:
+        tail = "**【试运行】点确认只预览，不会真的重置，也不会发邮件。**\n" + tail
     body = (f"**类型**：{KIND_NAME[staff.kind]}\n**姓名**：{staff.name_masked}\n**工号**：{staff.user_no}\n"
             f"**手机**：{staff.phone_masked}\n**站点/分组**：{staff.group_names}\n**岗位**：{staff.post_name}\n\n{tail}")
     return {"config": {"wide_screen_mode": True},
@@ -188,4 +193,4 @@ def confirm_card(staff: Staff, ctx: Ctx, phone: str, email: str = "") -> dict:
                     "text": {"tag": "plain_text", "content": "确认重置"},
                     "value": {"act": "reset", "kind": staff.kind, "uid": staff.user_id_str,
                               "no": staff.user_no, "requester": ctx.requester, "phone": phone,
-                              "email": email if staff.kind == EXTERNAL else ""}}]}]}
+                              "email": email if staff.kind == EXTERNAL else "", "dry": dry}}]}]}
