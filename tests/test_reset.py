@@ -139,3 +139,9 @@ def test_email_override_outside_allowed_domains_is_denied_and_never_resets(tmp_p
     assert svc.check_target_email("x@gofo.com", "7725550001", CTX) is None
     assert svc.execute("external", "E0", "1", "7725550001", CTX, "x@evil.com").kind == DENIED
     assert fake.resets == [] and fake.sends == []
+
+
+def test_email_map_lookup_ignores_open_id_case(tmp_path):
+    r = make(tmp_path, FakeDms())
+    r.email_map = {"ou_abc": "ok@gofo.com"}
+    assert r._requester_email(Ctx(requester="OU_ABC", chat_id="oc_x", message_id="om_x"))[0] == "ok@gofo.com"

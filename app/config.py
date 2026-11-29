@@ -77,7 +77,7 @@ class Config:
             status=FeatureCfg.from_env("STATUS"),
             reset=FeatureCfg.from_env("RESET"),
             reset_email_domains=[d.lower() for d in _csv("RESET_EMAIL_DOMAINS")],
-            reset_email_map={k.strip(): v.strip().lower() for k, _, v in
+            reset_email_map={k.strip().lower(): v.strip().lower() for k, _, v in
                              (x.partition("=") for x in _csv("RESET_EMAIL_MAP")) if k.strip() and v.strip()},
             internal_enabled=_bool("INTERNAL_ENABLED", False),
         )

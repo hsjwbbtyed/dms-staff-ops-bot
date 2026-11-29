@@ -9,12 +9,16 @@ from app.core.dms import DmsClient, LoginTokenProvider, StaticTokenProvider
 def _load_dotenv(path: str = ".env") -> None:
     """Minimal .env loader (real environment variables win)."""
     import os
+    import re
     try:
         for line in open(path, encoding="utf-8"):
             line = line.strip()
             if line and not line.startswith("#") and "=" in line:
                 k, v = line.split("=", 1)
-                os.environ.setdefault(k.strip(), v.strip())
+                v = re.sub(r"\s+#.*$", "", v).strip()          # trailing "  # comment"
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":   # optional surrounding quotes
+                    v = v[1:-1]
+                os.environ.setdefault(k.strip(), v)
     except FileNotFoundError:
         pass
 

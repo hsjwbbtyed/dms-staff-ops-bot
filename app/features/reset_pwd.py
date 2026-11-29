@@ -128,7 +128,7 @@ class ResetService:
     def _requester_email(self, ctx: Ctx) -> tuple[str, str]:
         """Requester's Lark employee_no -> DMS internal staff -> email. Returns (email, problem)."""
         if self.email_map:              # admin-maintained allowlist: the only source when configured
-            email = self.email_map.get(ctx.requester, "")
+            email = self.email_map.get(ctx.requester.lower(), "")
             if not email:
                 return "", "提问人不在 RESET_EMAIL_MAP 登记名单里"
             if not email_allowed(self.email_domains, email):
