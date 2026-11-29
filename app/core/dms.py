@@ -62,6 +62,8 @@ class Staff:
     post_name: str
     status: str
     job_number: str = ""
+    user_id: int = 0      # numeric id (userBindMenu needs it)
+    user_mold: str = ""   # "1" = 临时工
 
 
 class TokenProvider(Protocol):
@@ -170,7 +172,8 @@ class DmsClient:
         return Staff(kind=kind, user_id_str=r["userIdStr"], user_no=str(r.get("userNo", "")),
                      name_masked=r.get("userName") or "", phone_masked=r.get("phoneNumber") or "",
                      group_names=r.get("groupNames") or "", post_name=r.get("postName") or "",
-                     status=str(r.get("status", "")), job_number=r.get("jobNumber") or "")
+                     status=str(r.get("status", "")), job_number=r.get("jobNumber") or "",
+                     user_id=int(r.get("userId") or 0), user_mold=str(r.get("userMold", "")))
 
     def search_external_by_phone(self, phone: str) -> list[Staff]:
         body = self._call("POST", "/bas-baseapi/pc/user-info/externalStaffUserPage/desensitize",
@@ -227,3 +230,67 @@ class DmsClient:
     def reset_internal(self, user_id_str: str) -> None:
         """Reset an internal employee's password; DMS mails it to the address it stores."""
         self._call("GET", f"/bas-baseapi/pc/user-info/resetPwd/{user_id_str}", retry_limited=1)
+
+    # -- temp-worker provisioning (内部员工管理 -> 新增临时工 + 菜单分配; HAR-verified) -----
+    def next_user_no(self) -> str:
+        return str(self._call("GET", "/base/user-info/getUserNo")["data"])
+
+    def find_group(self, station: str) -> tuple[int, str] | None:
+        """Station (e.g. DEN01) -> (groupId, region name) from the active group tree."""
+        data = self._call("GET", "/bas-baseapi/pc/auth-group/activeGroupTree/1").get("data") or []
+
+        def walk(nodes, region):
+            for n in nodes or []:
+                if n.get("groupName", "").upper() == station.upper() and n.get("type") == 3:
+                    return n["groupId"], region
+                hit = walk(n.get("childsNode"), n["groupName"] if n.get("type") == 7 else region)
+                if hit:
+                    return hit
+            return None
+        return walk(data, "")
+
+    def find_dept_id(self, name: str) -> int | None:
+        data = self._call("POST", "/bas-baseapi/pc/dept-info/treeListV2", json={}).get("data") or []
+
+        def walk(nodes):
+            for n in nodes or []:
+                if n.get("deptName") == name:
+                    return n["deptId"]
+                hit = walk(n.get("children"))
+                if hit is not None:
+                    return hit
+            return None
+        return walk(data)
+
+    def find_post_id(self, group_id: int, post_name: str) -> int | None:
+        body = self._call("GET", f"/bas-baseapi/pc/group-info/listGroupPostLessCurrWeight?groupId={group_id}")
+        for p in body.get("data") or []:
+            if p.get("postName") == post_name:
+                return p["postId"]
+        return None
+
+    def create_temp_worker(self, *, user_no: str, name: str, phone: str, dept_id: int,
+                           group_id: int, post_id: int, country: str = "US") -> str:
+        """userMold=1 -> 临时工, userType=00 -> internal. Returns the encrypted userIdStr."""
+        body = self._call("POST", "/bas-baseapi/pc/user-info/internalStaffInformalUserAdd", json={
+            "userNo": user_no, "userName": name, "status": "0", "userMold": "1", "openLogin": 0,
+            "userType": "00", "country": country, "depts": [dept_id], "phoneNumber": phone,
+            "baseUserGroupsDTOList": [{"groupId": group_id, "postList": [post_id]}]})
+        return body["data"]["userId"]
+
+    def system_type(self, label: str) -> int | None:
+        for t in self._call("GET", "/base/menu/getMenuSystemType").get("data") or []:
+            if t.get("label") == label:
+                return t["key"]
+        return None
+
+    def get_menu_tree(self, system_type: int) -> list[dict]:
+        return self._call("GET", f"/base/menu/getTreeList/{system_type}").get("data") or []
+
+    def bind_menus(self, user_id_str: str, entries: list[dict]) -> None:
+        self._call("POST", "/bas-baseapi/pc/user-info/userBindMenu",
+                   json={"list": entries, "userIdStr": user_id_str})
+
+    def send_pwd(self, user_id_str: str, email: str) -> None:
+        self._call("POST", "/bas-baseapi/pc/user-info/sendUserPwd",
+                   json={"email": email, "userId": user_id_str}, retry_limited=1)

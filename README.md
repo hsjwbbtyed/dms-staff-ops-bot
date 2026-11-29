@@ -107,3 +107,15 @@ sqlite3 audit.db "select ts,feature,event,target_user_no,detail from audit order
 - 登录自动化（密码前端加密 + 偶发验证码）未实现，暂用 `DMS_TOKEN`
 - Lark 权限名与 `employee_no` 可读性需联调确认
 - 旧版只做重置的 `audit.db` 可直接沿用，首次启动自动补列
+
+## 新增临时工（虚拟号）功能
+群里 `@机器人 帮忙开一个DEN01的虚拟号，功能需要站点签入、签到签退、退回站点、扫描查单、重派扫描、上架`
+→ 机器人解析站点/权限，发出预填表单卡片 → 发起人核对（姓名、手机号、站点、所属组织、权限）并提交 →
+创建临时工 → 按手机号检索 → 菜单分配「站点PDA」→ 初始密码发到**发起人本人**的企业邮箱（按其飞书工号在 DMS 内部员工中查得，与重置功能一致）。
+- 站点 → group；所属组织默认按站点所在大区映射（`app/features/provision.py: REGION_TEAM`），岗位固定「PDA签到、签退、查单」。
+- 开关与白名单：`PROVISION_ENABLED / PROVISION_DRY_RUN / PROVISION_ALLOWED_CHAT_IDS`；**默认试运行**（做完所有查询但不创建）。
+- 待真实联调：表单卡片 JSON（尤其多选预选字段）；`userBindMenu` 的 `parentNode` 规则按一次抓包推断（叶子带、有子节点的不带）。
+
+## 多个机器人 / 指定 env 文件
+`python main.py --env .env.staffops`（或 `BOT_ENV_FILE=...`）；已导出的同名环境变量优先于文件。
+`LARK_DOMAIN` 可填 `lark`、`feishu` 或完整网址（如 `https://open.larkenterprise.com`）。

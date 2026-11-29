@@ -16,9 +16,10 @@ from .core.dms import STATUS_NAME, DmsClient
 from .core.lark import Lark
 from .core.outcome import CONFIRM, DONE, ESCALATE, NOOP, Ctx, Outcome
 from .core.security import RateLimiter, check_access, mask_phone, validate_phone
+from .features.provision import ProvisionService, parse_request, provision_card
 from .features.reset_pwd import ResetService, confirm_card
 from .features.status import StatusService
-from .router import HELP, STATUS, Route, route
+from .router import HELP, PROVISION, STATUS, Route, route
 
 log = logging.getLogger(__name__)
 
@@ -32,6 +33,8 @@ class StaffOpsBot:
                                   internal_enabled=cfg.internal_enabled,
                                   email_domains=cfg.reset_email_domains,
                                   employee_no_of=self.lark.employee_no)
+        self.provision = ProvisionService(dms, audit, dry_run=cfg.provision.dry_run,
+                                          requester_email=self.reset._requester_email)
         self.limiter = RateLimiter(cfg.rate_limit_count, cfg.rate_limit_window_s)
         self._pool = ThreadPoolExecutor(max_workers=4)
         self._seen: set[str] = set()        # Lark may redeliver events
@@ -39,7 +42,7 @@ class StaffOpsBot:
         self._lock = threading.Lock()
 
     def _fcfg(self, feature: str) -> FeatureCfg:
-        return self.cfg.status if feature == STATUS else self.cfg.reset
+        return {STATUS: self.cfg.status, PROVISION: self.cfg.provision}.get(feature, self.cfg.reset)
 
     # ------------------------------------------------------------------ message event
     def on_message(self, data) -> None:
@@ -66,6 +69,9 @@ class StaffOpsBot:
                 self.audit.log(feature=r.feature, event="denied", requester=ctx.requester,
                                chat_id=ctx.chat_id, message_id=ctx.message_id, detail=denied)
                 return self.lark.reply(ctx.message_id, denied)
+            if r.feature == PROVISION:       # phone is optional here: it is filled in on the form
+                return self.lark.send(ctx.chat_id, "interactive",
+                                      provision_card(parse_request(r.text, r.phone), ctx))
             if not r.phone:
                 return self.lark.reply(ctx.message_id, "没有识别到手机号。\n" + HELP)
             if not self.limiter.allow(ctx.requester):
@@ -108,13 +114,28 @@ class StaffOpsBot:
         def toast(kind: str, text: str) -> P2CardActionTriggerResponse:
             return P2CardActionTriggerResponse({"toast": {"type": kind, "content": text}})
 
-        if value.get("act") != "reset":
+        act = value.get("act")
+        if act not in ("reset", "provision"):
             return toast("error", "未知操作")
         if clicker != value.get("requester"):
             return toast("error", "只有发起人本人可以确认。")
-        denied = check_access(self.cfg.reset, chat_id, clicker)
-        if denied or not self.cfg.reset.enabled:
+        fcfg = self.cfg.provision if act == "provision" else self.cfg.reset
+        denied = check_access(fcfg, chat_id, clicker)
+        if denied or not fcfg.enabled:
             return toast("error", denied or "该功能暂未开通。")
+        if act == "provision":
+            form = dict(getattr(ev.action, "form_value", None) or {})
+            if not (form.get("name") and form.get("phone") and form.get("station") and form.get("perms")):
+                return toast("error", "请填写完整：姓名、手机号、站点、权限。")
+            if not self.limiter.allow(clicker):
+                return toast("error", "操作过于频繁，请稍后再试。")
+            key = f"{card_msg}:provision"
+            with self._lock:
+                if key in self._done:
+                    return toast("info", "已处理过，请勿重复提交。")
+                self._done.add(key)
+            self._pool.submit(self._do_provision, chat_id, card_msg, clicker, form)
+            return toast("info", "处理中，结果稍后在群里通知。")
         key = f"{card_msg}:{value['uid']}"
         with self._lock:
             if key in self._done:
@@ -122,6 +143,14 @@ class StaffOpsBot:
             self._done.add(key)
         self._pool.submit(self._do_reset, chat_id, card_msg, clicker, value)   # must answer within ~3s
         return toast("info", "处理中，结果稍后在群里通知。")
+
+    def _do_provision(self, chat_id: str, card_msg: str, requester: str, form: dict) -> None:
+        ctx = Ctx(requester, chat_id, card_msg)
+        out = self.provision.execute(form, ctx)
+        self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> {out.text}'})
+        if out.kind == ESCALATE:
+            self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：新增临时工 站点 {form.get('station', '')} "
+                               f"手机 {mask_phone(str(form.get('phone', '')))}\n发起人 open_id：{requester}\n群 chat_id：{chat_id}")
 
     def _do_reset(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
         ctx = Ctx(requester, chat_id, card_msg)

@@ -48,6 +48,7 @@ class Config:
     audit_db_path: str = "audit.db"
     status: FeatureCfg = field(default_factory=FeatureCfg)
     reset: FeatureCfg = field(default_factory=FeatureCfg)
+    provision: FeatureCfg = field(default_factory=FeatureCfg)
     reset_email_domains: list[str] = field(default_factory=list)
     internal_enabled: bool = False
 
@@ -56,7 +57,7 @@ class Config:
         return cls(
             lark_app_id=os.getenv("LARK_APP_ID", ""),
             lark_app_secret=os.getenv("LARK_APP_SECRET", ""),
-            lark_domain=os.getenv("LARK_DOMAIN", "lark").lower(),
+            lark_domain=os.getenv("LARK_DOMAIN", "lark").strip().rstrip("/"),
             dms_base_url=os.getenv("DMS_BASE_URL", cls.dms_base_url).rstrip("/"),
             dms_auth_tag=os.getenv("DMS_AUTH_TAG", cls.dms_auth_tag),
             dms_token=os.getenv("DMS_TOKEN", ""),
@@ -71,6 +72,7 @@ class Config:
             audit_db_path=os.getenv("AUDIT_DB_PATH", "audit.db"),
             status=FeatureCfg.from_env("STATUS"),
             reset=FeatureCfg.from_env("RESET"),
+            provision=FeatureCfg.from_env("PROVISION"),
             reset_email_domains=[d.lower() for d in _csv("RESET_EMAIL_DOMAINS")],
             internal_enabled=_bool("INTERNAL_ENABLED", False),
         )
