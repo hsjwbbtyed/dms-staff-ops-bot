@@ -119,3 +119,16 @@ sqlite3 audit.db "select ts,feature,event,target_user_no,detail from audit order
 ## 多个机器人 / 指定 env 文件
 `python main.py --env .env.staffops`（或 `BOT_ENV_FILE=...`）；已导出的同名环境变量优先于文件。
 `LARK_DOMAIN` 可填 `lark`、`feishu` 或完整网址（如 `https://open.larkenterprise.com`）。
+
+## 指令格式
+
+在群里 @ 机器人，一条消息一个指令；手机号 10 位（11 位且首位为 1 会去掉 1）。
+
+| 想做什么 | 写法 | 例子 |
+|---|---|---|
+| 改在职状态 | `离职 <手机号>` / `在职 <手机号>` | `@bot 离职 7725550001` |
+| 重置密码 | `重置 <手机号>`（可加 `内部` / `外部` 指定类型） | `@bot 重置 7725550001` |
+| 新增临时工并分配站点 PDA 权限 | 自然语言描述站点和功能 | `@bot 帮忙开一个DEN01的虚拟号，功能需要站点签入、签到签退…` |
+| 只预览不修改 | 任意指令后加 `dry` 或 `试运行` | `@bot 重置 7725550001 dry` |
+
+> **本分支的重置密码只支持不带邮箱的写法，邮箱取自发起人本人。** 带邮箱的指令（`重置 <手机号> <邮箱>` / `reset <手机号> <邮箱>`）、`RESET_EMAIL_MAP`、操作日志中的姓名/群名等功能**只在 `merge-staff-ops` 分支实现**；完整说明见该分支的 README 和 `docs/CONFIG.md`。
