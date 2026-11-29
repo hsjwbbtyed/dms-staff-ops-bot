@@ -69,3 +69,13 @@ def test_phone_glued_to_email_without_space():
 def test_mailbox_starting_with_digits_is_not_cut_when_phone_exists():
     r = route("@_user_1 reset 1121202600 12345678abc@gofo.com")
     assert (r.phone, r.email) == ("1121202600", "12345678abc@gofo.com")
+
+
+def test_mailto_link_only_visible_text_is_parsed():
+    # Lark auto-links "phone email"; the hidden target must be ignored, even when it differs
+    r = route("@_user_1 重置密码 [1121202600 Shijie.ho1ng@gofo.com](mailto:1121202600Shijie.hong@gofo.com)")
+    assert (r.phone, r.email) == ("1121202600", "shijie.ho1ng@gofo.com")
+    r = route("@_user_1 重置密码 [1121202600 a@gofo.com](mailto:1121202600a@gofo.com)")
+    assert (r.phone, r.email) == ("1121202600", "a@gofo.com")
+    r = route("@_user_1 reset 1121202600 [a@gofo.com](mailto:evil@evil.com)")
+    assert (r.phone, r.email) == ("1121202600", "a@gofo.com")

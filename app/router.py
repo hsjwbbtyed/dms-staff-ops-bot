@@ -12,6 +12,9 @@ STATUS, RESET = "status", "reset_pwd"
 # Taken from the raw text BEFORE mentions are stripped (strip_mentions would eat "@domain").
 _EMAIL = re.compile(r"[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+")
 # Any of these means "reset a password": 重置 / 重置密码 / 密码重置 / 重设 / 重设密码 / reset / reset password / reset pwd / resetpwd
+# Lark turns "phone email" into a markdown link [visible](mailto:hidden). The hidden target can differ from
+# what the user typed/sees, so only the visible text is ever parsed.
+_MAILTO = re.compile(r"\[([^\]]*)\]\(mailto:[^)]*\)")
 _RESET_WORD = re.compile(r"重置|重设|\breset(?:\s*(?:password|pwd))?\b|\bresetpwd\b", re.I)
 
 
@@ -34,6 +37,7 @@ HELP = ("用法：\n"
 
 
 def route(text: str) -> Route | None:
+    text = _MAILTO.sub(r"\1", text)
     m = _EMAIL.search(text)
     email = m.group().lower() if m else ""
     if m:                                   # keep the email's digits out of phone extraction

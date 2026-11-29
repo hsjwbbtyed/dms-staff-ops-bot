@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import lark_oapi as lark
@@ -65,12 +66,20 @@ class StaffOpsBot:
             text = ""
             if msg.message_type == "text":
                 text = re.sub(r"\d{7,}", lambda m: mask_phone(m.group(0)), json.loads(msg.content).get("text", ""))
-            log.info("incoming message: type=%s chat_type=%s sender=%s chat=%s msg=%s text=%r",
-                     msg.message_type, msg.chat_type, sender, msg.chat_id, msg.message_id, text)
+            lag_ms = int(time.time() * 1000) - int(msg.create_time) if getattr(msg, "create_time", None) else -1
+            log.info("incoming message: type=%s chat_type=%s sender=%s chat=%s msg=%s lag_ms=%s text=%r",
+                     msg.message_type, msg.chat_type, sender, msg.chat_id, msg.message_id, lag_ms, text)
         except Exception:  # noqa: BLE001
             log.exception("failed to log incoming message")
 
     def _handle(self, ctx: Ctx, text: str) -> None:
+        t0 = time.monotonic()
+        try:
+            self._handle_inner(ctx, text)
+        finally:
+            log.info("handled msg=%s in %d ms", ctx.message_id, (time.monotonic() - t0) * 1000)
+
+    def _handle_inner(self, ctx: Ctx, text: str) -> None:
         try:
             r = route(text)
             if not r:
