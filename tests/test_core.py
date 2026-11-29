@@ -12,7 +12,8 @@ def test_validate_phone():
     assert validate_phone("17725550001") == ("7725550001", "")
     assert validate_phone("772555001")[0] is None and "9 位" in validate_phone("772555001")[1]
     assert validate_phone("77255500011")[0] is None
-    assert validate_phone("0725550001")[0] is None
+    assert validate_phone("1121202600") == ("1121202600", "")   # length-only check
+    assert validate_phone("0725550001") == ("0725550001", "")
 
 
 def test_update_payload_matches_frontend_shape():

@@ -23,13 +23,11 @@ def extract_phone_digits(text: str) -> str | None:
 
 
 def validate_phone(digits: str) -> tuple[str | None, str]:
-    """US numbers: 10 digits (a leading 1 is dropped), area code must not start with 0/1."""
+    """Length check only: 10 digits (a leading 1 on an 11-digit number is dropped)."""
     if len(digits) == 11 and digits[0] == "1":
         digits = digits[1:]
     if len(digits) != 10:
         return None, f"手机号 {digits} 是 {len(digits)} 位，应为 10 位，请核对后重发。"
-    if digits[0] in "01":
-        return None, f"手机号 {digits} 的区号不能以 {digits[0]} 开头，请核对后重发。"
     return digits, ""
 
 
