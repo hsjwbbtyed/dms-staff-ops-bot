@@ -102,3 +102,12 @@ def test_internal_search_off_by_default_and_ambiguity(tmp_path):
 def test_prepare_rejects_fuzzy_phone_mismatch(tmp_path):
     fake = FakeDms(phone="7725559999")        # search returns a record whose real phone differs
     assert make(tmp_path, fake).prepare("7725550001", None, CTX)[0].kind == ESCALATE
+
+
+def test_profile_email_preferred_over_employee_no(tmp_path):
+    r = make(tmp_path, FakeDms(), employee_no=None)
+    r.profile_email_of = lambda oid: "me@gofo.com"
+    assert r._requester_email(Ctx(requester="ou_x", chat_id="oc_x", message_id="om_x"))[0] == "me@gofo.com"
+    r.profile_email_of = lambda oid: "x@evil.com"
+    email, problem = r._requester_email(Ctx(requester="ou_x", chat_id="oc_x", message_id="om_x"))
+    assert not email and "域名" in problem

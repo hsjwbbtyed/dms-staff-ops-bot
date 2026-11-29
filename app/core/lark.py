@@ -53,6 +53,16 @@ class Lark:
             return
         self.send(self.cfg.owner_open_id, "text", {"text": text}, id_type="open_id")
 
+    def profile_email(self, open_id: str) -> str | None:
+        """Requester's own Lark profile mailbox (enterprise email first, then email)."""
+        req = GetUserRequest.builder().user_id(open_id).user_id_type("open_id").build()
+        resp = self.client.contact.v3.user.get(req)
+        if not resp.success() or not resp.data or not resp.data.user:
+            log.error("get user failed: %s %s", resp.code, resp.msg)
+            return None
+        u = resp.data.user
+        return getattr(u, "enterprise_email", None) or getattr(u, "email", None) or None
+
     def employee_no(self, open_id: str) -> str | None:
         """Requester's Lark 工号 (needs the contact employee-id scope)."""
         req = GetUserRequest.builder().user_id(open_id).user_id_type("open_id").build()

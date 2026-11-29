@@ -77,3 +77,4 @@ class FakeLark:
     def send(self, receive_id, msg_type, content, id_type="chat_id"): self.sent.append((msg_type, content))
     def dm_owner(self, text): self.owner.append(text)
     def employee_no(self, open_id): return self._eno
+    def profile_email(self, open_id): return None

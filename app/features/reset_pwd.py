@@ -25,10 +25,12 @@ KIND_NAME = {EXTERNAL: "外部员工", INTERNAL: "内部员工"}
 
 class ResetService:
     def __init__(self, dms: DmsClient, audit: Audit, *, dry_run: bool, internal_enabled: bool,
-                 email_domains: list[str], employee_no_of: Callable[[str], str | None]):
+                 email_domains: list[str], employee_no_of: Callable[[str], str | None],
+                 profile_email_of: Callable[[str], str | None] | None = None):
         self.dms, self.audit, self.dry_run = dms, audit, dry_run
         self.internal_enabled, self.email_domains = internal_enabled, email_domains
         self.employee_no_of = employee_no_of      # Lark open_id -> employee_no
+        self.profile_email_of = profile_email_of  # Lark open_id -> mailbox in the requester's own profile
 
     def _base(self, ctx: Ctx, **kw) -> dict:
         return dict(feature=FEATURE, requester=ctx.requester, chat_id=ctx.chat_id,
@@ -106,6 +108,12 @@ class ResetService:
 
     def _requester_email(self, ctx: Ctx) -> tuple[str, str]:
         """Requester's Lark employee_no -> DMS internal staff -> email. Returns (email, problem)."""
+        if self.profile_email_of:       # preferred: the requester's own Lark profile mailbox
+            email = self.profile_email_of(ctx.requester)
+            if email:
+                if not email_allowed(self.email_domains, email):
+                    return "", "飞书资料里的邮箱域名不在允许范围内"
+                return email, ""
         employee_no = self.employee_no_of(ctx.requester)
         if not employee_no:
             return "", "读取不到提问人的飞书工号（检查通讯录权限 / 该用户是否有工号）"

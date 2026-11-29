@@ -32,7 +32,8 @@ class StaffOpsBot:
         self.reset = ResetService(dms, audit, dry_run=cfg.reset.dry_run,
                                   internal_enabled=cfg.internal_enabled,
                                   email_domains=cfg.reset_email_domains,
-                                  employee_no_of=self.lark.employee_no)
+                                  employee_no_of=self.lark.employee_no,
+                                  profile_email_of=self.lark.profile_email)
         self.limiter = RateLimiter(cfg.rate_limit_count, cfg.rate_limit_window_s)
         self._pool = ThreadPoolExecutor(max_workers=4)
         self._seen: set[str] = set()        # Lark may redeliver events
