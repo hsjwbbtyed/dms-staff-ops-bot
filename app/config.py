@@ -49,6 +49,7 @@ class Config:
     audit_db_path: str = "audit.db"
     status: FeatureCfg = field(default_factory=FeatureCfg)
     reset: FeatureCfg = field(default_factory=FeatureCfg)
+    change_phone: FeatureCfg = field(default_factory=FeatureCfg)
     reset_email_domains: list[str] = field(default_factory=list)
     # open_id -> work mailbox, maintained by admins (RESET_EMAIL_MAP=ou_x=a@gofo.com,ou_y=b@gofo.com).
     # When non-empty it is the ONLY source of the requester's mailbox: unlisted people are refused.
@@ -76,6 +77,7 @@ class Config:
             audit_db_path=os.getenv("AUDIT_DB_PATH", "audit.db"),
             status=FeatureCfg.from_env("STATUS"),
             reset=FeatureCfg.from_env("RESET"),
+            change_phone=FeatureCfg.from_env("CHANGE_PHONE"),
             reset_email_domains=[d.lower() for d in _csv("RESET_EMAIL_DOMAINS")],
             reset_email_map={k.strip().lower(): v.strip().lower() for k, _, v in
                              (x.partition("=") for x in _csv("RESET_EMAIL_MAP")) if k.strip() and v.strip()},

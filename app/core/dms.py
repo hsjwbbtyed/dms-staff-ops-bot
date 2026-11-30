@@ -171,6 +171,16 @@ def same_phone(a: str, b: str) -> bool:
     return bool(da and db) and da[-10:] == db[-10:]
 
 
+def build_phone_change_payload(detail: dict, phone: str, captcha: str) -> dict:
+    """Rebuild the body the DMS 修改 dialog sends, with a new phone number + its SMS captcha.
+    (HAR-verified: sendSmsCaptcha texts the NEW number first, then this call carries the code
+    the recipient read off that text, as `phoneCaptcha`.)"""
+    payload = build_update_payload(detail, str(detail.get("status", "")))
+    payload["phoneNumber"] = phone
+    payload["phoneCaptcha"] = captcha
+    return payload
+
+
 def build_update_payload(detail: dict, status: str) -> dict:
     """Rebuild the body the DMS 修改 dialog sends, with a new status."""
     groups = detail.get("baseUserGroupsInfoVOS") or []
@@ -271,6 +281,17 @@ class DmsClient:
         self._call("GET", f"/bas-baseapi/pc/user-info/resetPwd/{user_id_str}", retry_limited=1)
         self._call("POST", "/bas-baseapi/pc/user-info/sendUserPwd",
                    json={"email": email, "userId": user_id_str}, retry_limited=1)
+
+    def send_sms_captcha(self, area_code: str, phone: str) -> None:
+        """Ask DMS to text a verification code to `phone` (the NEW number being set)."""
+        self._call("POST", "/bas-baseapi/web/sms/sendSmsCaptcha",
+                   json={"appid": "web", "areaCode": area_code, "phone": phone})
+
+    def update_external_phone(self, detail: dict, phone: str, captcha: str) -> None:
+        body = self._call("POST", "/bas-baseapi/pc/user-info/externalStaffUserUpdate",
+                          json=build_phone_change_payload(detail, phone, captcha))
+        if body.get("data") is not True:
+            raise DmsError(body.get("code"), f"update returned data={body.get('data')!r}")
 
     # -- internal staff --------------------------------------------------
     def find_internal_email_by_employee_no(self, employee_no: str) -> str | None:
