@@ -216,3 +216,16 @@ def test_card_click_only_requester_only_once_and_whitelist(tmp_path):
     assert len(fake.binds) == 2
     assert "已处理过" in toast(b.on_card(_click(value)))          # double click is a no-op
     assert len(fake.binds) == 2
+
+
+def test_bot_wide_allowlist_blocks_grant_message_and_click(tmp_path):
+    fake = FakeMenuDms()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 加权限 DFW01 站点PDA 站点签入")
+    value = lark.sent[0][1]["elements"][1]["actions"][0]["value"]
+    b.cfg = Config(grant=b.cfg.grant, bot_allowed_open_ids=["ou_other"])       # ou_1 is no longer allowed
+    b._handle(Ctx("ou_1", "oc_1", "om_9"), "@_user_1 加权限 DFW01 站点PDA 站点签入")
+    assert len(lark.sent) == 1 and "没有使用" in lark.replies[-1]
+    resp = b.on_card(_click(value))
+    b._pool.shutdown(wait=True)
+    assert "没有使用" in resp.toast.content and fake.binds == []

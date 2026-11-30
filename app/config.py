@@ -55,6 +55,8 @@ class Config:
     # open_id -> work mailbox, maintained by admins (RESET_EMAIL_MAP=ou_x=a@gofo.com,ou_y=b@gofo.com).
     # When non-empty it is the ONLY source of the requester's mailbox: unlisted people are refused.
     reset_email_map: dict[str, str] = field(default_factory=dict)
+    # Bot-wide: when non-empty ONLY these Lark open_ids may use any feature (e.g. the IT team).
+    bot_allowed_open_ids: list[str] = field(default_factory=list)
     internal_enabled: bool = False
 
     @classmethod
@@ -81,6 +83,7 @@ class Config:
             grant=FeatureCfg.from_env("GRANT"),
             change_phone=FeatureCfg.from_env("CHANGE_PHONE"),
             reset_email_domains=[d.lower() for d in _csv("RESET_EMAIL_DOMAINS")],
+            bot_allowed_open_ids=[i.lower() for i in _csv("BOT_ALLOWED_OPEN_IDS")],
             reset_email_map={k.strip().lower(): v.strip().lower() for k, _, v in
                              (x.partition("=") for x in _csv("RESET_EMAIL_MAP")) if k.strip() and v.strip()},
             internal_enabled=_bool("INTERNAL_ENABLED", False),
