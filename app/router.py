@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from .core.dms import ACTIVE, EXTERNAL, INTERNAL, LEFT
 from .core.security import extract_phone_digits, strip_mentions
 
-STATUS, RESET, GRANT, FLEET = "status", "reset_pwd", "menu_grant", "fleet_add"
+STATUS, RESET, GRANT, FLEET, FLEET_REMOVE = "status", "reset_pwd", "menu_grant", "fleet_add", "fleet_remove"
 CHANGE_PHONE, CHANGE_PHONE_CONFIRM = "change_phone", "change_phone_confirm"
 
 # Taken from the raw text BEFORE mentions are stripped (strip_mentions would eat "@domain").
@@ -17,6 +17,7 @@ _EMAIL = re.compile(r"[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+")
 # what the user typed/sees, so only the visible text is ever parsed.
 _MAILTO = re.compile(r"\[([^\]]*)\]\(mailto:[^)]*\)")
 _GRANT_WORD = re.compile(r"加权限|开权限|添加权限|分配权限|开通权限|菜单权限")
+_REMOVE_WORD = re.compile(r"移出|移除|去掉|删除|\bremove\b", re.I)   # reverse of 添加; checked first
 _ADD_WORD = re.compile(r"添加|加入|加角色|加岗位|分配角色|分配岗位")        # after _GRANT_WORD: "添加权限 …" is the menu feature
 _RESET_WORD = re.compile(r"重置|重设|\breset(?:\s*(?:password|pwd))?\b|\bresetpwd\b", re.I)
 _CHANGE_PHONE_WORD = re.compile(r"改手机号")
@@ -59,6 +60,7 @@ HELP = ("用法：\n"
         "· @我 <旧手机号> 改手机号 <新手机号>：修改司机（外部员工）手机号，验证码会发到新手机号\n"
         "  收到验证码后回复：验证码 <验证码> 完成修改\n"
         "· @我 添加 <手机号> <组织/车队名> <岗位>：给外部员工（司机）加入车队/站点并设岗位（顺序不限，如 添加 7725550001 LDJ-M88 Driver）\n"
+        "· @我 移出 <手机号> <组织/车队名> [岗位]：把外部员工从组织移出，或只去掉某个岗位（也可写 移除/去掉/删除/remove；不写岗位=整个组织）\n"
         "加上 dry / 试运行 只预览不修改。")
 
 
@@ -87,6 +89,13 @@ def route(text: str) -> Route | None:
     if cp_m:
         before, after = t[:cp_m.start()], t[cp_m.end():]
         return Route(CHANGE_PHONE, extract_phone_digits(before), dry=dry, new_phone=extract_phone_digits(after))
+    rm = _REMOVE_WORD.search(t)
+    if rm:                                        # "移出 <手机号> LDJ-M88 [driver]", any order
+        ws = re.sub(r"试运行|\bdry\b", " ", t[:rm.start()] + " " + t[rm.end():], flags=re.I)
+        ws = re.sub(r"[,，、;；]", " ", ws).split()
+        phones = tuple(dict.fromkeys(d for w in ws if (d := _phone_word(w))))
+        return Route(FLEET_REMOVE, phones[0] if phones else None, dry=dry, phones=phones,
+                     words=tuple(w for w in ws if not _phone_word(w)))
     a = _ADD_WORD.search(t)
     if a:                                         # "添加 <手机号> LDJ-M88 Driver", any order
         ws = re.sub(r"试运行|\bdry\b", " ", t[:a.start()] + " " + t[a.end():], flags=re.I)
