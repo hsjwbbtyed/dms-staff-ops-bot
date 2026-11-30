@@ -1,0 +1,298 @@
+"""Feature: add one menu permission (菜单分配) to every single-site temp worker of a site.
+
+Command: `加权限 <站点> <菜单系统> <菜单名或路径>`, e.g. `加权限 DFW01 站点PDA 站点签入`.
+  site     = 所属组织 name (DFW01 -> groupId 14), looked up in DMS, exact, case-insensitive.
+  system   = 菜单系统 label (站点PDA, Sort-PDA, ...).
+  menu     = menu name in that system's tree; `入库/站点签入` disambiguates names that occur twice.
+Targets: internal staff with userMold == 临时工, active, whose 所属组织 is ONLY that site. Temp workers that also
+belong to other sites are listed for a human, never touched. Permissions are APPENDED (userBindMenu), the
+chosen node + its sub-menus + its ancestors, exactly what ticking the node in the DMS tree sends.
+Two steps like reset: prepare() -> confirm card -> execute() (re-reads everything, so the card may be stale).
+"""
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass
+
+from ..core.audit import Audit
+from ..core.dms import (ACTIVE, DmsAuthError, DmsClient, DmsError, DmsRateLimited, Group, TempWorker)
+from ..core.outcome import CONFIRM, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, TOKEN_HELP, Ctx, Outcome
+
+log = logging.getLogger(__name__)
+FEATURE = "menu_grant"
+MAX_TARGETS = 200            # refuse bigger batches: probably the wrong site
+MAX_CONSECUTIVE_FAILS = 5    # stop hammering DMS when it keeps failing
+SHOW = 20                    # people listed in a message
+
+USAGE = ("用法：@我 加权限 <站点> <菜单系统> <菜单名>\n"
+         "例：@我 加权限 DFW01 站点PDA 站点签入\n"
+         "菜单名重复时写路径：入库/站点签入。站点 = DMS 里的所属组织，如 DFW01。\n"
+         "只给该站点的**单站点临时工**加；多站点的会列出来，不会修改。加 dry / 试运行 只预览。")
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"\s+", "", s).casefold()
+
+
+@dataclass(frozen=True)
+class Target:
+    group: Group
+    system_type: int
+    system_label: str
+    menu_id: int
+    menu_path: str                          # 入库/站点签入
+    entries: tuple[tuple[int, int | None], ...]   # (menuId, parentNode) as userBindMenu wants them
+
+
+@dataclass(frozen=True)
+class Plan:
+    target: Target
+    single: tuple[TempWorker, ...]          # will get the permission
+    multi: tuple[TempWorker, ...]           # also in other sites: listed only
+    left: int                               # inactive (离职) temp workers, skipped
+
+
+def _walk(nodes: list[dict], path: tuple[str, ...] = (), ancestors: tuple[int, ...] = ()):
+    for n in nodes or []:
+        p = path + (str(n.get("menuName") or ""),)
+        yield n, p, ancestors
+        yield from _walk(n.get("children") or [], p, ancestors + (int(n["menuId"]),))
+
+
+def _entries(node: dict, ancestors: tuple[int, ...]) -> tuple[tuple[int, int | None], ...]:
+    """Node + all its descendants (parent = real parent), then its ancestors, nearest first."""
+    out: list[tuple[int, int | None]] = []
+
+    def sub(n: dict, parent: int | None) -> None:
+        out.append((int(n["menuId"]), parent))
+        for c in n.get("children") or []:
+            sub(c, int(n["menuId"]))
+
+    sub(node, ancestors[-1] if ancestors else None)
+    for i in range(len(ancestors) - 1, -1, -1):
+        out.append((ancestors[i], ancestors[i - 1] if i > 0 else None))
+    return tuple(out)
+
+
+def _people(ws: tuple[TempWorker, ...]) -> str:
+    rows = [f"· {w.user_no} {w.name_masked}（{'、'.join(w.groups)}）" for w in ws[:SHOW]]
+    if len(ws) > SHOW:
+        rows.append(f"…等共 {len(ws)} 人")
+    return "\n".join(rows)
+
+
+class MenuGrantService:
+    def __init__(self, dms: DmsClient, audit: Audit, dry_run: bool):
+        self.dms, self.audit, self.dry_run = dms, audit, dry_run
+
+    def _base(self, ctx: Ctx, dry: bool, **kw) -> dict:
+        return dict(feature=FEATURE, requester=ctx.requester, chat_id=ctx.chat_id, message_id=ctx.message_id,
+                    target_kind="internal", dry_run=dry, **kw)
+
+    # ------------------------------------------------------------------ resolving names
+    def _find_group(self, site: str) -> tuple[Group | None, Outcome | None]:
+        groups = self.dms.list_groups()
+        hit = [g for g in groups if _norm(g.name) == _norm(site)]
+        if hit:
+            return hit[0], None
+        near = [g.name for g in groups if _norm(site) in _norm(g.name)][:8]
+        hint = f" 相近的有：{'、'.join(near)}。" if near else ""
+        return None, Outcome(NOTFOUND, f"找不到站点（所属组织）「{site}」，请核对名称，如 DFW01。{hint}")
+
+    def _find_system(self, rest: str) -> tuple[tuple[int, str] | None, str, Outcome | None]:
+        """Longest system label that the leading words of `rest` spell out -> (system, remaining text)."""
+        systems = self.dms.menu_systems()
+        words = rest.split()
+        for k in range(len(words), 0, -1):
+            for key, label in systems:
+                if _norm(" ".join(words[:k])) == _norm(label):
+                    return (key, label), " ".join(words[k:]), None
+        names = "、".join(label for _, label in systems)
+        return None, "", Outcome(INVALID, f"没有识别到菜单系统。可选：{names}。\n{USAGE}")
+
+    def _find_menu(self, system: tuple[int, str], menu_text: str) -> tuple[dict | None, Outcome | None]:
+        tree = self.dms.menu_tree(system[0])
+        segs = [_norm(s) for s in re.split(r"[/>＞]", menu_text) if s.strip()]
+        if not segs:
+            return None, Outcome(INVALID, f"请写菜单名。\n{USAGE}")
+        hits = []
+        for node, path, anc in _walk(tree):
+            if [_norm(x) for x in path[-len(segs):]] == segs:
+                hits.append((node, path, anc))
+        if not hits:
+            near = [("/".join(p)) for n, p, _ in _walk(tree) if segs[-1] in _norm(p[-1])][:8]
+            hint = f" 相近的有：{'、'.join(near)}。" if near else ""
+            return None, Outcome(NOTFOUND, f"在「{system[1]}」里找不到菜单「{menu_text}」。{hint}")
+        if len(hits) > 1:
+            paths = "\n".join(f"· {'/'.join(p)}" for _, p, _ in hits[:10])
+            return None, Outcome(INVALID, f"「{menu_text}」在「{system[1]}」里有 {len(hits)} 处，请写完整路径：\n{paths}")
+        node, path, anc = hits[0]
+        return {"node": node, "path": "/".join(path), "anc": anc}, None
+
+    def _target(self, group: Group, system: tuple[int, str], menu: dict) -> Target:
+        return Target(group, system[0], system[1], int(menu["node"]["menuId"]), menu["path"],
+                      _entries(menu["node"], menu["anc"]))
+
+    def _classify(self, target: Target) -> Plan:
+        ws = self.dms.search_temp_workers(target.group.group_id)
+        active = [w for w in ws if w.status == ACTIVE]
+        want = _norm(target.group.name)
+        single = tuple(w for w in active if len(w.groups) == 1 and _norm(w.groups[0]) == want)
+        multi = tuple(w for w in active if w not in single)
+        return Plan(target, single, multi, len(ws) - len(active))
+
+    # ------------------------------------------------------------------ step 1
+    def prepare(self, site: str, rest: str, ctx: Ctx, dry: bool = False) -> tuple[Outcome, Plan | None]:
+        dry = dry or self.dry_run
+        base = self._base(ctx, dry)
+        if not site or not rest.strip():
+            return Outcome(INVALID, USAGE), None
+        try:
+            group, bad = self._find_group(site)
+            if bad:
+                self.audit.log(event="not_found", detail=f"site={site}", **base)
+                return bad, None
+            system, menu_text, bad = self._find_system(rest)
+            if bad:
+                return bad, None
+            menu, bad = self._find_menu(system, menu_text)
+            if bad:
+                self.audit.log(event="not_found", detail=f"menu={menu_text}", **base)
+                return bad, None
+            plan = self._classify(self._target(group, system, menu))
+        except DmsAuthError as e:
+            return self._auth(e, base), None
+        except DmsError as e:
+            log.exception("DMS error")
+            self.audit.log(event="dms_error", detail=str(e), **base)
+            return Outcome(ESCALATE, "DMS 调用失败，已转人工处理。", str(e)), None
+        t = plan.target
+        label = f"{t.group.name} · {t.system_label} · {t.menu_path}"
+        if len(plan.single) > MAX_TARGETS:
+            self.audit.log(event="too_many", detail=f"{label} n={len(plan.single)}", **base)
+            return Outcome(INVALID, f"{t.group.name} 有 {len(plan.single)} 个单站点临时工，超过一次最多 {MAX_TARGETS} 人，"
+                                    "站点可能写错了，请核对。"), None
+        if not plan.single:
+            extra = f"\n多站点临时工 {len(plan.multi)} 人（未处理）：\n{_people(plan.multi)}" if plan.multi else ""
+            return Outcome(NOTFOUND, f"{label}：{t.group.name} 没有可处理的单站点在职临时工。{extra}"), None
+        self.audit.log(event="prepared", detail=f"{label} single={len(plan.single)} multi={len(plan.multi)}", **base)
+        return Outcome(CONFIRM, label), plan
+
+    def _auth(self, e: Exception, base: dict) -> Outcome:
+        self.audit.log(event="auth_error", detail=str(e), **base)
+        return Outcome(ESCALATE, "DMS 登录已失效，已通知管理员，请稍后再试。", f"DMS token 失效/无权限：{e}\n{TOKEN_HELP}")
+
+    # ------------------------------------------------------------------ step 2
+    def execute(self, group_id: int, system_type: int, menu_id: int, dry: bool, ctx: Ctx) -> Outcome:
+        dry = dry or self.dry_run
+        base = self._base(ctx, dry)
+        try:
+            group = next((g for g in self.dms.list_groups() if g.group_id == group_id), None)
+            system = next(((k, v) for k, v in self.dms.menu_systems() if k == system_type), None)
+            hit = next(((n, p, a) for n, p, a in _walk(self.dms.menu_tree(system_type))
+                        if int(n["menuId"]) == menu_id), None) if system else None
+            if not (group and system and hit):
+                return Outcome(NOTFOUND, "站点或菜单已不存在，请重新发起。")
+            plan = self._classify(self._target(group, system, {"node": hit[0], "path": "/".join(hit[1]), "anc": hit[2]}))
+        except DmsAuthError as e:
+            return self._auth(e, base)
+        except DmsError as e:
+            self.audit.log(event="dms_error", detail=str(e), **base)
+            return Outcome(ESCALATE, "DMS 调用失败，已转人工处理。", str(e))
+        t = plan.target
+        label = f"{t.group.name} · {t.system_label} · {t.menu_path}"
+        if len(plan.single) > MAX_TARGETS:
+            return Outcome(INVALID, f"单站点临时工 {len(plan.single)} 人，超过一次最多 {MAX_TARGETS} 人，已取消。")
+        detail = f"{t.group.name}/{t.system_label}/{t.menu_path} ({len(t.entries)} menus)"
+        done, had, would, failed, abort = [], [], [], [], ""
+        streak = 0
+        for w in plan.single:
+            wb = dict(base, target_user_no=w.user_no)
+            try:
+                have = self.dms.user_menu_ids(w.user_id_str)
+                if have is not None and all(m in have for m, _ in t.entries):
+                    self.audit.log(event="noop", detail=detail, **wb)
+                    had.append(w)
+                    continue
+                if dry:
+                    self.audit.log(event="dry_run", detail=detail, **wb)
+                    would.append(w)
+                    continue
+                self.audit.log(event="attempt", detail=detail, **wb)      # log BEFORE writing
+                self.dms.bind_menus(w.user_id, w.user_id_str, t.system_type, list(t.entries))
+                after = self.dms.user_menu_ids(w.user_id_str)
+                if after is not None and not all(m in after for m, _ in t.entries):
+                    raise DmsError(None, "saved but menus not visible afterwards")
+                self.audit.log(event="ok", detail=detail, **wb)
+                done.append(w)
+                streak = 0
+            except DmsAuthError as e:
+                self._safe_log("auth_error", wb, str(e))
+                abort = f"DMS 登录失效：{e}\n{TOKEN_HELP}"
+                break
+            except (DmsError, DmsRateLimited) as e:
+                self._safe_log("dms_error", wb, str(e))
+                failed.append((w, str(e)))
+                streak += 1
+                if streak >= MAX_CONSECUTIVE_FAILS:
+                    abort = f"连续 {streak} 人失败，已中止：{e}"
+                    break
+            except Exception as e:  # noqa: BLE001 - must reach the owner
+                log.exception("unhandled error")
+                self._safe_log("error", wb, repr(e))
+                failed.append((w, repr(e)))
+                abort = f"内部错误：{e!r}"
+                break
+        return self._summary(plan, label, dry, done, had, would, failed, abort, base, detail)
+
+    def _safe_log(self, event: str, wb: dict, detail: str) -> None:
+        try:
+            self.audit.log(event=event, detail=detail, **wb)
+        except Exception:  # noqa: BLE001
+            log.exception("audit also failed")
+
+    def _summary(self, plan: Plan, label: str, dry: bool, done, had, would, failed, abort, base, detail) -> Outcome:
+        todo = len(plan.single) - len(done) - len(had) - len(would) - len(failed)
+        lines = [f"{label}（单站点临时工 {len(plan.single)} 人）"]
+        if dry:
+            lines.append(f"[试运行] 将新增 {len(would)} 人，已有该权限 {len(had)} 人，未写入 DMS。")
+        else:
+            lines.append(f"已新增 {len(done)} 人，已有该权限 {len(had)} 人，失败 {len(failed)} 人。")
+        if failed:
+            lines.append("失败：" + "；".join(f"{w.user_no}（{r[:60]}）" for w, r in failed[:SHOW]))
+        if abort and todo:
+            lines.append(f"已中止，还有 {todo} 人未处理，请人工检查后重发（已处理的会被跳过）。")
+        if plan.multi:
+            lines.append(f"\n多站点临时工 {len(plan.multi)} 人，未修改，请人工确认：\n{_people(plan.multi)}")
+        if plan.left:
+            lines.append(f"离职临时工 {plan.left} 人已忽略。")
+        text = "\n".join(lines)
+        self._safe_log("summary", dict(base), f"{detail} ok={len(done)} had={len(had)} would={len(would)} "
+                                              f"failed={len(failed)} multi={len(plan.multi)}")
+        if failed or abort:
+            return Outcome(ESCALATE, text, abort or f"{len(failed)} 人写入失败：" + "；".join(w.user_no for w, _ in failed[:SHOW]))
+        if dry:
+            return Outcome(DRY, text)
+        return Outcome(DONE if done else NOOP, text)
+
+
+def confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
+    t = plan.target
+    body = (f"**站点**：{t.group.name}\n**菜单系统**：{t.system_label}\n**菜单**：{t.menu_path}"
+            f"（含上下级共 {len(t.entries)} 项）\n\n"
+            f"**将新增权限的单站点临时工：{len(plan.single)} 人**\n{_people(plan.single)}")
+    if plan.multi:
+        body += f"\n\n**多站点临时工 {len(plan.multi)} 人 —— 不会修改，请人工确认：**\n{_people(plan.multi)}"
+    tail = "追加权限，不会删除已有权限。点确认后才会写入。"
+    if dry:
+        tail = "**【试运行】点确认只预览，不会写入 DMS。**\n" + tail
+    return {"config": {"wide_screen_mode": True},
+            "header": {"title": {"tag": "plain_text", "content": "批量加菜单权限"}, "template": "orange"},
+            "elements": [
+                {"tag": "div", "text": {"tag": "lark_md", "content": f"{body}\n\n{tail}"}},
+                {"tag": "action", "actions": [{
+                    "tag": "button", "type": "danger",
+                    "text": {"tag": "plain_text", "content": f"确认（{len(plan.single)} 人）"},
+                    "value": {"act": "grant", "requester": ctx.requester, "gid": t.group.group_id,
+                              "st": t.system_type, "mid": t.menu_id, "dry": dry, "nonce": nonce}}]}]}

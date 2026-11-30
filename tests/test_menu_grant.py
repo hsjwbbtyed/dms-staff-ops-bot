@@ -1,0 +1,218 @@
+import json
+import sqlite3
+
+import httpx
+
+from app.bot import StaffOpsBot
+from app.config import Config, FeatureCfg
+from app.core.audit import Audit
+from app.core.dms import DmsClient, StaticTokenProvider
+from app.core.outcome import CONFIRM, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, Ctx
+from app.features.menu_grant import MenuGrantService
+from app.router import GRANT, route
+from tests.helpers import FakeLark
+
+CTX = Ctx("ou_1", "oc_1", "om_1")
+SYSTEMS = [{"key": 0, "label": "业务系统"}, {"key": 4, "label": "站点PDA"}, {"key": 2, "label": "Hub PDA"}]
+# shaped like getTreeList/4 in the HAR; 集包签入 occurs twice
+TREE = [
+    {"menuId": 16305, "menuName": "站点揽收", "parentId": 0, "menuType": "M", "children": [
+        {"menuId": 16306, "menuName": "集包签入", "parentId": 16305, "menuType": "C", "children": []}]},
+    {"menuId": 16789, "menuName": "入库", "parentId": 0, "menuType": "M", "children": [
+        {"menuId": 16816, "menuName": "集包签入", "parentId": 16789, "menuType": "M", "children": []},
+        {"menuId": 16790, "menuName": "站点签入", "parentId": 16789, "menuType": "C", "children": []},
+        {"menuId": 16791, "menuName": "到达", "parentId": 16789, "menuType": "M", "children": [
+            {"menuId": 16805, "menuName": "一键卸车", "parentId": 16791, "menuType": "C", "children": []}]}]},
+]
+GROUPS = [{"groupId": 14, "groupName": "DFW01"}, {"groupId": 118, "groupName": "LDJ01"},
+          {"groupId": 15, "groupName": "DFW02"}]
+
+
+def worker(i, groups, status="0", mold="1"):
+    return {"userId": 1000 + i, "userIdStr": f"U{i}", "userNo": str(1000 + i), "userName": "周***",
+            "groupNames": ",".join(groups), "status": status, "userMold": mold}
+
+
+class FakeMenuDms:
+    def __init__(self, workers=None, fail_for=(), have=None, replace_on_write=False):
+        self.workers = workers if workers is not None else [
+            worker(1, ["DFW01"]), worker(2, ["DFW01", "AUS01"]), worker(3, ["DFW01"], status="1"),
+            worker(4, ["DFW01"], mold="0"), worker(5, ["DFW01"])]
+        self.have = {k: set(v) for k, v in (have or {}).items()}      # userIdStr -> menuIds
+        self.fail_for, self.binds, self.searches = set(fail_for), [], []
+
+    def handler(self, req: httpx.Request):
+        path = req.url.path
+        ok = lambda data: httpx.Response(200, json={"code": 200, "data": data})  # noqa: E731
+        if path.endswith("/getActiveAuthGroupDropBox"):
+            return ok(GROUPS)
+        if path.endswith("/getMenuSystemType"):
+            return ok(SYSTEMS)
+        if "/getTreeList/" in path:
+            return ok(TREE if path.endswith("/4") else [])
+        body = json.loads(req.content) if req.content else {}
+        if path.endswith("/internalStaffUserPage/desensitize"):
+            self.searches.append(body)
+            assert body["userType"] == "00" and body["userMold"] == "1" and body["groupId"] == 14
+            rows = [w for w in self.workers if "DFW01" in w["groupNames"].split(",")]
+            size, page = body["pageSize"], body["pageNum"]
+            return ok({"records": rows[(page - 1) * size: page * size], "total": len(rows)})
+        if path.endswith("/getUserBindMenu"):
+            ids = self.have.get(body["userIdStr"], set())
+            return ok([{"menuId": m} for m in sorted(ids)])
+        if path.endswith("/userBindMenu"):
+            if body["userIdStr"] in self.fail_for:
+                return httpx.Response(200, json={"code": 500, "msg": "boom", "data": None})
+            self.binds.append(body)
+            self.have.setdefault(body["userIdStr"], set()).update(i["menuId"] for i in body["list"])
+            return ok(None)
+        return httpx.Response(404)
+
+    def client(self):
+        return DmsClient("https://x/prod-api", "tag", StaticTokenProvider("t"),
+                         transport=httpx.MockTransport(self.handler))
+
+
+def svc(tmp_path, fake, dry=False):
+    return MenuGrantService(fake.client(), Audit(str(tmp_path / "a.db")), dry), tmp_path / "a.db"
+
+
+def events(db):
+    return [r[0] for r in sqlite3.connect(db).execute("select event from audit order by id")]
+
+
+def test_router_parses_grant():
+    r = route("@_user_1 加权限 DFW01 站点PDA 站点签入")
+    assert (r.feature, r.site, r.rest, r.dry, r.phone) == (GRANT, "DFW01", "站点PDA 站点签入", False, None)
+    r = route("@_user_1 加权限 dfw01 Hub PDA 入库/站点签入 dry")
+    assert (r.site, r.rest, r.dry) == ("dfw01", "Hub PDA 入库/站点签入", True)
+    assert route("@_user_1 加权限").site == ""
+    assert route("@_user_1 重置 7725550001").feature != GRANT       # other features untouched
+
+
+def test_prepare_splits_single_and_multi_and_ignores_left_and_regular(tmp_path):
+    s, _ = svc(tmp_path, FakeMenuDms())
+    out, plan = s.prepare("dfw01", "站点PDA 站点签入", CTX)
+    assert out.kind == CONFIRM and plan
+    assert [w.user_no for w in plan.single] == ["1001", "1005"]
+    assert [w.user_no for w in plan.multi] == ["1002"]             # also in AUS01 -> listed only
+    assert plan.left == 1                                          # 离职 skipped; 正式员工 never returned
+    # node + ancestor, child first with parentNode, parent without it (exactly the HAR body)
+    assert plan.target.entries == ((16790, 16789), (16789, None))
+
+
+def test_menu_path_system_with_space_and_ambiguity(tmp_path):
+    s, _ = svc(tmp_path, FakeMenuDms())
+    out, _ = s.prepare("DFW01", "站点PDA 集包签入", CTX)
+    assert out.kind == INVALID and "入库/集包签入" in out.text and "站点揽收/集包签入" in out.text
+    out, plan = s.prepare("DFW01", "站点PDA 站点揽收/集包签入", CTX)
+    assert plan.target.entries == ((16306, 16305), (16305, None))
+    out, plan = s.prepare("DFW01", "站点PDA 到达", CTX)             # a folder takes its sub-menus too
+    assert plan.target.entries == ((16791, 16789), (16805, 16791), (16789, None))
+    assert s.prepare("DFW01", "Hub PDA 站点签入", CTX)[0].kind == NOTFOUND    # system with a space resolves
+    assert s.prepare("NOPE01", "站点PDA 站点签入", CTX)[0].kind == NOTFOUND
+    assert s.prepare("DFW01", "没有的系统 站点签入", CTX)[0].kind == INVALID
+    assert s.prepare("", "", CTX)[0].kind == INVALID
+
+
+def test_execute_appends_only_to_single_site_workers(tmp_path):
+    fake = FakeMenuDms()
+    s, db = svc(tmp_path, fake)
+    out = s.execute(14, 4, 16790, False, CTX)
+    assert out.kind == DONE and "已新增 2 人" in out.text and "1002" in out.text      # multi-site listed
+    assert [b["userIdStr"] for b in fake.binds] == ["U1", "U5"]
+    assert fake.binds[0] == {"list": [{"menuId": 16790, "userId": 1001, "systemType": 4, "parentNode": 16789},
+                                      {"menuId": 16789, "userId": 1001, "systemType": 4}], "userIdStr": "U1"}
+    assert events(db).count("attempt") == 2 and events(db).count("ok") == 2 and events(db)[-1] == "summary"
+
+
+def test_execute_skips_people_who_already_have_it(tmp_path):
+    fake = FakeMenuDms(have={"U1": {16790, 16789}})
+    out = svc(tmp_path, fake)[0].execute(14, 4, 16790, False, CTX)
+    assert out.kind == DONE and "已新增 1 人，已有该权限 1 人" in out.text and len(fake.binds) == 1
+    out = svc(tmp_path, fake)[0].execute(14, 4, 16790, False, CTX)       # run again: nothing left to do
+    assert out.kind == NOOP and len(fake.binds) == 1
+
+
+def test_dry_run_never_writes(tmp_path):
+    for global_dry, force in [(True, False), (False, True)]:
+        fake = FakeMenuDms()
+        out = svc(tmp_path, fake, dry=global_dry)[0].execute(14, 4, 16790, force, CTX)
+        assert out.kind == DRY and fake.binds == [] and "将新增 2 人" in out.text
+
+
+def test_failure_is_reported_others_continue_and_owner_escalated(tmp_path):
+    fake = FakeMenuDms(fail_for={"U1"})
+    out = svc(tmp_path, fake)[0].execute(14, 4, 16790, False, CTX)
+    assert out.kind == ESCALATE and "失败 1 人" in out.text and "1001" in out.text
+    assert [b["userIdStr"] for b in fake.binds] == ["U5"]
+
+
+def test_pagination_collects_every_page(tmp_path):
+    many = [worker(i, ["DFW01"]) for i in range(1, 121)]
+    fake = FakeMenuDms(workers=many)
+    _, plan = svc(tmp_path, fake)[0].prepare("DFW01", "站点PDA 站点签入", CTX)
+    assert len(plan.single) == 120 and len(fake.searches) == 3
+
+
+def test_too_many_targets_refused(tmp_path):
+    fake = FakeMenuDms(workers=[worker(i, ["DFW01"]) for i in range(1, 260)])
+    out, plan = svc(tmp_path, fake)[0].prepare("DFW01", "站点PDA 站点签入", CTX)
+    assert out.kind == INVALID and plan is None
+
+
+def _bot(tmp_path, fake, dry=False):
+    cfg = Config(grant=FeatureCfg(True, dry, ["oc_1"], []))
+    lark = FakeLark()
+    return StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "b.db")), lark), lark
+
+
+def test_bot_flow_card_then_confirm_then_wrong_person(tmp_path):
+    fake = FakeMenuDms()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 加权限 DFW01 站点PDA 站点签入")
+    (msg_type, card), = lark.sent
+    assert msg_type == "interactive" and fake.binds == []                # nothing before the click
+    assert "多站点临时工 1 人" in card["elements"][0]["text"]["content"]
+    value = card["elements"][1]["actions"][0]["value"]
+    assert value["act"] == "grant" and value["gid"] == 14 and value["mid"] == 16790
+    b._do_grant("oc_1", "card1", "ou_1", value)
+    assert len(fake.binds) == 2 and "已新增 2 人" in lark.sent[-1][1]["text"] and lark.owner == []
+
+
+def test_bot_grant_whitelist_and_help(tmp_path):
+    fake = FakeMenuDms()
+    b, lark = _bot(tmp_path, fake)
+    b.cfg.grant.allowed_chat_ids[:] = ["oc_other"]
+    b._handle(CTX, "@_user_1 加权限 DFW01 站点PDA 站点签入")
+    assert "未开通" in lark.replies[0] and lark.sent == []
+    b.cfg.grant.allowed_chat_ids[:] = ["oc_1"]
+    b._handle(Ctx("ou_1", "oc_1", "om_2"), "@_user_1 加权限")
+    assert "用法" in lark.replies[-1]
+
+
+def _click(value, who="ou_1", chat="oc_1", card="cardX"):
+    from types import SimpleNamespace as NS
+    return NS(event=NS(action=NS(value=value), operator=NS(open_id=who),
+                       context=NS(open_chat_id=chat, open_message_id=card)))
+
+
+def test_card_click_only_requester_only_once_and_whitelist(tmp_path):
+    fake = FakeMenuDms()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 加权限 DFW01 站点PDA 站点签入")
+    value = lark.sent[0][1]["elements"][1]["actions"][0]["value"]
+
+    def toast(resp):
+        return resp.toast.content if hasattr(resp, "toast") else resp.__dict__
+
+    assert "只有发起人" in toast(b.on_card(_click(value, who="ou_evil")))
+    b.cfg.grant.allowed_chat_ids[:] = ["oc_other"]
+    assert "未开通" in toast(b.on_card(_click(value)))
+    b.cfg.grant.allowed_chat_ids[:] = ["oc_1"]
+    assert fake.binds == []
+    assert "处理中" in toast(b.on_card(_click(value)))
+    b._pool.shutdown(wait=True)
+    assert len(fake.binds) == 2
+    assert "已处理过" in toast(b.on_card(_click(value)))          # double click is a no-op
+    assert len(fake.binds) == 2

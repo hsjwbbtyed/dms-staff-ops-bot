@@ -72,6 +72,15 @@
 | `STATUS_DRY_RUN` | 默认 `true`，只预览不写 |
 | `STATUS_ALLOWED_CHAT_IDS` / `STATUS_ALLOWED_OPEN_IDS` | 同上，独立于重置功能的白名单 |
 
+## 4b. 批量加菜单权限功能
+
+| 变量 | 说明 |
+|---|---|
+| `GRANT_ENABLED` | 默认 `true` |
+| `GRANT_DRY_RUN` | `true` 只预览不写 DMS，默认 `true`。第一次真写之前先用 dry 看名单 |
+| `GRANT_ALLOWED_CHAT_IDS` | 允许使用的会话，逗号分隔；**为空则全部拒绝**，并回复当前 chat_id |
+| `GRANT_ALLOWED_OPEN_IDS` | 强烈建议设置：只有这些人能发起，空 = 会话里所有人 |
+
 ## 5. 通用
 
 | 变量 | 默认 | 说明 |

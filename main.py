@@ -35,9 +35,10 @@ def main() -> None:
     tokens = StaticTokenProvider(cfg.dms_token, fallback=login) if cfg.dms_token else (
         login or LoginTokenProvider("", ""))
     dms = DmsClient(cfg.dms_base_url, cfg.dms_auth_tag, tokens, rate_limit_wait_s=cfg.dms_rate_limit_wait_s)
-    logging.info("starting: status(enabled=%s dry_run=%s) reset(enabled=%s dry_run=%s internal=%s)",
+    logging.info("starting: status(enabled=%s dry_run=%s) reset(enabled=%s dry_run=%s internal=%s) "
+                 "grant(enabled=%s dry_run=%s)",
                  cfg.status.enabled, cfg.status.dry_run, cfg.reset.enabled, cfg.reset.dry_run,
-                 cfg.internal_enabled)
+                 cfg.internal_enabled, cfg.grant.enabled, cfg.grant.dry_run)
     StaffOpsBot(cfg, dms, Audit(cfg.audit_db_path)).run()
 
 

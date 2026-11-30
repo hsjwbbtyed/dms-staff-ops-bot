@@ -12,6 +12,14 @@ Internal staff (内部员工管理 tab, HAR-verified):
   GET  /bas-baseapi/pc/user-info/resetPwd/{userIdStr}                reset; no sendUserPwd call is made, DMS mails
                                                                      the stored address itself (to confirm in testing)
 
+Menu permissions (内部员工 → 菜单分配, HAR-verified):
+  GET  /bas-baseapi/pc/auth-group/getActiveAuthGroupDropBox          flat list of all 所属组织 {groupId, groupName}
+  POST /bas-baseapi/pc/user-info/internalStaffUserPage/desensitize   also filters by groupId (所属组织) / userMold ("1" = 临时工)
+  GET  /base/menu/getMenuSystemType                                  menu systems [{key, label}], e.g. 4 = 站点PDA
+  GET  /base/menu/getTreeList/{systemType}                           menu tree [{menuId, menuName, children}]
+  POST /bas-baseapi/pc/user-info/getUserBindMenu {userIdStr}         menus the user already has
+  POST /bas-baseapi/pc/user-info/userBindMenu                        APPENDS menus: {list:[{menuId,userId,systemType,parentNode?}], userIdStr}
+
 status: "0" = 在职, "1" = 离职.  Auth: `Authorization: Bearer <JWT>` + static `auth-tag-x`.
 """
 from __future__ import annotations
@@ -65,6 +73,28 @@ class Staff:
     post_name: str
     status: str
     job_number: str = ""
+
+
+@dataclass(frozen=True)
+class Group:
+    """所属组织 (e.g. DFW01 = groupId 14)."""
+    group_id: int
+    name: str
+
+
+@dataclass(frozen=True)
+class TempWorker:
+    """An internal-staff row with userMold == "1" (临时工)."""
+    user_id: int          # numeric id, needed by userBindMenu
+    user_id_str: str
+    user_no: str
+    name_masked: str
+    status: str
+    groups: tuple[str, ...]     # all 所属组织 names of this person
+
+
+TEMP_WORKER = "1"             # userMold value of 临时工
+PAGE_SIZE, MAX_PAGES = 50, 40
 
 
 class TokenProvider(Protocol):
@@ -293,3 +323,65 @@ class DmsClient:
     def reset_internal(self, user_id_str: str) -> None:
         """Reset an internal employee's password; DMS mails it to the address it stores."""
         self._call("GET", f"/bas-baseapi/pc/user-info/resetPwd/{user_id_str}", retry_limited=1)
+
+    # -- menu permissions (internal temp workers) -----------------------
+    def list_groups(self) -> list[Group]:
+        body = self._call("GET", "/bas-baseapi/pc/auth-group/getActiveAuthGroupDropBox")
+        return [Group(int(g["groupId"]), str(g["groupName"]).strip()) for g in body.get("data") or []
+                if g.get("groupId") is not None and g.get("groupName")]
+
+    def menu_systems(self) -> list[tuple[int, str]]:
+        body = self._call("GET", "/base/menu/getMenuSystemType")
+        return [(int(x["key"]), str(x["label"])) for x in body.get("data") or []]
+
+    def menu_tree(self, system_type: int) -> list[dict]:
+        return self._call("GET", f"/base/menu/getTreeList/{system_type}").get("data") or []
+
+    def search_temp_workers(self, group_id: int) -> list[TempWorker]:
+        """Every temp worker (userMold "1", any status) whose 所属组织 includes group_id. Pages through."""
+        out: list[TempWorker] = []
+        for page in range(1, MAX_PAGES + 1):
+            body = self._call("POST", "/bas-baseapi/pc/user-info/internalStaffUserPage/desensitize",
+                              json={"userNo": "", "jobNumber": "", "userName": "", "phoneNumber": "",
+                                    "status": "", "groupId": group_id, "userType": "00",
+                                    "userMold": TEMP_WORKER, "pageNum": page, "pageSize": PAGE_SIZE})
+            data = body.get("data") or {}
+            recs = data.get("records") or []
+            for r in recs:
+                if str(r.get("userMold", "")) != TEMP_WORKER:      # never trust the server-side filter alone
+                    continue
+                out.append(TempWorker(
+                    user_id=int(r["userId"]), user_id_str=r["userIdStr"], user_no=str(r.get("userNo", "")),
+                    name_masked=r.get("userName") or "", status=str(r.get("status", "")),
+                    groups=tuple(x.strip() for x in (r.get("groupNames") or "").split(",") if x.strip())))
+            total = data.get("total")
+            if not recs or len(recs) < PAGE_SIZE or (isinstance(total, int) and page * PAGE_SIZE >= total):
+                return out
+        raise DmsError(None, f"more than {MAX_PAGES * PAGE_SIZE} rows for group {group_id}")
+
+    def user_menu_ids(self, user_id_str: str) -> set[int] | None:
+        """menuIds the user already has; None when the response shape is not recognised
+        (then callers must not rely on it)."""
+        data = self._call("POST", "/bas-baseapi/pc/user-info/getUserBindMenu",
+                          json={"userIdStr": user_id_str}).get("data")
+        if not isinstance(data, list):
+            return None
+        ids: set[int] = set()
+        for x in data:
+            mid = x.get("menuId") if isinstance(x, dict) else x
+            if isinstance(mid, bool) or not isinstance(mid, (int, str)) or not str(mid).isdigit():
+                return None
+            ids.add(int(mid))
+        return ids
+
+    def bind_menus(self, user_id: int, user_id_str: str, system_type: int,
+                   entries: list[tuple[int, int | None]]) -> None:
+        """Append menus. entries = [(menuId, parentNode or None)], child first then ancestors (as the page does)."""
+        items = []
+        for menu_id, parent in entries:
+            it = {"menuId": menu_id, "userId": user_id, "systemType": system_type}
+            if parent is not None:
+                it["parentNode"] = parent
+            items.append(it)
+        self._call("POST", "/bas-baseapi/pc/user-info/userBindMenu",
+                   json={"list": items, "userIdStr": user_id_str}, retry_limited=1)
