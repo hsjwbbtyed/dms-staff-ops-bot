@@ -368,3 +368,19 @@ def test_remove_goes_through_the_allowlists(tmp_path):
     b.cfg.fleet.allowed_chat_ids[:] = ["oc_other"]
     b._handle(CTX, "@_user_1 移出 7725550001 LDJ-M88")
     assert "未开通" in lark.replies[-1] and lark.sent == []
+
+
+def test_post_may_be_a_unique_part_of_the_name(tmp_path, monkeypatch):
+    fake = FakeFleetDms(groups=[{"groupId": 158, "postList": [115, 151]}])
+    s, _ = svc(tmp_path, fake)
+    for text, want in (("driver lead", 151), ("Lead", 151), ("sorter", 266), ("driver", 115)):   # "driver" is an exact name
+        out, plan = s.prepare("7725550001", ("LDJ-M88",) + tuple(text.split()), CTX, remove=text != "sorter")
+        assert plan is not None and plan.post_id == want, (text, out.text)
+    out, plan = s.prepare("7725550001", ("LDJ-M88", "driver", "lead"), CTX, remove=True)
+    assert plan.post_name == "DSP Driver Lead"                                       # the card shows the full name
+    # ambiguous parts are listed, never guessed: "manager" is in two posts of TEST-DSP
+    monkeypatch.setitem(POSTS, 2, [(115, "Driver", "000152"), (112, "DSP Manager", "000149"),
+                                   (42, "DSP Financial Manager", "000052")])
+    out, plan = s.prepare("7725550001", ("TEST-DSP", "manager"), CTX)
+    assert out.kind == INVALID and plan is None and "DSP Manager" in out.text and "DSP Financial Manager" in out.text
+    assert s.prepare("7725550001", ("LDJ-M88", "pilot"), CTX)[0].kind == NOTFOUND                  # nothing matches

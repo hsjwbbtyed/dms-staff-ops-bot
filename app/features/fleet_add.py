@@ -104,6 +104,13 @@ class FleetService:
             return hit[0], None
         if len(hit) > 1:
             return None, Outcome(INVALID, f"岗位「{text}」匹配到多个，请写完整名称：{'、'.join(n for _, n in hit)}")
+        # no exact name/code: accept a part of a name ("driver lead" -> "DSP Driver Lead") when it is unambiguous;
+        # the confirm card shows the full name that was resolved
+        loose = [(pid, name) for pid, name, _code in posts if _norm(text) in _norm(name)]
+        if len(loose) == 1:
+            return loose[0], None
+        if len(loose) > 1:
+            return None, Outcome(INVALID, f"岗位「{text}」匹配到多个，请写得更完整一些：{'、'.join(n for _, n in loose)}")
         names = "、".join(n for _, n, _c in posts[:15]) or "（无）"
         return None, Outcome(NOTFOUND, f"在 {group.name} 下找不到你可分配的岗位「{text}」。可选：{names}")
 
