@@ -68,3 +68,30 @@ def test_group_sender_outside_bot_wide_allowlist_gets_silence(tmp_path):
 def test_unknown_bot_id_fails_closed_in_groups_only(tmp_path):
     assert run(tmp_path, event(mentions=[BOT]), bot_id=None) == []
     assert "用法" in run(tmp_path, event(chat_type="p2p"), bot_id=None)[0]
+
+
+def test_nobody_but_the_allowed_person_gets_any_reply_dm_or_group(tmp_path):
+    allowed = ["ou_me"]
+    # a stranger: silence in a DM (used to get HELP / a refusal) and in a group, with or without @bot
+    assert run(tmp_path, event(chat_type="p2p", sender="ou_stranger"), allowed=allowed) == []
+    assert run(tmp_path, event(chat_type="p2p", sender="ou_stranger", text="@_user_1 重置 7725550001"), allowed=allowed) == []
+    assert run(tmp_path, event(mentions=[BOT], sender="ou_stranger"), allowed=allowed) == []
+    assert run(tmp_path, event(mentions=["ou_colleague"], sender="ou_stranger"), allowed=allowed) == []
+    assert run(tmp_path, event(mentions=[], sender="ou_stranger"), allowed=allowed) == []
+    # an app/bot sender (no open_id) is a stranger too
+    assert run(tmp_path, event(mentions=[BOT], sender=""), allowed=allowed) == []
+    # the allowed person: DM works, @bot in a group works, @someone-else in a group does not
+    assert "用法" in run(tmp_path, event(chat_type="p2p", sender="ou_me"), allowed=allowed)[0]
+    assert "用法" in run(tmp_path, event(mentions=[BOT], sender="ou_me"), allowed=allowed)[0]
+    assert run(tmp_path, event(mentions=["ou_colleague"], sender="ou_me"), allowed=allowed) == []
+
+
+def test_owner_in_a_group_that_is_not_whitelisted_is_told_the_chat_id(tmp_path):
+    from app.config import FeatureCfg
+    lark = FakeLark()
+    lark.bot_open_id = lambda: BOT
+    cfg = Config(bot_allowed_open_ids=["ou_me"], fleet=FeatureCfg(True, True, ["oc_other"], []))
+    b = StaffOpsBot(cfg, FakeDms().client(), Audit(str(tmp_path / "a.db")), lark)
+    b.on_message(event(mentions=[BOT], sender="ou_me", text="@_user_1 添加 7725550001 LDJ-M88 driver"))
+    b._pool.shutdown(wait=True)
+    assert len(lark.replies) == 1 and "oc_x" in lark.replies[0] and "未开通" in lark.replies[0]

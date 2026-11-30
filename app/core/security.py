@@ -49,7 +49,7 @@ def check_access(fcfg: FeatureCfg, chat_id: str, open_id: str, bot_allowed: list
     if not fcfg.allowed_chat_ids:
         return f"该功能尚未配置允许的群。当前群 chat_id: {chat_id}（请管理员加入白名单）"
     if chat_id not in fcfg.allowed_chat_ids:
-        return "此群未开通该功能。"
+        return f"此群未开通该功能。当前群 chat_id: {chat_id}（请管理员加入白名单）"
     if bot_allowed and open_id.lower() not in bot_allowed:      # bot-wide allowlist (e.g. IT team only)
         return "你没有使用该机器人的权限。"
     if fcfg.allowed_open_ids and open_id not in fcfg.allowed_open_ids:

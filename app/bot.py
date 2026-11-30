@@ -116,17 +116,20 @@ class StaffOpsBot:
         """Decide silently (never reply) whether this event is for us: fresh, and in a group only when the bot
         itself is @-mentioned by someone allowed to use the bot. DMs are always ours."""
         msg, sender = data.event.message, data.event.sender.sender_id.open_id
+        if not self._sender_allowed(sender):         # BOT_ALLOWED_OPEN_IDS: anyone else gets silence, DM or group
+            log.info("ignoring message from a user outside BOT_ALLOWED_OPEN_IDS chat_type=%s msg=%s",
+                     msg.chat_type, msg.message_id)
+            return False
         if msg.chat_type != "group":
             return True
         me = self.lark.bot_open_id()
         if not me:                                   # cannot tell who is addressed: say nothing rather than guess
             log.warning("bot open_id unknown, ignoring group message msg=%s", msg.message_id)
             return False
-        if not any(getattr(getattr(m, "id", None), "open_id", None) == me for m in (msg.mentions or [])):
+        ids = [getattr(getattr(m, "id", None), "open_id", None) for m in (msg.mentions or [])]
+        if me not in ids:
+            log.info("group message not addressed to the bot: msg=%s mentions=%s me=%s", msg.message_id, ids, me)
             return False                             # @ someone else, or nobody
-        if not self._sender_allowed(sender):
-            log.info("ignoring group message from a user outside BOT_ALLOWED_OPEN_IDS msg=%s", msg.message_id)
-            return False
         return True
 
     @staticmethod
