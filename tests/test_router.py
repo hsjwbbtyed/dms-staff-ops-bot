@@ -123,3 +123,34 @@ def test_phone_is_not_confused_with_dates_or_counts():
 def test_reset_still_wins_over_status_words():
     assert route("@_user_1 重置 7725550001").feature == RESET
     assert route("@_user_1 reset 7725550001").feature == RESET
+
+
+@pytest.mark.parametrize("phone_text", [
+    "(772)-555-0001", "(772) 555-0001", "(772)555-0001", "772-555-0001", "772.555.0001", "772 555 0001",
+    "772/555/0001", "7725550001", "+1 (772) 555-0001", "+1-772-555-0001", "1-772-555-0001", "1 772 555 0001",
+    "17725550001", "772–555–0001", "772—555—0001", "772 — 555 — 0001", "772‑555‑0001",      # en/em/nb dashes
+    "（772）555-0001", "（７７２）５５５－０００１", "７７２５５５０００１",                  # full-width
+    "( 772 ) - 555 - 0001",
+])
+def test_phone_formats(phone_text):
+    for text in (f"@_user_1 改离职 {phone_text}", f"@_user_1 {phone_text} 改离职", f"@_user_1 改离职{phone_text}"):
+        r = route(text)
+        assert r is not None and r.feature == STATUS and r.status == "1", text
+        assert r.phone in ("7725550001", "17725550001"), (text, r.phone)
+        assert not r.multi, text
+
+
+def test_phone_not_cut_out_of_longer_digit_runs():
+    assert route("@_user_1 改离职 772555000123").phone == "772555000123"       # 12 digits -> validation error
+    assert route("@_user_1 改离职 772555001").phone == "772555001"             # 9 digits  -> validation error
+
+
+def test_multiple_phones_are_flagged_not_silently_truncated():
+    assert route("@_user_1 改离职 7725550001 7725550002").multi
+    assert route("@_user_1 改离职 (772)555-0001, (857) 555-0002").multi
+    assert route("@_user_1 改离职 7725550001 7725550001").multi is False       # same number twice = one
+
+
+def test_reset_with_formatted_phone_and_email():
+    r = route("@_user_1 reset (112) 120-2600 alice@gofo.com")
+    assert (r.feature, r.phone, r.email) == (RESET, "1121202600", "alice@gofo.com")

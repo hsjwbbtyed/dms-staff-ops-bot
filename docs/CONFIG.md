@@ -70,7 +70,9 @@
 |---|---|
 | `STATUS_ENABLED` | 默认 `true` |
 | `STATUS_DRY_RUN` | 默认 `true`，只预览不写 |
-| `STATUS_ALLOWED_CHAT_IDS` / `STATUS_ALLOWED_OPEN_IDS` | 同上，独立于重置功能的白名单 |
+| `STATUS_ALLOWED_CHAT_IDS` | 允许使用的群，独立于重置功能的白名单 |
+| `STATUS_OWNER_ONLY` | 默认 `true`：只有 `OWNER_OPEN_ID`（再加 `STATUS_ALLOWED_OPEN_IDS` 里额外列出的人）能改在职状态，其他人被拒绝；`OWNER_OPEN_ID` 没配则所有人都不能用 |
+| `STATUS_ALLOWED_OPEN_IDS` | owner-only 模式下，在 owner 之外额外允许的人；该模式关闭时则是群内的人员白名单（空 = 群内任何人） |
 
 ## 5. 通用
 

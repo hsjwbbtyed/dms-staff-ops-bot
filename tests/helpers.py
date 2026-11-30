@@ -15,11 +15,14 @@ DETAIL = {"userId": 1, "userMold": "0", "userNo": "1", "userName": "A B", "phone
 class FakeDms:
     """Stateful fake of the external-staff DMS endpoints (shapes from a real HAR)."""
 
-    def __init__(self, records=1, status="0", update_works=True, phone="7725550001", internal=None):
+    def __init__(self, records=1, status="0", update_works=True, phone="7725550001", internal=None,
+                 update_mode="ok", detail_fails_after_update=False):
+        # update_mode: ok | fail (500, nothing applied) | lands_then_fail (applied, but the response is a 500)
         # internal: list of dicts {jobNumber, userIdStr, status, email, phone}
         self.internal = internal or []
         self.detail = dict(DETAIL, status=status, phoneNumber=phone)
         self.records, self.update_works = records, update_works
+        self.update_mode, self.detail_fails_after_update = update_mode, detail_fails_after_update
         self.updates, self.resets, self.sends, self.calls = [], [], [], 0
 
     def handler(self, req: httpx.Request):
@@ -45,12 +48,18 @@ class FakeDms:
                 if i["userIdStr"] == uid:
                     return httpx.Response(200, json={"code": 200, "data": dict(
                         DETAIL, userId=9, userNo="9", status=i["status"], email=i["email"], phoneNumber=i["phone"])})
+            if self.detail_fails_after_update and self.updates:
+                return httpx.Response(500, json={})
             return httpx.Response(200, json={"code": 200, "data": self.detail})
         if path.endswith("/externalStaffUserUpdate"):
             body = json.loads(req.content)
             self.updates.append(body)
+            if self.update_mode == "fail":
+                return httpx.Response(500, json={})
             if self.update_works:
                 self.detail["status"] = body["status"]
+            if self.update_mode == "lands_then_fail":
+                return httpx.Response(500, json={})
             return httpx.Response(200, json={"code": 200, "data": True})
         if "/resetPwd/" in path:
             self.resets.append(path.rsplit("/", 1)[-1])

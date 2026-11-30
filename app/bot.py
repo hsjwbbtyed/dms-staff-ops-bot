@@ -6,6 +6,7 @@ import logging
 import re
 import threading
 import time
+from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
 
 import lark_oapi as lark
@@ -19,7 +20,7 @@ from .core.lark import Lark
 from .core.outcome import CONFIRM, DONE, ESCALATE, NOOP, TOKEN_HELP, Ctx, Outcome
 from .core.security import RateLimiter, check_access, mask_phone, validate_phone
 from .features.reset_pwd import ResetService, confirm_card
-from .features.status import StatusService
+from .features.status import StatusService, confirm_card as status_card
 from .router import HELP, STATUS, Route, route
 
 log = logging.getLogger(__name__)
@@ -43,8 +44,23 @@ class StaffOpsBot:
         self._done: set[str] = set()        # card clicks already executed
         self._lock = threading.Lock()
 
+    def _status_user_check(self, open_id: str) -> str | None:
+        """The status feature is owner-only by default: OWNER_OPEN_ID (plus STATUS_ALLOWED_OPEN_IDS, if set)."""
+        if not self.cfg.status_owner_only:
+            return None
+        allowed = {x.lower() for x in self.cfg.status.allowed_open_ids}
+        if self.cfg.owner_open_id:
+            allowed.add(self.cfg.owner_open_id.lower())
+        if open_id.lower() in allowed:
+            return None
+        return "该功能目前仅限管理员使用。" if allowed else "尚未配置管理员（OWNER_OPEN_ID），该功能暂不可用。"
+
     def _fcfg(self, feature: str) -> FeatureCfg:
-        return self.cfg.status if feature == STATUS else self.cfg.reset
+        if feature == STATUS:
+            # owner-only mode decides WHO via _status_user_check (owner + extras); the generic person
+            # whitelist would wrongly exclude the owner whenever extras are configured.
+            return replace(self.cfg.status, allowed_open_ids=[]) if self.cfg.status_owner_only else self.cfg.status
+        return self.cfg.reset
 
     # ------------------------------------------------------------------ message event
     def on_message(self, data) -> None:
@@ -93,6 +109,14 @@ class StaffOpsBot:
                 self.audit.log(feature=r.feature, event="denied", requester=ctx.requester,
                                chat_id=ctx.chat_id, message_id=ctx.message_id, detail=denied)
                 return self.lark.reply(ctx.message_id, denied)
+            if r.feature == STATUS:
+                denied = self._status_user_check(ctx.requester)
+                if denied:
+                    self.audit.log(feature=r.feature, event="denied", requester=ctx.requester,
+                                   chat_id=ctx.chat_id, message_id=ctx.message_id, detail="owner_only")
+                    return self.lark.reply(ctx.message_id, denied)
+            if r.multi:
+                return self.lark.reply(ctx.message_id, "一条消息里有多个手机号，一次只处理一个，请分开发送。")
             if not r.phone:
                 return self.lark.reply(ctx.message_id, "没有识别到手机号。\n" + HELP)
             if not self.limiter.allow(ctx.requester):
@@ -102,7 +126,10 @@ class StaffOpsBot:
 
             if r.feature == STATUS:
                 out = self.status.run(r.phone, r.status, r.dry, ctx)
-                self._deliver(out, ctx, r)
+                if out.kind == CONFIRM and out.data:
+                    self.lark.send(ctx.chat_id, "interactive", status_card(out.data, ctx.requester, ctx.chat_id))
+                else:
+                    self._deliver(out, ctx, r)
             else:
                 if r.email:
                     bad = self.reset.check_target_email(r.email, r.phone, ctx)
@@ -139,20 +166,34 @@ class StaffOpsBot:
         def toast(kind: str, text: str) -> P2CardActionTriggerResponse:
             return P2CardActionTriggerResponse({"toast": {"type": kind, "content": text}})
 
-        if value.get("act") != "reset":
+        act = value.get("act")
+        if act not in ("reset", "status"):
             return toast("error", "未知操作")
         if clicker != value.get("requester"):
             return toast("error", "只有发起人本人可以确认。")
-        denied = check_access(self.cfg.reset, chat_id, clicker)
-        if denied or not self.cfg.reset.enabled:
+        fcfg = self._fcfg(STATUS if act == "status" else "reset")
+        denied = check_access(fcfg, chat_id, clicker) or (self._status_user_check(clicker) if act == "status" else None)
+        if denied or not fcfg.enabled:
             return toast("error", denied or "该功能暂未开通。")
         key = f"{card_msg}:{value['uid']}"
         with self._lock:
             if key in self._done:
                 return toast("info", "已处理过，请勿重复点击。")
             self._done.add(key)
-        self._pool.submit(self._do_reset, chat_id, card_msg, clicker, value)   # must answer within ~3s
+        # must answer within ~3s: do the work in the background
+        self._pool.submit(self._do_status if act == "status" else self._do_reset, chat_id, card_msg, clicker, value)
         return toast("info", "处理中，结果稍后在群里通知。")
+
+    def _do_status(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
+        src = value.get("src") or card_msg            # reply to / react on the ORIGINAL command message
+        ctx = Ctx(requester, chat_id, src)
+        out = self.status.confirm(value["uid"], value.get("phone", ""), value.get("to", ""), ctx, value.get("ts"))
+        if out.kind in (DONE, NOOP):
+            self.lark.react(src)
+        self.lark.reply(src, out.text)
+        if out.kind == ESCALATE:
+            self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：status 离职 工号 {value.get('no', '')} "
+                               f"手机 {mask_phone(value.get('phone', ''))}\n{self.lark.who(requester, chat_id)}\n消息 ID：{src}")
 
     def _do_reset(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
         ctx = Ctx(requester, chat_id, card_msg)

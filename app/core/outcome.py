@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 DONE, NOOP, DRY = "done", "noop", "dry"                # success-like
 INVALID, NOTFOUND, DENIED = "invalid", "notfound", "denied"   # requester can fix; owner not bothered
@@ -13,6 +14,7 @@ class Outcome:
     kind: str
     text: str                 # shown to the requester
     owner_note: str = ""      # extra detail for the owner when kind == ESCALATE
+    data: Any = None          # CONFIRM: what the confirmation card needs
 
 
 @dataclass(frozen=True)

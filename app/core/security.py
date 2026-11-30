@@ -4,30 +4,47 @@ from __future__ import annotations
 import re
 import threading
 import time
+import unicodedata
 from collections import defaultdict, deque
 
 from ..config import FeatureCfg
 
 _MENTION = re.compile(r"@_user_\d+|@\S+")
-_PHONE = re.compile(r"\+?\d[\d\s\-()]{2,18}\d")
+_PHONE = re.compile(r"\+?\d[\d\s\-()]{2,18}\d")           # loose: also catches typo'd numbers
+# Strict US shape: [+1] (123)-456-7890 / 123.456.7890 / 123 456 7890 / 1234567890 ... Lookarounds keep it
+# from cutting 10 digits out of a longer run, so "772555000123" still reaches length validation.
+_US_PHONE = re.compile(r"(?<![\d])(?:\+?1[\s.\-]*)?\(?(\d{3})\)?[\s.\-/]*(\d{3})[\s.\-/]*(\d{4})(?!\d)")
+_DASHES = dict.fromkeys(map(ord, "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"), "-")
+
+
+def normalize_text(text: str) -> str:
+    """NFKC (full-width digits/parens/letters -> ASCII) and every dash variant -> '-'."""
+    return unicodedata.normalize("NFKC", text).translate(_DASHES)
 
 
 def strip_mentions(text: str) -> str:
     return _MENTION.sub(" ", text)
 
 
-def extract_phone_digits(text: str) -> str | None:
-    """The digit run in the message that looks most like a phone number (raw, not validated).
+def extract_all_phones(text: str) -> list[str]:
+    """Distinct, well-formed US phone numbers in the message (10 digits each), in order of appearance."""
+    out: list[str] = []
+    for m in _US_PHONE.finditer(strip_mentions(normalize_text(text))):
+        d = "".join(m.groups())
+        if d[0] not in "01" and d not in out:        # area codes never start with 0/1
+            out.append(d)
+    return out
 
-    Prefers a 10/11-digit run; otherwise the longest one, so a typo'd number still reaches
-    validation, while a date or a count ("2026-11-30", "3个") is not mistaken for the phone."""
-    runs = [re.sub(r"\D", "", m.group()) for m in _PHONE.finditer(strip_mentions(text))]
-    if not runs:
-        return None
-    for r in runs:
-        if len(r) in (10, 11):
-            return r
-    return max(runs, key=len)
+
+def extract_phone_digits(text: str) -> str | None:
+    """The phone number in the message (raw digits). Accepts (123)-456-7890, 123.456.7890,
+    +1 123 456 7890, full-width digits, en/em dashes ... If nothing is well-formed, falls back to the
+    longest digit run so a typo'd number still reaches validation (and a helpful error)."""
+    found = extract_all_phones(text)
+    if found:
+        return found[0]
+    runs = [re.sub(r"\D", "", m.group()) for m in _PHONE.finditer(strip_mentions(normalize_text(text)))]
+    return max(runs, key=len) if runs else None
 
 
 def validate_phone(digits: str) -> tuple[str | None, str]:
@@ -37,6 +54,12 @@ def validate_phone(digits: str) -> tuple[str | None, str]:
     if len(digits) != 10:
         return None, f"手机号 {digits} 是 {len(digits)} 位，应为 10 位，请核对后重发。"
     return digits, ""
+
+
+def fmt_phone(phone: str) -> str:
+    """1234567890 -> (123) 456-7890 (anything else is returned unchanged)."""
+    d = re.sub(r"\D", "", phone)
+    return f"({d[:3]}) {d[3:6]}-{d[6:]}" if len(d) == 10 else phone
 
 
 def mask_phone(phone: str) -> str:

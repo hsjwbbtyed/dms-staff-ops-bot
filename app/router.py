@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 
 from .core.dms import ACTIVE, EXTERNAL, INTERNAL, LEFT
-from .core.security import extract_phone_digits, strip_mentions
+from .core.security import extract_all_phones, extract_phone_digits, normalize_text, strip_mentions
 
 STATUS, RESET = "status", "reset_pwd"
 
@@ -49,11 +49,12 @@ class Route:
     dry: bool = False
     kind_hint: str | None = None  # reset: force EXTERNAL / INTERNAL
     email: str = ""              # reset: destination mailbox typed in the command (lower-cased), "" = none
+    multi: bool = False          # the message contains more than one phone number
 
 
 HELP = ("用法：\n"
-        "· @我 改离职 <手机号> / @我 改在职 <手机号>：修改在职状态（内部、外部员工都会查，不用说明类型；\n"
-        "  顺序、空格不限，也认 辞职/复职/恢复/停用/激活 等说法）\n"
+        "· @我 改离职 <手机号> / @我 改在职 <手机号>：修改外部员工的在职状态（改离职会先弹确认卡片；顺序、空格不限，\n"
+        "  也认 辞职/复职/恢复/停用/激活 等说法；手机号可写成 (123)-456-7890、123.456.7890 等）\n"
         "· @我 重置 <手机号>：重置密码（可加 内部/外部 指定类型），新密码发到你登记的邮箱\n"
         "· @我 重置 <手机号> <邮箱>：重置外部员工密码并发到指定邮箱\n"
         "  重置 也可写成 重置密码 / 密码重置 / 重设 / reset / reset password（大小写、空格不敏感，手机号与邮箱顺序不限）\n"
@@ -61,7 +62,7 @@ HELP = ("用法：\n"
 
 
 def route(text: str) -> Route | None:
-    text = _MAILTO.sub(r"\1", text)
+    text = normalize_text(_MAILTO.sub(r"\1", text))     # full-width chars, odd dashes -> plain ASCII
     m = _EMAIL.search(text)
     email = m.group().lower() if m else ""
     if m:                                   # keep the email's digits out of phone extraction
@@ -71,6 +72,7 @@ def route(text: str) -> Route | None:
     left, active = status_intent(t)
     dry = "试运行" in t or bool(re.search(r"\bdry\b", t, re.I))
     phone = extract_phone_digits(text)
+    multi = len(extract_all_phones(text)) > 1
     if phone is None and email:
         # "1121202600shijie@gofo.com" (no space): the mailbox regex swallowed the phone. Only peel the
         # digits off when no other phone exists, so a real mailbox that starts with digits is never cut.
@@ -79,7 +81,7 @@ def route(text: str) -> Route | None:
             phone, email = g.group(1), g.group(2)
     if reset and not (left or active):
         hint = INTERNAL if "内部" in t else EXTERNAL if "外部" in t else None
-        return Route(RESET, phone, dry=dry, kind_hint=hint, email=email)
+        return Route(RESET, phone, dry=dry, kind_hint=hint, email=email, multi=multi)
     if not reset and left != active and not _PASSWORD.search(t):
-        return Route(STATUS, phone, status=LEFT if left else ACTIVE, dry=dry)
+        return Route(STATUS, phone, status=LEFT if left else ACTIVE, dry=dry, multi=multi)
     return None
