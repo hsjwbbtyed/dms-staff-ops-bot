@@ -18,11 +18,11 @@ def event(*, chat_type="group", mentions=(), sender="ou_me", age_s=1, text="@_us
     return NS(event=NS(message=msg, sender=NS(sender_id=NS(open_id=sender))))
 
 
-def run(tmp_path, data, *, allowed=(), bot_id=BOT):
+def run(tmp_path, data, *, allowed=(), bot_id=BOT, **cfg_extra):
     lark = FakeLark()
     lark.bot_open_id = lambda: bot_id
-    b = StaffOpsBot(Config(bot_allowed_open_ids=list(allowed)), FakeDms().client(),
-                    Audit(str(tmp_path / "a.db")), lark)
+    b = StaffOpsBot(Config(bot_allowed_open_ids=list(allowed), owner_open_id="ou_me", **cfg_extra),
+                    FakeDms().client(), Audit(str(tmp_path / "a.db")), lark)
     b.on_message(data)
     b._pool.shutdown(wait=True)
     return lark.replies
@@ -48,7 +48,7 @@ def test_stale_backlog_is_never_executed_groups_silent_dms_told(tmp_path):
 def test_stale_dm_notice_only_for_allowed_senders_and_only_once(tmp_path):
     assert run(tmp_path, event(chat_type="p2p", age_s=400, sender="ou_stranger"), allowed=["ou_me"]) == []
     lark = FakeLark()
-    b = StaffOpsBot(Config(), FakeDms().client(), Audit(str(tmp_path / "a.db")), lark)
+    b = StaffOpsBot(Config(owner_open_id="ou_me"), FakeDms().client(), Audit(str(tmp_path / "a.db")), lark)
     d = event(chat_type="p2p", age_s=400, mid="om_same")
     b.on_message(d)
     b.on_message(d)                                                      # Lark redelivers the same event
@@ -95,3 +95,42 @@ def test_owner_in_a_group_that_is_not_whitelisted_is_told_the_chat_id(tmp_path):
     b.on_message(event(mentions=[BOT], sender="ou_me", text="@_user_1 添加 7725550001 LDJ-M88 driver"))
     b._pool.shutdown(wait=True)
     assert len(lark.replies) == 1 and "oc_x" in lark.replies[0] and "未开通" in lark.replies[0]
+
+
+def test_everything_is_closed_by_default_even_without_any_allowlist(tmp_path):
+    # no BOT_ALLOWED_OPEN_IDS at all: only the owner is answered (fail-closed), DM and group alike
+    assert run(tmp_path, event(chat_type="p2p", sender="ou_stranger")) == []
+    assert run(tmp_path, event(mentions=[BOT], sender="ou_stranger")) == []
+    assert "用法" in run(tmp_path, event(mentions=[BOT], sender="ou_me"))[0]
+    assert "用法" in run(tmp_path, event(chat_type="p2p", sender="ou_me"))[0]
+    assert "用法" in run(tmp_path, event(chat_type="p2p", sender="ou_ME"))[0]                  # case-insensitive
+    # neither an allowlist nor an owner configured: nobody can DM, not even "ou_me"
+    lark = FakeLark()
+    b = StaffOpsBot(Config(), FakeDms().client(), Audit(str(tmp_path / "x.db")), lark)
+    b.on_message(event(chat_type="p2p", sender="ou_me"))
+    b._pool.shutdown(wait=True)
+    assert lark.replies == []
+    # the explicit switch brings the old behaviour back
+    assert "用法" in run(tmp_path, event(chat_type="p2p", sender="ou_stranger"), open_to_all=True)[0]
+    assert "用法" in run(tmp_path, event(mentions=[BOT], sender="ou_stranger"), open_to_all=True)[0]
+    assert run(tmp_path, event(chat_type="p2p", sender="ou_stranger"), allowed=["ou_me"], open_to_all=True) == []
+
+
+def test_an_explicit_allowlist_wins_over_the_owner(tmp_path):
+    assert run(tmp_path, event(chat_type="p2p", sender="ou_me"), allowed=["ou_other"]) == []     # owner not on the list
+    assert "用法" in run(tmp_path, event(chat_type="p2p", sender="ou_other"), allowed=["ou_other"])[0]
+
+
+def test_other_peoples_words_are_never_logged(tmp_path, caplog):
+    import logging
+    caplog.set_level(logging.INFO, logger="app.bot")
+    run(tmp_path, event(mentions=["ou_colleague"], sender="ou_colleague", text="@_user_2 salary is 12345 secret-words"))
+    run(tmp_path, event(chat_type="p2p", sender="ou_stranger", text="stranger-dm-words"))
+    run(tmp_path, event(mentions=[BOT], sender="ou_stranger", text="@_user_1 stranger-at-bot-words"))
+    run(tmp_path, event(mentions=[BOT], age_s=4000, text="@_user_1 stale-words"))
+    assert "secret-words" not in caplog.text and "stranger-dm-words" not in caplog.text
+    assert "stranger-at-bot-words" not in caplog.text and "stale-words" not in caplog.text
+    assert "<not logged>" in caplog.text and "incoming message" in caplog.text                   # metadata still logged
+    caplog.clear()
+    run(tmp_path, event(chat_type="p2p", sender="ou_me", text="查 1121202600"))
+    assert "查 112" in caplog.text and "1121202600" not in caplog.text                          # the owner's text, phone masked

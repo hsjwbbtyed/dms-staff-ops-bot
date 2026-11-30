@@ -47,6 +47,8 @@ class Config:
     rate_limit_count: int = 30
     rate_limit_window_s: int = 3600
     audit_db_path: str = "audit.db"
+    open_to_all: bool = False       # False (fail-closed): only BOT_ALLOWED_OPEN_IDS, or OWNER_OPEN_ID when that list is empty
+    card_ttl_s: int = 600           # a confirm card older than this cannot be clicked (restarts forget what was clicked)
     max_event_age_s: int = 120      # older events (Lark redelivers a backlog after a reconnect) are dropped
     status: FeatureCfg = field(default_factory=FeatureCfg)
     reset: FeatureCfg = field(default_factory=FeatureCfg)
@@ -82,6 +84,8 @@ class Config:
             rate_limit_window_s=int(os.getenv("RATE_LIMIT_WINDOW_S", "3600")),
             audit_db_path=os.getenv("AUDIT_DB_PATH", "audit.db"),
             max_event_age_s=int(os.getenv("MAX_EVENT_AGE_S", "120")),
+            open_to_all=_bool("BOT_OPEN_TO_ALL", False),
+            card_ttl_s=int(os.getenv("CARD_TTL_S", "600")),
             status=FeatureCfg.from_env("STATUS"),
             reset=FeatureCfg.from_env("RESET"),
             grant=FeatureCfg.from_env("GRANT"),

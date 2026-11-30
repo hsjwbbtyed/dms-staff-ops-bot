@@ -72,14 +72,17 @@ class StaffOpsBot:
     # ------------------------------------------------------------------ message event
     def on_message(self, data) -> None:
         msg = data.event.message
-        self._log_incoming(data)
         if msg.message_type != "text":
+            self._log_incoming(data, with_text=False)
             return
         age_s = self._age_s(msg)
         if age_s is not None and self.cfg.max_event_age_s > 0 and age_s > self.cfg.max_event_age_s:
+            self._log_incoming(data, with_text=False)
             self._stale(data, age_s)
             return
-        if not self._should_handle(data):
+        handle = self._should_handle(data)
+        self._log_incoming(data, with_text=handle)          # other people's words are never written to the log
+        if not handle:
             return
         with self._lock:
             if msg.message_id in self._seen:
@@ -94,8 +97,15 @@ class StaffOpsBot:
         return time.time() - int(created) / 1000 if created else None
 
     def _sender_allowed(self, open_id: str) -> bool:
+        """Who the bot answers at all, DM or group (fail-closed): BOT_ALLOWED_OPEN_IDS, or the owner when that list is
+        empty. BOT_OPEN_TO_ALL=true makes an empty list mean "anyone" (the per-feature chat whitelists still apply)."""
+        if not open_id:
+            return False
         allowed = self.cfg.bot_allowed_open_ids
-        return not allowed or open_id.lower() in allowed
+        if self.cfg.open_to_all:
+            return not allowed or open_id.lower() in allowed
+        allowed = allowed or ([self.cfg.owner_open_id.lower()] if self.cfg.owner_open_id else [])
+        return open_id.lower() in allowed
 
     def _stale(self, data, age_s: float) -> None:
         """A message older than MAX_EVENT_AGE_S (Lark redelivers a backlog after a reconnect) is never executed.
@@ -116,8 +126,8 @@ class StaffOpsBot:
         """Decide silently (never reply) whether this event is for us: fresh, and in a group only when the bot
         itself is @-mentioned by someone allowed to use the bot. DMs are always ours."""
         msg, sender = data.event.message, data.event.sender.sender_id.open_id
-        if not self._sender_allowed(sender):         # BOT_ALLOWED_OPEN_IDS: anyone else gets silence, DM or group
-            log.info("ignoring message from a user outside BOT_ALLOWED_OPEN_IDS chat_type=%s msg=%s",
+        if not self._sender_allowed(sender):                                   # anyone else gets silence, DM or group
+            log.info("ignoring message from a user who may not use the bot chat_type=%s msg=%s",
                      msg.chat_type, msg.message_id)
             return False
         if msg.chat_type != "group":
@@ -133,12 +143,13 @@ class StaffOpsBot:
         return True
 
     @staticmethod
-    def _log_incoming(data) -> None:
-        """Log every inbound message (any type, any chat), phone numbers masked. Never raises."""
+    def _log_incoming(data, with_text: bool = False) -> None:
+        """Log every inbound message's metadata (any type, any chat); the text only when it is a message the bot
+        will act on (phone numbers masked). Never raises."""
         try:
             msg, sender = data.event.message, data.event.sender.sender_id.open_id
-            text = ""
-            if msg.message_type == "text":
+            text = "<not logged>"
+            if with_text and msg.message_type == "text":
                 text = re.sub(r"\d{7,}", lambda m: mask_phone(m.group(0)), json.loads(msg.content).get("text", ""))
             lag_ms = int(time.time() * 1000) - int(msg.create_time) if getattr(msg, "create_time", None) else -1
             log.info("incoming message: type=%s chat_type=%s sender=%s chat=%s msg=%s lag_ms=%s text=%r",
@@ -271,6 +282,9 @@ class StaffOpsBot:
         denied = check_access(fcfg, chat_id, clicker, self.cfg.bot_allowed_open_ids)
         if denied or not fcfg.enabled:
             return toast("error", denied or "该功能暂未开通。")
+        issued = float(value.get("ts") or 0)                 # a card without a timestamp predates this rule: expired
+        if self.cfg.card_ttl_s > 0 and time.time() - issued > self.cfg.card_ttl_s:
+            return toast("error", f"这张卡片已过期（超过 {max(1, self.cfg.card_ttl_s // 60)} 分钟），请重新发起。")
         key = f"{card_msg}:{value.get('nonce') if act in ('grant', 'fleet', 'fleet_rm') else value['uid']}"
         with self._lock:
             if key in self._cancelled:

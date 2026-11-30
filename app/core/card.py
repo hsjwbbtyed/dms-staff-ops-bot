@@ -1,6 +1,8 @@
 """Pieces shared by the confirm cards: the 取消 button and the card that replaces a cancelled one."""
 from __future__ import annotations
 
+import time
+
 CANCEL_ACT = "cancel"
 
 
@@ -13,7 +15,9 @@ def cancel_button(requester: str, of: str, kid: str) -> dict:
 
 def with_cancel(card: dict, requester: str, of: str, kid: str) -> dict:
     """Append the cancel button next to the confirm button (elements[1] is the action row of every confirm card)."""
-    card["elements"][1]["actions"].append(cancel_button(requester, of, kid))
+    actions = card["elements"][1]["actions"]
+    actions[0]["value"]["ts"] = int(time.time())       # the confirm button expires (CARD_TTL_S)
+    actions.append(cancel_button(requester, of, kid))
     return card
 
 
