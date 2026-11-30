@@ -1,4 +1,5 @@
-"""Feature: change an external employee's on-job status (在职 / 离职).
+"""Feature: change an employee's on-job status (在职 / 离职). The requester does not say whether the
+person is internal or external, so BOTH the 内部员工 and 外部员工 tabs are searched by phone.
 
 Outcomes: DONE (changed + verified) | NOOP (already there) | DRY (preview) |
 INVALID / NOTFOUND (requester re-checks) | ESCALATE (anomaly -> owner).
@@ -8,7 +9,8 @@ from __future__ import annotations
 import logging
 
 from ..core.audit import Audit
-from ..core.dms import STATUS_NAME, DmsAuthError, DmsClient, DmsError, DmsRateLimited, same_phone
+from ..core.dms import (EXTERNAL, STATUS_NAME, DmsAuthError, DmsClient, DmsError, DmsRateLimited,
+                        same_phone)
 from ..core.outcome import DENIED, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, TOKEN_HELP, Ctx, Outcome
 from ..core.security import validate_phone
 
@@ -31,17 +33,19 @@ class StatusService:
         base["phone"] = phone
         target, user_no = STATUS_NAME[status], ""
         try:
-            found = self.dms.search_external_by_phone(phone)
+            found = self.dms.search_external_by_phone(phone) + self.dms.search_internal_by_phone(phone)
             if not found:
                 self.audit.log(event="not_found", **base)
-                return Outcome(NOTFOUND, f"{phone} 不存在，请核对手机号后重发。")
+                return Outcome(NOTFOUND, f"{phone} 在内部、外部员工里都不存在，请核对手机号后重发。")
             if len(found) > 1:
-                reason = f"匹配到 {len(found)} 个员工"
+                reason = f"匹配到 {len(found)} 个员工（内部/外部）"
                 self.audit.log(event="escalate", detail=reason, **base)
                 return Outcome(ESCALATE, f"{reason}，已转人工处理。", reason)
             staff = found[0]
             user_no = staff.user_no
-            who = f"工号 {user_no}（{staff.name_masked} · {staff.post_name} · {staff.group_names}）"
+            kind = "外部员工" if staff.kind == EXTERNAL else "内部员工"
+            base["target_kind"] = staff.kind
+            who = f"{kind}工号 {user_no}（{staff.name_masked} · {staff.post_name} · {staff.group_names}）"
 
             detail = self.dms.get_detail(staff.user_id_str)
             if not same_phone(detail.get("phoneNumber", ""), phone):
@@ -55,13 +59,19 @@ class StatusService:
                 self.audit.log(event="noop", target_user_no=user_no, **base)
                 return Outcome(NOOP, f"{who} 已经是「{target}」，无需修改。")
             frm = STATUS_NAME.get(current, current)
+            can_write = staff.kind == EXTERNAL or self.dms.INTERNAL_UPDATE_SUPPORTED
             if dry:
                 self.audit.log(event="dry_run", target_user_no=user_no, **base)
-                return Outcome(DRY, f"[试运行] {who} 将由「{frm}」改为「{target}」，未写入 DMS。")
+                note = "" if can_write else "（注意：内部员工的修改接口尚未接入，正式运行时会转人工）"
+                return Outcome(DRY, f"[试运行] {who} 将由「{frm}」改为「{target}」，未写入 DMS。{note}")
+            if not can_write:
+                reason = "内部员工的修改在职状态接口尚未接入"
+                self.audit.log(event="not_supported", target_user_no=user_no, detail=reason, **base)
+                return Outcome(ESCALATE, f"{who} 是内部员工，机器人暂不能修改，已转人工处理。", reason)
 
             # Log BEFORE writing: if the audit store is broken we refuse to change DMS.
             self.audit.log(event="attempt", target_user_no=user_no, **base)
-            self.dms.update_external(detail, status)
+            (self.dms.update_external if staff.kind == EXTERNAL else self.dms.update_internal)(detail, status)
             after = str(self.dms.get_detail(staff.user_id_str).get("status", ""))
             if after != status:
                 reason = f"保存后状态仍为 {after}，与预期 {status} 不符"

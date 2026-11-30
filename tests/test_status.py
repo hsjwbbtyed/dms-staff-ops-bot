@@ -39,7 +39,7 @@ def test_bad_phone_never_hits_dms_and_notfound(tmp_path):
     s, _ = svc(tmp_path, fake)
     assert s.run("77255500", "1", False, CTX).kind == INVALID and fake.calls == 0
     out = s.run("7725550001", "1", False, CTX)
-    assert out.kind == NOTFOUND and out.text == "7725550001 不存在，请核对手机号后重发。"
+    assert out.kind == NOTFOUND and out.text == "7725550001 在内部、外部员工里都不存在，请核对手机号后重发。"
 
 
 def test_escalations(tmp_path):
@@ -47,3 +47,35 @@ def test_escalations(tmp_path):
     f = FakeDms(phone="9999999999")
     assert svc(tmp_path, f)[0].run("7725550001", "1", False, CTX).kind == ESCALATE and f.updates == []
     assert svc(tmp_path, FakeDms(update_works=False))[0].run("7725550001", "1", False, CTX).kind == ESCALATE
+
+
+INTERNAL = dict(jobNumber="GL700509", userIdStr="I1", status="0", email="me@gofo.com", phone="8575550009")
+
+
+def test_internal_only_is_found_but_not_written_until_endpoint_known(tmp_path):
+    fake = FakeDms(records=0, internal=[INTERNAL])
+    s, db = svc(tmp_path, fake)
+    out = s.run("8575550009", "1", False, CTX)
+    assert out.kind == ESCALATE and "内部员工" in out.text
+    assert fake.updates == [] and "attempt" not in events(db) and "not_supported" in events(db)
+    dry = svc(tmp_path, FakeDms(records=0, internal=[INTERNAL]), dry=True)[0].run("8575550009", "1", False, CTX)
+    assert dry.kind == DRY and "尚未接入" in dry.text
+
+
+def test_internal_write_path_when_supported(tmp_path):
+    fake = FakeDms(records=0, internal=[INTERNAL])
+    s, db = svc(tmp_path, fake)
+    s.dms.INTERNAL_UPDATE_SUPPORTED = True
+    s.dms.update_internal = lambda detail, status: INTERNAL.update(status=status)
+    try:
+        out = s.run("8575550009", "1", False, CTX)
+    finally:
+        INTERNAL["status"] = "0"
+    assert out.kind == DONE and "内部员工工号" in out.text and events(db) == ["attempt", "ok"]
+
+
+def test_phone_in_both_tabs_escalates(tmp_path):
+    fake = FakeDms(records=1, phone="8575550009", internal=[INTERNAL])
+    s, _ = svc(tmp_path, fake)
+    out = s.run("8575550009", "1", False, CTX)
+    assert out.kind == ESCALATE and "内部/外部" in out.text and fake.updates == []

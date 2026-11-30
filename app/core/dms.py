@@ -267,6 +267,13 @@ class DmsClient:
         if body.get("data") is not True:
             raise DmsError(body.get("code"), f"update returned data={body.get('data')!r}")
 
+    # The 内部员工管理 tab's 修改/保存 request has NOT been captured yet. Until a HAR shows its
+    # URL and body we refuse to guess a write endpoint: callers must check this flag.
+    INTERNAL_UPDATE_SUPPORTED = False
+
+    def update_internal(self, detail: dict, status: str) -> None:
+        raise DmsNotSupported(None, "internal staff status update not captured yet")
+
     def reset_external_and_send(self, user_id_str: str, email: str) -> None:
         self._call("GET", f"/bas-baseapi/pc/user-info/resetPwd/{user_id_str}", retry_limited=1)
         self._call("POST", "/bas-baseapi/pc/user-info/sendUserPwd",

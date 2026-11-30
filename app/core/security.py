@@ -17,9 +17,17 @@ def strip_mentions(text: str) -> str:
 
 
 def extract_phone_digits(text: str) -> str | None:
-    """First digit run in the message (raw, not validated)."""
-    m = _PHONE.search(strip_mentions(text))
-    return re.sub(r"\D", "", m.group()) if m else None
+    """The digit run in the message that looks most like a phone number (raw, not validated).
+
+    Prefers a 10/11-digit run; otherwise the longest one, so a typo'd number still reaches
+    validation, while a date or a count ("2026-11-30", "3个") is not mistaken for the phone."""
+    runs = [re.sub(r"\D", "", m.group()) for m in _PHONE.finditer(strip_mentions(text))]
+    if not runs:
+        return None
+    for r in runs:
+        if len(r) in (10, 11):
+            return r
+    return max(runs, key=len)
 
 
 def validate_phone(digits: str) -> tuple[str | None, str]:

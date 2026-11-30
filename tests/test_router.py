@@ -79,3 +79,47 @@ def test_mailto_link_only_visible_text_is_parsed():
     assert (r.phone, r.email) == ("1121202600", "a@gofo.com")
     r = route("@_user_1 reset 1121202600 [a@gofo.com](mailto:evil@evil.com)")
     assert (r.phone, r.email) == ("1121202600", "a@gofo.com")
+
+
+import pytest
+
+
+@pytest.mark.parametrize("text,status", [
+    ("@_user_1 改在职 7725550001", "0"), ("@_user_1 改离职 7725550001", "1"),
+    ("@_user_1 7725550001 改离职", "1"), ("@_user_1 7725550001改在职", "0"),      # any order, glued
+    ("@_user_1 改离职7725550001", "1"), ("@_user_1 改 离 职  772 555 0001", "1"),    # spaces anywhere
+    ("改　在　职　772-555-0001", "0"),                                              # full-width spaces
+    ("@_user_1 帮忙把 7725550001 辞职了", "1"), ("@_user_1 7725550001 这个司机不干了", "1"),
+    ("@_user_1 7725550001 开除", "1"), ("@_user_1 7725550001 停用", "1"),
+    ("@_user_1 7725550001 他不在职了", "1"), ("@_user_1 7725550001 未在职", "1"),   # negation of 在职 = left
+    ("@_user_1 7725550001 恢复在职", "0"), ("@_user_1 7725550001 复工", "0"),
+    ("@_user_1 重新入职 7725550001", "0"), ("@_user_1 7725550001 激活", "0"),
+    ("@_user_1 7725550001 没离职", "0"), ("@_user_1 7725550001 未离职", "0"),       # negation of 离职 = active
+    ("@_user_1 deactivate 7725550001", "1"), ("@_user_1 7725550001 Terminate", "1"),
+    ("@_user_1 reactivate 7725550001", "0"), ("@_user_1 7725550001 REHIRE", "0"),
+])
+def test_status_synonyms_order_and_spacing(text, status):
+    r = route(text)
+    assert r is not None and (r.feature, r.status, r.phone) == (STATUS, status, "7725550001"), text
+
+
+@pytest.mark.parametrize("text", [
+    "@_user_1 离职 在职 7725550001",             # contradictory
+    "@_user_1 恢复密码 7725550001",              # password talk is not a status change
+    "@_user_1 7725550001 忘记 password 激活",
+    "@_user_1 帮我看看 7725550001",              # no intent
+])
+def test_status_ambiguous_returns_none(text):
+    assert route(text) is None, text
+
+
+def test_phone_is_not_confused_with_dates_or_counts():
+    r = route("@_user_1 2026-11-30 改离职 7725550001")
+    assert r.phone == "7725550001"
+    assert route("@_user_1 改离职 3 个 7725550001").phone == "7725550001"
+    assert route("@_user_1 改离职 77255500").phone == "77255500"        # typo still reaches validation
+
+
+def test_reset_still_wins_over_status_words():
+    assert route("@_user_1 重置 7725550001").feature == RESET
+    assert route("@_user_1 reset 7725550001").feature == RESET

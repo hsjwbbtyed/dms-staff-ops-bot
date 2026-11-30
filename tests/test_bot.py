@@ -28,7 +28,7 @@ def test_status_success_reacts_and_echoes(tmp_path):
 def test_not_found_replies_without_bothering_owner(tmp_path):
     b, lark = bot(tmp_path, FakeDms(records=0))
     b._handle(CTX, "@_user_1 离职 7725550001")
-    assert lark.replies == ["7725550001 不存在，请核对手机号后重发。"] and lark.owner == [] and lark.reactions == []
+    assert lark.replies == ["7725550001 在内部、外部员工里都不存在，请核对手机号后重发。"] and lark.owner == [] and lark.reactions == []
 
 
 def test_anomaly_dms_owner(tmp_path):
