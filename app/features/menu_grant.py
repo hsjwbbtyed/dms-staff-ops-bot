@@ -33,12 +33,7 @@ SHOW = 20                    # people listed in a message
 SHOW_MENUS_FOR = 5           # up to this many people get their full menu list in the result
 MAX_NAMES = 40               # menu names listed per person
 
-USAGE = ("用法：@我 加权限 <站点> <菜单系统> <菜单名>\n"
-         "例：@我 加权限 DFW01 站点PDA 站点签入\n"
-         "菜单名重复时写路径：入库/站点签入。站点 = DMS 里的所属组织，如 DFW01。\n"
-         "只给该站点的**单站点临时工**加；多站点的会列出来，不会修改。\n"
-         "也可指定手机号：@我 加权限 站点PDA 站点签入 7725550001 7725550002（空格或逗号隔开，最多 50 个，内部员工）。\n"
-         "加 dry / 试运行 只预览。")
+USAGE = "格式：加权限 <站点> <菜单系统> <菜单名>，或 加权限 <菜单系统> <菜单名> <手机号>…，如：加权限 DFW01 站点PDA 站点签入"
 
 
 def _norm(s: str) -> str:
@@ -135,13 +130,13 @@ class MenuGrantService:
                 if _norm(" ".join(words[:k])) == _norm(label):
                     return (key, label), " ".join(words[k:]), None
         names = "、".join(label for _, label in systems)
-        return None, "", Outcome(INVALID, f"没有识别到菜单系统。可选：{names}。\n{USAGE}")
+        return None, "", Outcome(INVALID, f"没有识别到菜单系统。可选：{names}。")
 
     def _find_menu(self, system: tuple[int, str], menu_text: str) -> tuple[dict | None, Outcome | None]:
         tree = self.dms.menu_tree(system[0])
         segs = [_norm(s) for s in re.split(r"[/>＞]", menu_text) if s.strip()]
         if not segs:
-            return None, Outcome(INVALID, f"请写菜单名。\n{USAGE}")
+            return None, Outcome(INVALID, f"请写菜单名。{USAGE}")
         hits = []
         for node, path, anc in _walk(tree):
             if [_norm(x) for x in path[-len(segs):]] == segs:

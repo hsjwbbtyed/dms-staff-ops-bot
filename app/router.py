@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from .core.dms import ACTIVE, EXTERNAL, INTERNAL, LEFT
 from .core.security import extract_phone_digits, strip_mentions
 
+HELP_CMD = "help"
 STATUS, RESET, GRANT, FLEET, FLEET_REMOVE, QUERY = ("status", "reset_pwd", "menu_grant", "fleet_add", "fleet_remove",
                                                     "query")
 CHANGE_PHONE, CHANGE_PHONE_CONFIRM = "change_phone", "change_phone_confirm"
@@ -25,6 +26,7 @@ _QUERY_WORD = re.compile(r"查询|查看|查一下|查找|查查|搜索|检索|�
 # "772 555 0001", "(772) 555-0001", "+1 772-555-0001" -> "7725550001" (11 digits with a leading 1 lose it, as in validate_phone)
 # the separators after a country code are only consumed when there really is a "1" / "+1" (never the space before the number)
 _SPACED_PHONE = re.compile(r"(?<![\d*])(?:\+?1[\s\-.]*)?\(?(\d{3})\)?[\s\-.]*(\d{3})[\s\-.]*(\d{4})(?!\d)")
+_HELP_WORD = re.compile(r"^\W*(?:帮助|help|用法|怎么用|\?|？)\W*$", re.I)     # the whole message is just "帮助"
 _MASKED = re.compile(r"\d[\d\-]*\*{2,}[\d\-]*\d")      # "112***2600": a number copied from a masked display
 _CJK_NO = r"(?<![\u4e00-\u9fff]){}(?![\u4e00-\u9fff])"                 # a lone character, not inside a word
 _REMOVE_WORD = re.compile(r"移出|移除|去掉|删除|删掉|移走|撤掉|" + _CJK_NO.format("删") + r"|\b(?:remove|delete)\b",
@@ -62,19 +64,23 @@ class Route:
     captcha: str = ""             # change_phone_confirm: the SMS code the requester typed back
 
 
-HELP = ("用法：\n"
-        "· @我 离职 <手机号> / @我 在职 <手机号>：修改外部员工在职状态\n"
-        "· @我 重置 <手机号>：重置密码（可加 内部/外部 指定类型），新密码发到你登记的邮箱\n"
-        "· @我 重置 <手机号> <邮箱>：重置外部员工密码并发到指定邮箱\n"
-        "  重置 也可写成 重置密码 / 密码重置 / 重设 / reset / reset password（大小写、空格不敏感，手机号与邮箱顺序不限）\n"
-        "· @我 加权限 <站点> <菜单系统> <菜单名>：给该站点的单站点临时工批量加菜单权限（如 加权限 DFW01 站点PDA 站点签入）\n"
-        "· @我 加权限 <菜单系统> <菜单名> <手机号> <手机号>…：给指定手机号的内部员工加菜单权限（手机号用空格或逗号隔开）\n"
-        "· @我 <旧手机号> 改手机号 <新手机号>：修改司机（外部员工）手机号，验证码会发到新手机号\n"
-        "  收到验证码后回复：验证码 <验证码> 完成修改\n"
-        "· @我 添加 <手机号> <组织/车队名> <岗位>：给外部员工（司机）加入车队/站点并设岗位（顺序不限，如 添加 7725550001 LDJ-M88 Driver）\n"
-        "· @我 移除 <手机号> <组织/车队名> <岗位>：去掉外部员工在某组织里的一个岗位，一次一个（也可写 移出/去掉/删除/remove）\n"
-        "· @我 查询 <手机号>：查看这个人现在的站点（组织）、岗位，内部员工还有菜单权限（只读，回一张卡片）\n"
-        "加上 dry / 试运行 只预览不修改。")
+HELP_LINES = {          # one short line per feature; the bot lists only the features that are switched on
+    "query": "· 查 <手机号>：看这个人现在的站点、岗位、菜单权限",
+    "fleet": "· 添加 / 移除 <手机号> <组织或车队> <岗位>：给司机加或去掉一个岗位（顺序不限）",
+    "grant": "· 加权限 <站点> <菜单系统> <菜单名>：给该站点的单站点临时工批量加菜单（末尾写手机号则只给这几个人）",
+    "reset": "· 重置 <手机号> [邮箱]：重置密码",
+    "status": "· 离职 / 在职 <手机号>：改外部员工在职状态",
+    "change_phone": "· <旧号> 改手机号 <新号>：改司机手机号，之后回复 验证码 <码>",
+}
+UNKNOWN = "没看懂这条指令。发「帮助」查看用法。"
+
+
+def help_text(enabled=None) -> str:
+    lines = [v for k, v in HELP_LINES.items() if enabled is None or k in enabled]
+    return "\n".join(["用法（@我 + 指令，手机号写完整 10 位）：", *lines, "后面加 dry 只预览，不修改。"])
+
+
+HELP = help_text()
 
 
 def _squash(s: str) -> str:
@@ -88,6 +94,8 @@ def route(text: str) -> Route | None:
     if m:                                   # keep the email's digits out of phone extraction
         text = text[:m.start()] + " " + text[m.end():]
     t = _squash(strip_mentions(text))
+    if _HELP_WORD.match(t):
+        return Route(HELP_CMD, None)
     dry = "试运行" in t or bool(re.search(r"\bdry\b", t, re.I))
     g = _GRANT_WORD.search(t)
     if g:

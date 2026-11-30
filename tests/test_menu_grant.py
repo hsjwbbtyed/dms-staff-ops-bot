@@ -209,7 +209,7 @@ def test_bot_grant_whitelist_and_help(tmp_path):
     assert "未开通" in lark.replies[0] and lark.sent == []
     b.cfg.grant.allowed_chat_ids[:] = ["oc_1"]
     b._handle(Ctx("ou_1", "oc_1", "om_2"), "@_user_1 加权限")
-    assert "用法" in lark.replies[-1]
+    assert "格式：加权限" in lark.replies[-1] and lark.replies[-1].count("\n") == 0          # one line, not the whole help
 
 
 def _click(value, who="ou_1", chat="oc_1", card="cardX"):

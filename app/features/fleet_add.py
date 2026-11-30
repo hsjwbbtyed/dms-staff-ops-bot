@@ -30,12 +30,8 @@ log = logging.getLogger(__name__)
 FEATURE = "fleet_add"
 KIND = {2: "车队", 3: "站点"}
 
-USAGE_REMOVE = ("用法：@我 移除 <手机号> <组织/车队名> <岗位>（也可写 移出 / 去掉 / 删除 / remove），顺序不限，一次移除一个岗位\n"
-                "例：@我 移除 7725550001 LDJ-M88 DSP Driver Lead\n"
-                "只用于外部员工（司机）。加 dry / 试运行 只预览。")
-USAGE = ("用法：@我 添加 <手机号> <组织/车队名> <岗位>，三项顺序不限（逗号或空格隔开）\n"
-         "例：@我 添加 7725550001 LDJ-M88 Driver\n"
-         "只用于外部员工（司机）。一个人只能属于一个车队；岗位须是该组织下你有权分配的岗位。加 dry / 试运行 只预览。")
+USAGE_REMOVE = "格式：移除 <手机号> <组织或车队> <岗位>（一次一个，顺序不限），如：移除 7725550001 LDJ-M88 DSP Driver Lead"
+USAGE = "格式：添加 <手机号> <组织或车队> <岗位>（顺序不限），如：添加 7725550001 LDJ-M88 Driver"
 
 
 def _norm(s: str) -> str:
@@ -83,21 +79,21 @@ class FleetService:
         idx = [i for i, w in enumerate(words) if hit(w)]
         if len(idx) > 1:
             names = "、".join(words[i] for i in idx)
-            return None, "", Outcome(INVALID, f"同时匹配到多个组织（{names}），请只写一个组织名。\n{USAGE}")
+            return None, "", Outcome(INVALID, f"同时匹配到多个组织（{names}），请只写一个组织名。")
         if not idx:
             near = []
             for w in words:
                 if len(w) >= 3:
                     near += [g.name for g in groups if _norm(w) in _norm(g.name)]
             hint = f" 相近的有：{'、'.join(dict.fromkeys(near[:8]))}。" if near else ""
-            return None, "", Outcome(NOTFOUND, f"没有找到组织/车队名（如 LDJ-M88）。{hint}\n{USAGE}")
+            return None, "", Outcome(NOTFOUND, f"没有找到组织/车队名（如 LDJ-M88）。{hint}")
         group = hit(words[idx[0]])
         rest = " ".join(w for i, w in enumerate(words) if i != idx[0])
         return group, rest, None
 
     def _find_post(self, group: Group, text: str) -> tuple[tuple[int, str] | None, Outcome | None]:
         if not text.strip():
-            return None, Outcome(INVALID, f"没有写岗位。\n{USAGE}")
+            return None, Outcome(INVALID, f"没有写岗位。{USAGE}")
         posts = self.dms.group_posts(group.group_id)
         hit = [(pid, name) for pid, name, code in posts if _norm(text) in (_norm(name), _norm(code))]
         if len(hit) == 1:
@@ -190,7 +186,7 @@ class FleetService:
                 self.audit.log(event="not_found", detail=f"words={' '.join(words)[:60]}", **base)
                 return bad, None
             if remove and not post_text.strip():
-                return Outcome(INVALID, f"请写要移除的岗位（一次移除一个）。\n{USAGE_REMOVE}"), None
+                return Outcome(INVALID, f"请写要移除的岗位（一次移除一个）。{USAGE_REMOVE}"), None
             post, bad = self._find_post(group, post_text)
             if bad:
                 self.audit.log(event="not_found", detail=f"post={post_text[:40]}", **base)

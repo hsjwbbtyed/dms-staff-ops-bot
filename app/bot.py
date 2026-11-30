@@ -28,7 +28,8 @@ from .features.menu_grant import MenuGrantService
 from .features.query import QueryService
 from .features.menu_grant import confirm_card as grant_card
 from .features.status import StatusService
-from .router import CHANGE_PHONE, CHANGE_PHONE_CONFIRM, FLEET, FLEET_REMOVE, GRANT, HELP, QUERY, STATUS, Route, route
+from .router import (CHANGE_PHONE, CHANGE_PHONE_CONFIRM, FLEET, FLEET_REMOVE, GRANT, HELP_CMD, QUERY, STATUS, UNKNOWN,
+                     Route, help_text, route)
 
 log = logging.getLogger(__name__)
 
@@ -107,6 +108,12 @@ class StaffOpsBot:
         allowed = allowed or ([self.cfg.owner_open_id.lower()] if self.cfg.owner_open_id else [])
         return open_id.lower() in allowed
 
+    def _help(self) -> str:
+        c = self.cfg
+        on = {k for k, f in (("query", c.query), ("fleet", c.fleet), ("grant", c.grant), ("reset", c.reset),
+                             ("status", c.status), ("change_phone", c.change_phone)) if f.enabled}
+        return help_text(on)
+
     def _access(self, fcfg, chat_id: str, open_id: str) -> str | None:
         return check_access(fcfg, chat_id, open_id, self.cfg.bot_allowed_open_ids, self.cfg.trusted_any_chat)
 
@@ -171,7 +178,9 @@ class StaffOpsBot:
         try:
             r = route(text)
             if not r:
-                return self.lark.reply(ctx.message_id, HELP)
+                return self.lark.reply(ctx.message_id, UNKNOWN)
+            if r.feature == HELP_CMD:
+                return self.lark.reply(ctx.message_id, self._help())
             r = self._reroute(r)
             fcfg = self._fcfg(r.feature)
             if not fcfg.enabled:
@@ -182,9 +191,9 @@ class StaffOpsBot:
                                chat_id=ctx.chat_id, message_id=ctx.message_id, detail=denied)
                 return self.lark.reply(ctx.message_id, denied)
             if r.feature not in (GRANT, CHANGE_PHONE_CONFIRM) and not r.phone:
-                return self.lark.reply(ctx.message_id, "没有识别到手机号（带 * 的脱敏号码不能用，请发完整的号码）。\n" + HELP)
+                return self.lark.reply(ctx.message_id, "没有识别到手机号（带 * 的脱敏号码不能用，请发完整的 10 位号码）。")
             if r.feature == CHANGE_PHONE and not r.new_phone:
-                return self.lark.reply(ctx.message_id, "没有识别到新手机号。\n" + HELP)
+                return self.lark.reply(ctx.message_id, "没有识别到新手机号，请发完整的 10 位号码。")
             if not self.limiter.allow(ctx.requester):
                 self.audit.log(feature=r.feature, event="rate_limited", requester=ctx.requester,
                                chat_id=ctx.chat_id, message_id=ctx.message_id)
@@ -198,7 +207,7 @@ class StaffOpsBot:
                     self._deliver(out, ctx, r, what="查询")
                 return
             if r.feature in (FLEET, FLEET_REMOVE) and len(r.phones) > 1:
-                return self.lark.reply(ctx.message_id, "一次只能给一个手机号操作。\n" + HELP)
+                return self.lark.reply(ctx.message_id, "一次只能给一个手机号操作。")
             if r.feature in (FLEET, FLEET_REMOVE):
                 out, plan = self.fleet.prepare(r.phone, r.words, ctx, r.dry, remove=r.feature == FLEET_REMOVE)
                 if out.kind == CONFIRM and plan:
