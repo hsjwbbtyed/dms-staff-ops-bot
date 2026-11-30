@@ -1,9 +1,18 @@
 import logging
+from datetime import datetime
 
 from app.bot import StaffOpsBot
 from app.config import Config
 from app.core.audit import Audit
 from app.core.dms import DmsClient, LoginTokenProvider, StaticTokenProvider
+from app.timeutil import ET, UTC, fmt
+
+
+class EasternFormatter(logging.Formatter):
+    """Log lines carry US Eastern time with the zone abbreviation (EST/EDT), not the container's UTC clock."""
+
+    def formatTime(self, record, datefmt=None):
+        return fmt(datetime.fromtimestamp(record.created, UTC), ET)
 
 
 def _load_dotenv(path: str = ".env") -> None:
@@ -25,7 +34,9 @@ def _load_dotenv(path: str = ".env") -> None:
 
 def main() -> None:
     _load_dotenv()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    handler = logging.StreamHandler()
+    handler.setFormatter(EasternFormatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+    logging.basicConfig(level=logging.INFO, handlers=[handler])
     cfg = Config.from_env()
     if not (cfg.lark_app_id and cfg.lark_app_secret):
         raise SystemExit("LARK_APP_ID / LARK_APP_SECRET not set (copy .env.example to .env and load it)")

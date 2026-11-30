@@ -10,6 +10,7 @@ import sqlite3
 import threading
 
 from .security import mask_email, mask_phone
+from ..timeutil import stamps
 
 log = logging.getLogger(__name__)
 
@@ -17,7 +18,9 @@ COLUMNS = {"feature": "TEXT", "requester_open_id": "TEXT", "chat_id": "TEXT", "m
            "phone_masked": "TEXT", "email_masked": "TEXT", "target_kind": "TEXT",
            "target_user_no": "TEXT", "event": "TEXT", "from_status": "TEXT", "to_status": "TEXT",
            "dry_run": "INTEGER", "detail": "TEXT",
-           "requester_name": "TEXT", "requester_employee_no": "TEXT", "chat_name": "TEXT"}
+           "requester_name": "TEXT", "requester_employee_no": "TEXT", "chat_name": "TEXT",
+           # same instant as ts (UTC) in the three zones people read: US Eastern (display), US Pacific, Beijing
+           "ts_et": "TEXT", "ts_pt": "TEXT", "ts_bj": "TEXT"}
 
 
 class Audit:
@@ -44,13 +47,14 @@ class Audit:
                 who = self.identify(requester, chat_id) or {}
             except Exception:  # noqa: BLE001 - a failed lookup must never block the audit write
                 log.exception("identity lookup failed")
+        t = stamps()
         with self._lock:
             self._conn.execute(
-                "INSERT INTO audit (ts,feature,requester_open_id,chat_id,message_id,phone_masked,"
+                "INSERT INTO audit (ts,ts_et,ts_pt,ts_bj,feature,requester_open_id,chat_id,message_id,phone_masked,"
                 "email_masked,target_kind,target_user_no,event,from_status,to_status,dry_run,detail,"
                 "requester_name,requester_employee_no,chat_name) "
-                "VALUES (datetime('now'),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (feature, requester, chat_id, message_id, mask_phone(phone) if phone else "",
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (t["utc"], t["et"], t["pt"], t["bj"], feature, requester, chat_id, message_id, mask_phone(phone) if phone else "",
                  mask_email(email) if email else "", target_kind, target_user_no, event,
                  from_status, to_status, int(dry_run), detail,
                  who.get("name", ""), who.get("employee_no", ""), who.get("chat_name", "")))
