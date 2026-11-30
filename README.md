@@ -163,3 +163,13 @@ sqlite3 audit.db "select ts,feature,event,target_user_no,detail from audit order
 - `employee_no`（工号）目前读不到，需要飞书读取工号的权限；名字、邮箱、群名已验证可读
 - 长连接收消息必须用应用注册所在的域名：`LARK_DOMAIN=feishu` 对应 open.feishu.cn，填错会报 `Incorrect domain name`
 - 旧版只做重置的 `audit.db` 可直接沿用，首次启动自动补列
+
+## 功能状态（2026-11-30）
+| 功能 | 状态 |
+|---|---|
+| 重置密码 | 已在真实 DMS 验证，已对“US 产品与技术支持组”开放 |
+| 改在职状态、加权限、改手机号 | 代码和单测（假 DMS）已就绪，**尚未在真实 DMS 验证，默认对群关闭**（对应的 `*_ALLOWED_CHAT_IDS` 为空）。先用 `dry` 预览，再配置群白名单 |
+| 临时工开通 | 在 `feature/provision-on-merged` 分支，未写完，未合并 |
+
+文档分工与合并规则见 [`CLAUDE.md`](CLAUDE.md)；进度、待办见 [`docs/PROGRESS.md`](docs/PROGRESS.md)。
+
