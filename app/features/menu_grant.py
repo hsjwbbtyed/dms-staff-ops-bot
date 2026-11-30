@@ -21,7 +21,7 @@ from ..core.audit import Audit
 from ..core.card import with_cancel
 from ..core.dms import (ACTIVE, DmsAuthError, DmsClient, DmsError, DmsRateLimited, Group, TempWorker,
                         same_phone)
-from ..core.security import mask_phone, validate_phone
+from ..core.security import validate_phone
 from ..core.outcome import CONFIRM, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, TOKEN_HELP, Ctx, Outcome
 
 log = logging.getLogger(__name__)
@@ -92,9 +92,9 @@ def _label(t: Target) -> str:
 
 def _people(ws: tuple[TempWorker, ...]) -> str:
     def row(w: TempWorker) -> str:
-        who = f"{w.user_no} {w.name_masked}"
-        if w.phone:                                   # phone mode: say who it is, incl. 正式/临时
-            who += f" {mask_phone(w.phone)} {'临时工' if w.mold == '1' else '非临时工'}"
+        who = f"{w.user_no} {w.name or w.name_masked}"
+        if w.phone:                                   # full phone; say who it is, incl. 正式/临时
+            who += f" {w.phone} {'临时工' if w.mold == '1' else '非临时工'}"
         return f"· {who}（{'、'.join(w.groups)}）"
     rows = [row(w) for w in ws[:SHOW]]
     if len(ws) > SHOW:
@@ -166,7 +166,11 @@ class MenuGrantService:
         want = _norm(target.group.name)
         single = tuple(w for w in active if len(w.groups) == 1 and _norm(w.groups[0]) == want)
         multi = tuple(w for w in active if w not in single)
-        return Plan(target, single, multi, len(ws) - len(active))
+        # the lists in cards/results show real names and phones: look up the ones that will be displayed
+        return Plan(target, self._reveal(single), self._reveal(multi), len(ws) - len(active))
+
+    def _reveal(self, ws: tuple[TempWorker, ...]) -> tuple[TempWorker, ...]:
+        return tuple(self.dms.reveal_worker(w) if i < SHOW else w for i, w in enumerate(ws))
 
     def _classify_phones(self, target: Target, phones: tuple[str, ...]) -> Plan:
         """Look every number up among internal staff. Only a unique, active, phone-verified match is a target."""
@@ -177,7 +181,7 @@ class MenuGrantService:
             if not phone:
                 problems.append(f"{raw}：不是 10 位手机号")
                 continue
-            tag = mask_phone(phone)
+            tag = phone
             try:
                 found = self.dms.search_internal_by_phone(phone)
                 if not found:
@@ -205,7 +209,7 @@ class MenuGrantService:
                     continue
                 ok.append(TempWorker(
                     user_id=uid, user_id_str=found[0].user_id_str, user_no=found[0].user_no,
-                    name_masked=found[0].name_masked, status=ACTIVE,
+                    name_masked=found[0].name_masked, name=detail.get("userName") or "", status=ACTIVE,
                     groups=tuple(x.strip() for x in found[0].group_names.split(",") if x.strip()),
                     phone=phone, mold=found[0].mold or str(detail.get("userMold", ""))))
         return Plan(target, tuple(ok), (), 0, tuple(problems))
@@ -352,7 +356,7 @@ class MenuGrantService:
                 ids = self.dms.user_menu_ids(w.user_id_str)
             except DmsError:
                 ids = None
-            who = f"{w.user_no} {w.name_masked}"
+            who = f"{w.user_no} {w.name or w.name_masked}"
             if ids is None:
                 lines.append(f"· {who}：读取失败，请到 DMS 页面查看")
                 continue

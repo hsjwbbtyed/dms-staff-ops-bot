@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable
 
 from ..core.audit import Audit
@@ -41,9 +41,10 @@ class _Pending:
     detail: dict
 
 
-def duplicate_card(new_phone: str, existing_masked: str, existing_no: str) -> dict:
+def duplicate_card(new_phone: str, existing_phone: str, existing_no: str, existing_name: str = "") -> dict:
     """Lark interactive card: informational only, no buttons (nothing to confirm)."""
-    body = (f"**新手机号**：{new_phone}\n**已被占用**：工号 {existing_no}（{existing_masked}）\n\n"
+    holder = " ".join(x for x in (existing_name, existing_phone) if x)
+    body = (f"**新手机号**：{new_phone}\n**已被占用**：工号 {existing_no}（{holder}）\n\n"
             "该手机号已经是另一名员工在用，无法修改，请核对后重新发起。")
     return {"config": {"wide_screen_mode": True},
             "header": {"title": {"tag": "plain_text", "content": "改手机号 - 无法修改"}, "template": "red"},
@@ -99,7 +100,8 @@ class ChangePhoneService:
                 self.audit.log(event="new_phone_exists",
                                detail=f"new={mask_phone(new)} 占用方工号 {exact_dup.user_no}", **base)
                 return (Outcome(DENIED, f"手机号 {new} 已被占用，无法修改。"),
-                        duplicate_card(new, exact_dup.phone_masked, exact_dup.user_no))
+                        duplicate_card(new, exact_dup.phone or exact_dup.phone_masked, exact_dup.user_no,
+                                       exact_dup.name or exact_dup.name_masked))
 
             if self.dry_run:
                 self.audit.log(event="dry_run", detail=f"new={mask_phone(new)}", **base)
@@ -127,7 +129,7 @@ class ChangePhoneService:
             except Exception:  # noqa: BLE001
                 continue
             if same_phone(detail.get("phoneNumber", ""), new_phone):
-                return d
+                return replace(d, name=detail.get("userName") or "", phone=detail.get("phoneNumber") or "")
         return None
 
     # ------------------------------------------------------------------ step 2

@@ -65,8 +65,13 @@ class FakeMenuDms:
                     for u in self.people if u["phone"] == body["phoneNumber"]]
             return ok({"records": rows, "total": len(rows)})
         if path.endswith("/getUserDetail"):
-            u = next(u for u in self.people if u["idstr"] == body["userIdStr"])
-            return ok({"phoneNumber": u.get("detail_phone", u["phone"]), "status": u["status"]})
+            u = next((u for u in self.people if u["idstr"] == body["userIdStr"]), None)
+            if u is not None:
+                return ok({"userName": f"李{u['no']}", "phoneNumber": u.get("detail_phone", u["phone"]),
+                           "status": u["status"]})
+            w = next(w for w in self.workers if w["userIdStr"] == body["userIdStr"])      # a site-mode worker
+            return ok({"userName": f"姓名{w['userIdStr']}", "phoneNumber": f"77200{int(w['userNo']):05d}",
+                       "status": w["status"], "userMold": w["userMold"]})
         if path.endswith("/internalStaffUserPage/desensitize"):
             self.searches.append(body)
             assert body["userType"] == "00" and body["userMold"] == "1" and body["groupId"] == 14
@@ -270,8 +275,8 @@ def test_phone_mode_classifies_every_number(tmp_path):
     assert [w.user_no for w in plan.single] == ["2001", "2002"]       # 正式员工 is allowed when named by phone
     assert [w.mold for w in plan.single] == ["0", "1"]
     text = " | ".join(plan.problems)
-    for needle in ("772***0003：已离职", "772***0004：详情里的手机号与查询不一致", "772***0005：匹配到 2 个员工",
-                   "772***0009：内部员工里查不到", "123：不是 10 位手机号"):
+    for needle in ("7725550003：已离职", "7725550004：详情里的手机号与查询不一致", "7725550005：匹配到 2 个员工",
+                   "7725550009：内部员工里查不到", "123：不是 10 位手机号"):
         assert needle in text, needle
 
 
@@ -315,8 +320,8 @@ def test_result_lists_each_persons_current_menus_by_name(tmp_path):
     fake = FakeMenuDms(have={"U1": {16305}})                                        # U1 already has an unrelated menu
     out = svc(tmp_path, fake)[0].execute(14, 4, 16790, False, CTX)
     assert out.kind == DONE and "目前的菜单权限：" in out.text
-    assert "· 1001 周***：站点PDA（3 项）站点揽收、入库、入库/站点签入" in out.text
-    assert "· 1005 周***：站点PDA（2 项）入库、入库/站点签入" in out.text
+    assert "· 1001 姓名U1：站点PDA（3 项）站点揽收、入库、入库/站点签入" in out.text          # real names, not 周***
+    assert "· 1005 姓名U5：站点PDA（2 项）入库、入库/站点签入" in out.text
 
 
 def test_current_menus_count_other_systems_and_big_batches_show_counts_only(tmp_path):
@@ -333,4 +338,4 @@ def test_dry_run_and_phone_mode_current_menus(tmp_path):
     out = svc(tmp_path, FakeMenuDms(), dry=True)[0].execute(14, 4, 16790, False, CTX)
     assert out.kind == DRY and "目前的菜单权限" not in out.text
     out = svc(tmp_path, FakeMenuDms())[0].execute(None, 4, 16790, False, CTX, PHONES)
-    assert "· 2001 李**" in out.text and "站点PDA（2 项）入库、入库/站点签入" in out.text
+    assert "· 2001 李2001" in out.text and "站点PDA（2 项）入库、入库/站点签入" in out.text

@@ -17,14 +17,14 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ..core.audit import Audit
 from ..core.card import with_cancel
 from ..core.dms import ACTIVE, DmsAuthError, DmsClient, DmsError, Group, Staff, same_phone
 from ..core.outcome import (CONFIRM, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, TOKEN_HELP, Ctx,
                             Outcome)
-from ..core.security import mask_phone, validate_phone
+from ..core.security import validate_phone
 
 log = logging.getLogger(__name__)
 FEATURE = "fleet_add"
@@ -118,7 +118,7 @@ class FleetService:
               ) -> tuple[Plan | None, Outcome | None]:
         dtos = _dtos(detail)
         mine = next((d for d in dtos if int(d["groupId"]) == group.group_id), None)
-        who = f"工号 {staff.user_no}（{staff.name_masked}）"
+        who = f"工号 {staff.user_no}（{staff.name or staff.name_masked}）"
         if mine is not None:
             if post[0] in mine["postList"]:
                 return None, Outcome(NOOP, f"{who} 在 {group.name} 里已经有岗位「{post[1]}」，无需修改。")
@@ -140,7 +140,7 @@ class FleetService:
                      ) -> tuple[Plan | None, Outcome | None]:
         dtos = _dtos(detail)
         mine = next((d for d in dtos if int(d["groupId"]) == group.group_id), None)
-        who = f"工号 {staff.user_no}（{staff.name_masked}）"
+        who = f"工号 {staff.user_no}（{staff.name or staff.name_masked}）"
         if mine is None:
             return None, Outcome(NOOP, f"{who} 不在 {group.name} 里，无需移除。")
         if post[0] not in mine["postList"]:
@@ -171,6 +171,7 @@ class FleetService:
             reason = "详情中的手机号与查询手机号不一致"
             self.audit.log(event="escalate", target_user_no=staff.user_no, detail=reason, **base)
             return None, Outcome(ESCALATE, f"{reason}，已转人工处理。", reason)
+        staff = replace(staff, name=detail.get("userName") or "", phone=detail.get("phoneNumber") or phone)
         if str(detail.get("status", "")) != ACTIVE:
             self.audit.log(event="inactive", target_user_no=staff.user_no, **base)
             return None, Outcome(INVALID, f"工号 {staff.user_no} 已离职，不能修改。")
@@ -277,7 +278,7 @@ class FleetService:
                 self.audit.log(event="verify_failed", target_user_no=user_no, detail=reason, **base)
                 return Outcome(ESCALATE, f"工号 {user_no} 修改未生效，已转人工处理。", reason)
             self.audit.log(event="ok", target_user_no=user_no, detail=what, **base)
-            return Outcome(DONE, f"工号 {user_no}（{plan.staff.name_masked}）已{_describe(plan, done=True)}。\n\n"
+            return Outcome(DONE, f"工号 {user_no}（{plan.staff.name or plan.staff.name_masked}）已{_describe(plan, done=True)}。\n\n"
                                  f"该员工目前的组织/岗位：\n{self._current(after)}")
         except DmsAuthError as e:
             return self._auth(e, base)
@@ -306,7 +307,7 @@ def _describe(plan: Plan, done: bool = False) -> str:
 
 def _confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
     s = plan.staff
-    body = (f"**员工**：{s.name_masked}（工号 {s.user_no}，外部员工）\n**手机**：{mask_phone(plan.phone)}\n"
+    body = (f"**员工**：{s.name or s.name_masked}（工号 {s.user_no}，外部员工）\n**手机**：{s.phone or plan.phone}\n"
             f"**现有组织**：{s.group_names or '-'}\n**现有岗位**：{s.post_name or '-'}\n\n"
             f"**将{_describe(plan)}**")
     tail = "确认后写入 DMS。"

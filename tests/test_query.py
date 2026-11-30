@@ -55,11 +55,11 @@ class FakeQueryDms:
             return ok({"records": recs})
         if path.endswith("/getUserDetail"):
             if body["userIdStr"] == "E1":
-                return ok({"phoneNumber": "7725550001", "status": "0", "userNo": "496358", "userMold": "0",
+                return ok({"userName": "reset test", "phoneNumber": "7725550001", "status": "0", "userNo": "496358", "userMold": "0",
                            "baseUserGroupsInfoVOS": [{"groupId": 158, "postList": [115, 151]}]})
             if body["userIdStr"] == "I9":
                 return ok({"phoneNumber": "9999999999", "status": "0", "userNo": "2009", "baseUserGroupsInfoVOS": []})
-            return ok({"phoneNumber": "7725550002", "status": "0", "userNo": "2002", "userMold": "1",
+            return ok({"userName": "李小红", "phoneNumber": "7725550002", "status": "0", "userNo": "2002", "userMold": "1",
                        "baseUserGroupsInfoVOS": [{"groupId": 118, "postList": [259]}]})
         if path.endswith("/getUserBindMenu"):
             if self.fail_menus:
@@ -96,7 +96,8 @@ def test_external_driver_card_shows_organisations_and_posts(tmp_path):
     out, card = svc(tmp_path, FakeQueryDms()).run("7725550001", CTX)
     t = text_of(card)
     assert out.kind == DONE and card["header"]["template"] == "blue" and all(e["tag"] != "action" for e in card["elements"])
-    assert "外部员工（司机）" in t and "工号 496358" in t and "状态**：在职" in t and "772***0001" in t
+    assert "外部员工（司机）" in t and "工号 496358" in t and "状态**：在职" in t
+    assert "reset test" in t and "手机**：7725550001" in t and "*****" not in t and "772***" not in t        # nothing masked
     assert "· 车队 LDJ-M88：Driver、DSP Driver Lead" in t and "菜单权限" not in t     # drivers have no menu section
 
 

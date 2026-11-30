@@ -13,7 +13,7 @@ import time
 from ..core.audit import Audit
 from ..core.dms import STATUS_NAME, DmsAuthError, DmsClient, DmsError, Staff, same_phone
 from ..core.outcome import DONE, ESCALATE, INVALID, NOTFOUND, TOKEN_HELP, Ctx, Outcome
-from ..core.security import mask_phone, validate_phone
+from ..core.security import validate_phone
 from .fleet_add import FleetService
 from .menu_grant import _walk
 
@@ -94,9 +94,9 @@ class QueryService:
         internal = kind == "internal"
         mold = {"0": "正式员工", "1": "临时工"}.get(str(detail.get("userMold", staff.mold)), "")
         status = STATUS_NAME.get(str(detail.get("status", staff.status)), "未知")
-        head = (f"**{'内部员工' if internal else '外部员工（司机）'}**　{staff.name_masked}　工号 "
+        head = (f"**{'内部员工' if internal else '外部员工（司机）'}**　{detail.get('userName') or staff.name_masked}　工号 "
                 f"{staff.job_number or staff.user_no}\n"
-                f"**手机**：{mask_phone(phone)}　**状态**：{status}" + (f"　**类型**：{mold}" if internal and mold else ""))
+                f"**手机**：{detail.get('phoneNumber') or phone}　**状态**：{status}" + (f"　**类型**：{mold}" if internal and mold else ""))
         body = f"**站点 / 组织与岗位**\n{self._fleet._current(detail)}"
         if internal:
             body += f"\n\n**菜单权限**\n{self._menus_text(staff.user_id_str)}"

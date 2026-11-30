@@ -34,7 +34,7 @@ import re
 import os
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 import httpx
@@ -80,6 +80,8 @@ class Staff:
     job_number: str = ""
     user_id: int = 0      # numeric id, from the search record (userBindMenu needs it); 0 = not given
     mold: str = ""        # userMold from the search record: "1" 临时工, "0" 正式员工
+    name: str = ""        # real name / full phone from the detail record (cards show these); "" = not looked up
+    phone: str = ""
 
 
 TEMP_WORKER = "1"             # userMold value of 临时工
@@ -102,8 +104,9 @@ class TempWorker:
     name_masked: str
     status: str
     groups: tuple[str, ...]     # all 所属组织 names of this person
-    phone: str = ""             # only filled when found by phone number
+    phone: str = ""             # full phone, filled when found by phone number or revealed from the detail record
     mold: str = TEMP_WORKER     # userMold: "1" 临时工, "0" 正式员工
+    name: str = ""              # real name from the detail record ("" = only the masked search name is known)
 
 
 PAGE_SIZE, MAX_PAGES = 50, 40
@@ -307,6 +310,17 @@ class DmsClient:
 
     def search_internal_by_phone(self, phone: str) -> list[Staff]:
         return self._search_internal(phoneNumber=phone)
+
+    def reveal_worker(self, w: "TempWorker") -> "TempWorker":
+        """The same worker with real name and phone from the detail record. Never raises on a DMS hiccup
+        (the masked search values stay); an auth failure still propagates."""
+        try:
+            d = self.get_detail(w.user_id_str)
+        except DmsAuthError:
+            raise
+        except DmsError:
+            return w
+        return replace(w, name=d.get("userName") or w.name, phone=d.get("phoneNumber") or w.phone)
 
     def get_detail(self, user_id_str: str) -> dict:
         body = self._call("POST", "/bas-baseapi/pc/user-info/getUserDetail",

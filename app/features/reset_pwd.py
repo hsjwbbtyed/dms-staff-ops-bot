@@ -10,6 +10,7 @@ The email is never taken from message text. Two steps: prepare() -> confirm card
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from typing import Callable
 
 from ..core.audit import Audit
@@ -69,12 +70,14 @@ class ResetService:
                                target_user_no=staff.user_no, **base)
                 return Outcome(DENIED, f"工号 {staff.user_no} 当前不是在职状态，不能重置密码。"), None
             # The search may be fuzzy: confirm the unmasked phone on the record really matches.
-            if not same_phone(self.dms.get_detail(staff.user_id_str).get("phoneNumber", ""), phone):
+            detail = self.dms.get_detail(staff.user_id_str)
+            if not same_phone(detail.get("phoneNumber", ""), phone):
                 reason = "详情中的手机号与查询手机号不一致"
                 self.audit.log(event="escalate", target_kind=staff.kind, target_user_no=staff.user_no,
                                detail=reason, **base)
                 return Outcome(ESCALATE, f"{reason}，已转人工处理。", reason), None
             self.audit.log(event="search", target_kind=staff.kind, target_user_no=staff.user_no, **base)
+            staff = replace(staff, name=detail.get("userName") or "", phone=detail.get("phoneNumber") or phone)
             return Outcome(CONFIRM, ""), staff
         except Exception as e:  # noqa: BLE001
             return self._error(e, base), None
@@ -183,8 +186,8 @@ def _confirm_card(staff: Staff, ctx: Ctx, phone: str, email: str = "", dry: bool
         tail = "确认后将重置该员工密码，新密码由 DMS 发送到其**系统中已存的邮箱**。"
     if dry:
         tail = "**【试运行】点确认只预览，不会真的重置，也不会发邮件。**\n" + tail
-    body = (f"**类型**：{KIND_NAME[staff.kind]}\n**姓名**：{staff.name_masked}\n**工号**：{staff.user_no}\n"
-            f"**手机**：{staff.phone_masked}\n**站点/分组**：{staff.group_names}\n**岗位**：{staff.post_name}\n\n{tail}")
+    body = (f"**类型**：{KIND_NAME[staff.kind]}\n**姓名**：{staff.name or staff.name_masked}\n**工号**：{staff.user_no}\n"
+            f"**手机**：{staff.phone or staff.phone_masked}\n**站点/分组**：{staff.group_names}\n**岗位**：{staff.post_name}\n\n{tail}")
     return {"config": {"wide_screen_mode": True},
             "header": {"title": {"tag": "plain_text", "content": "重置密码"}, "template": "orange"},
             "elements": [
