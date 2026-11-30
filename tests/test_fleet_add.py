@@ -277,69 +277,86 @@ def test_remove_one_post_keeps_the_group(tmp_path):
     assert out.kind == DONE and "移除岗位「DSP Driver Lead」" in out.text and "该员工目前的组织/岗位" in out.text
     body, = fake.updates
     assert body["baseUserGroupsDTOList"] == [{"groupId": 158, "postList": [115]}, {"groupId": 118, "postList": [259]}]
-    assert body["groups"] == [158, 118] and events(db)[-2:] == ["attempt", "ok"]
+    assert body["groups"] == [158, 118] and events(db)[-2:] == ["attempt", "ok"]      # `groups` untouched, as the page
 
 
-def test_removing_the_last_post_takes_the_group_with_it(tmp_path):
+def test_removing_a_post_sends_exactly_what_the_page_sent():
+    """HAR (employee in TEST-DSP with posts 115,151,112; the dialog removes 112 'DSP Manager')."""
+    from app.core.dms import build_update_payload
+    detail = {"userId": 496358, "userMold": "0", "userNo": "496358", "userName": "reset test",
+              "phoneNumber": "1121202600", "depts": [], "groups": [2], "email": None, "status": "0",
+              "datetimeFormat": None, "country": "US", "jobNumber": "496358", "source": 0, "checkPhone": 0,
+              "checkPhoneName": "未验证", "areaCode": "+1", "isMultiDelivery": 0, "roles": None,
+              "baseUserGroupsInfoVOS": [{"groupId": 2, "type": None, "deptIdList": None, "deptName": None,
+                                         "postList": [115, 151, 112], "postName": None, "sort": 4648730, "hide": 0}]}
+    har_request = {"userId": 496358, "userName": "reset test", "status": "0", "userMold": "0", "areaCode": "+1",
+                   "email": None, "checkPhone": 0, "userNo": "496358", "openLogin": 0, "userType": "01",
+                   "isMultiDelivery": 0, "depts": [], "groups": [2], "datetimeFormat": None, "country": "US",
+                   "jobNumber": "496358", "source": 0, "checkPhoneName": "未验证", "roles": None,
+                   "phoneNumber": "1121202600",
+                   "baseUserGroupsDTOList": [{"groupId": 2, "postList": [115, 151]}]}
+    assert build_update_payload(detail, "0", [{"groupId": 2, "postList": [115, 151]}]) == har_request
+
+
+def test_removing_the_last_post_of_a_group_is_refused_not_guessed(tmp_path):
     fake = FakeFleetDms(groups=[{"groupId": 158, "postList": [115]}, {"groupId": 118, "postList": [259]}])
     s, _ = svc(tmp_path, fake)
     out, plan = s.prepare("7725550001", ("LDJ-M88", "Driver"), CTX, remove=True)
-    assert plan.kind == "remove_group" and plan.post_name == "Driver" and plan.post_id == 115
-    assert s.execute("E1", 158, 115, "7725550001", False, CTX, remove=True).kind == DONE
-    assert fake.updates[0]["baseUserGroupsDTOList"] == [{"groupId": 118, "postList": [259]}]
-    assert fake.updates[0]["groups"] == [118] and fake.vos == [{"groupId": 118, "postList": [259]}]
+    assert out.kind == INVALID and plan is None and "最后一个岗位" in out.text and fake.updates == []
+    out = s.execute("E1", 158, 115, "7725550001", False, CTX, remove=True)             # also refused at execution time
+    assert out.kind == INVALID and fake.updates == []
 
 
-def test_remove_whole_group_when_no_post_is_named(tmp_path):
+def test_remove_needs_a_post_one_at_a_time(tmp_path):
     fake = FakeFleetDms(groups=[{"groupId": 158, "postList": [115, 151]}, {"groupId": 118, "postList": [259]}])
     s, _ = svc(tmp_path, fake)
-    out, plan = s.prepare("7725550001", ("LDJ-M88",), CTX, remove=True)
-    assert out.kind == CONFIRM and plan.kind == "remove_group" and plan.post_id is None
-    out = s.execute("E1", 158, None, "7725550001", False, CTX, remove=True)
-    assert out.kind == DONE and "移出 车队 LDJ-M88（含其下全部岗位）" in out.text
-    assert fake.vos == [{"groupId": 118, "postList": [259]}]
+    out, plan = s.prepare("7725550001", ("LDJ-M88",), CTX, remove=True)               # no post named
+    assert out.kind == INVALID and plan is None and "一次移除一个" in out.text and fake.updates == []
 
 
-def test_remove_refusals_and_noops(tmp_path):
-    only = FakeFleetDms(groups=[{"groupId": 158, "postList": [115]}])
-    s, _ = svc(tmp_path, only)
-    out, plan = s.prepare("7725550001", ("LDJ-M88",), CTX, remove=True)               # would leave no organisation
-    assert out.kind == INVALID and plan is None and "没有任何组织" in out.text and only.updates == []
-    s, _ = svc(tmp_path, FakeFleetDms(groups=[{"groupId": 118, "postList": [259]}, {"groupId": 158, "postList": [115]}]))
-    assert s.prepare("7725550001", ("LDJ-LGT",), CTX, remove=True)[0].kind == NOOP    # not in that group
-    assert s.prepare("7725550001", ("LDJ-M88", "DSP Driver Lead"), CTX, remove=True)[0].kind == NOOP   # post not held
-    assert s.prepare("7725550001", ("LDJ-ZZZ",), CTX, remove=True)[0].kind == NOTFOUND
+def test_remove_noops_and_lookups(tmp_path):
+    s, _ = svc(tmp_path, FakeFleetDms(groups=[{"groupId": 118, "postList": [259]},
+                                              {"groupId": 158, "postList": [115, 266]}]))
+    assert s.prepare("7725550001", ("LDJ-LGT", "Driver"), CTX, remove=True)[0].kind == NOOP          # not in that group
+    assert s.prepare("7725550001", ("LDJ-M88", "DSP Driver Lead"), CTX, remove=True)[0].kind == NOOP  # post not held
+    assert s.prepare("7725550001", ("LDJ-ZZZ", "Driver"), CTX, remove=True)[0].kind == NOTFOUND
+    assert s.prepare("7725550001", ("LDJ-M88", "Pilot"), CTX, remove=True)[0].kind == NOTFOUND
     assert s.prepare("7725550001", (), CTX, remove=True)[0].kind == INVALID
-    assert svc(tmp_path, FakeFleetDms(status="1"))[0].prepare("7725550001", ("LDJ-M88",), CTX, remove=True)[0].kind == INVALID
+    assert svc(tmp_path, FakeFleetDms(status="1"))[0].prepare(
+        "7725550001", ("LDJ-M88", "Driver"), CTX, remove=True)[0].kind == INVALID
 
 
 def test_remove_not_applied_by_dms_is_escalated_and_dry_run_never_writes(tmp_path):
-    groups = [{"groupId": 158, "postList": [115]}, {"groupId": 118, "postList": [259]}]
-    fake = FakeFleetDms(groups=groups, update_works=False)
-    out = svc(tmp_path, fake)[0].execute("E1", 158, None, "7725550001", False, CTX, remove=True)
+    groups = [{"groupId": 158, "postList": [115, 151]}, {"groupId": 118, "postList": [259]}]
+    out = svc(tmp_path, FakeFleetDms(groups=groups, update_works=False))[0].execute(
+        "E1", 158, 151, "7725550001", False, CTX, remove=True)
     assert out.kind == ESCALATE and "未生效" in out.text
     fake = FakeFleetDms(groups=groups)
-    out = svc(tmp_path, fake, dry=True)[0].execute("E1", 158, None, "7725550001", False, CTX, remove=True)
+    out = svc(tmp_path, fake, dry=True)[0].execute("E1", 158, 151, "7725550001", False, CTX, remove=True)
     assert out.kind == DRY and fake.updates == [] and "目前的组织" not in out.text
 
 
 def test_bot_remove_card_confirm_and_cancel(tmp_path):
-    fake = FakeFleetDms(groups=[{"groupId": 158, "postList": [115]}, {"groupId": 118, "postList": [259]}])
+    fake = FakeFleetDms(groups=[{"groupId": 158, "postList": [115, 151]}, {"groupId": 118, "postList": [259]}])
     b, lark = _bot(tmp_path, fake)
-    b._handle(CTX, "@_user_1 移出 7725550001 LDJ-M88")
+    b._handle(CTX, "@_user_1 移除 7725550001 LDJ-M88 DSP Driver Lead")
     (msg_type, card), = lark.sent
     assert msg_type == "interactive" and card["header"]["template"] == "red" and fake.updates == []
+    assert card["header"]["title"]["content"] == "移除岗位"
     actions = card["elements"][1]["actions"]
     confirm, cancel = actions[0]["value"], actions[1]["value"]
-    assert actions[0]["text"]["content"] == "确认移出" and (confirm["act"], confirm["rm"], confirm["pid"]) == ("fleet_rm", True, None)
+    assert actions[0]["text"]["content"] == "确认移除" and actions[1]["text"]["content"] == "取消"
+    assert (confirm["act"], confirm["rm"], confirm["pid"]) == ("fleet_rm", True, 151)
     assert cancel["act"] == "cancel" and cancel["of"] == "fleet_rm"
     assert "已取消" in b.on_card(_click(cancel)).toast.content and fake.updates == []
     assert "已经取消" in b.on_card(_click(confirm)).toast.content
-    b._handle(Ctx("ou_1", "oc_1", "om_2"), "@_user_1 移出 7725550001 LDJ-M88")            # a fresh card, this time confirmed
+    b._handle(Ctx("ou_1", "oc_1", "om_2"), "@_user_1 去掉 7725550001 DSP Driver Lead LDJ-M88")   # other word, other order
     value = lark.sent[1][1]["elements"][1]["actions"][0]["value"]
     assert "处理中" in b.on_card(_click(value, card="cardR2")).toast.content
     b._pool.shutdown(wait=True)
-    assert fake.vos == [{"groupId": 118, "postList": [259]}] and "已移出 车队 LDJ-M88" in lark.sent[-1][1]["text"]
+    assert fake.vos == [{"groupId": 158, "postList": [115]}, {"groupId": 118, "postList": [259]}]
+    assert "已从 车队 LDJ-M88 里移除岗位「DSP Driver Lead」" in lark.sent[-1][1]["text"]
+    assert "该员工目前的组织/岗位" in lark.sent[-1][1]["text"]
 
 
 def test_remove_goes_through_the_allowlists(tmp_path):

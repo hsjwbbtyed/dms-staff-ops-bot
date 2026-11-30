@@ -8,10 +8,9 @@ Effect = what the 修改 dialog sends (HAR): the person's baseUserGroupsDTOList 
   * not in the group yet  -> group joins the list with [post]
   * already in the group  -> post is appended to that group's postList (already there = no-op)
 DMS allows only ONE 车队 (type 2) per person ("所属组织不能有多个供应商", HAR): refused up front, nothing is sent.
-`移出 <手机号> <组织名> [岗位]` is the reverse (same dialog, one entry fewer): with a post it removes that post
-(the last post of a group takes the group with it); without a post it removes the whole group entry.
-A person must keep at least one organisation. Removal was not captured in a HAR: the save is verified by reading
-the employee back and escalated to a human if DMS did not apply it.
+`移除 <手机号> <组织名> <岗位>` (also 移出 / 去掉 / 删除 / remove: all the same) is the reverse, ONE post at a time
+(HAR-verified: the dialog sends the group's postList without that post, `groups` untouched). Taking out the last
+post of a group is refused: no HAR shows how DMS treats an empty postList.
 Two steps like reset: prepare() -> confirm card -> execute() (re-reads everything; the card may be stale).
 """
 from __future__ import annotations
@@ -31,9 +30,9 @@ log = logging.getLogger(__name__)
 FEATURE = "fleet_add"
 KIND = {2: "车队", 3: "站点"}
 
-USAGE_REMOVE = ("用法：@我 移出 <手机号> <组织/车队名> [岗位]（也可写 移除 / 去掉 / 删除 / remove），顺序不限\n"
-                "例：@我 移出 7725550001 LDJ-M88 Driver（只去掉这个岗位）；@我 移出 7725550001 LDJ-M88（整个组织都移出）\n"
-                "只用于外部员工（司机）；至少要保留一个组织。加 dry / 试运行 只预览。")
+USAGE_REMOVE = ("用法：@我 移除 <手机号> <组织/车队名> <岗位>（也可写 移出 / 去掉 / 删除 / remove），顺序不限，一次移除一个岗位\n"
+                "例：@我 移除 7725550001 LDJ-M88 DSP Driver Lead\n"
+                "只用于外部员工（司机）。加 dry / 试运行 只预览。")
 USAGE = ("用法：@我 添加 <手机号> <组织/车队名> <岗位>，三项顺序不限（逗号或空格隔开）\n"
          "例：@我 添加 7725550001 LDJ-M88 Driver\n"
          "只用于外部员工（司机）。一个人只能属于一个车队；岗位须是该组织下你有权分配的岗位。加 dry / 试运行 只预览。")
@@ -52,9 +51,9 @@ def _org_key(s: str) -> str:
 class Plan:
     staff: Staff
     group: Group
-    post_id: int | None          # None = remove the whole group entry
+    post_id: int
     post_name: str
-    kind: str                    # "add_group" | "add_post" | "remove_post" | "remove_group"
+    kind: str                    # "add_group" | "add_post" | "remove_post"
     dtos: tuple[dict, ...]       # the full baseUserGroupsDTOList to save
     phone: str
     remove: bool = False
@@ -130,25 +129,20 @@ class FleetService:
             kind = "add_group"
         return Plan(staff, group, post[0], post[1], kind, tuple(dtos), phone), None
 
-    def _plan_remove(self, detail: dict, staff: Staff, group: Group, post: tuple[int, str] | None, phone: str
+    def _plan_remove(self, detail: dict, staff: Staff, group: Group, post: tuple[int, str], phone: str
                      ) -> tuple[Plan | None, Outcome | None]:
         dtos = _dtos(detail)
         mine = next((d for d in dtos if int(d["groupId"]) == group.group_id), None)
         who = f"工号 {staff.user_no}（{staff.name_masked}）"
         if mine is None:
-            return None, Outcome(NOOP, f"{who} 不在 {group.name} 里，无需移出。")
-        if post is not None:
-            if post[0] not in mine["postList"]:
-                return None, Outcome(NOOP, f"{who} 在 {group.name} 里没有岗位「{post[1]}」，无需移除。")
-            mine["postList"].remove(post[0])
-        whole = post is None or not mine["postList"]          # last post leaves -> the group entry goes too
-        if whole:
-            dtos = [d for d in dtos if int(d["groupId"]) != group.group_id]
-            if not dtos:
-                return None, Outcome(INVALID, f"{who} 只剩 {group.name} 这一个组织，移出后就没有任何组织了。"
-                                              "请先给他加入新的组织，或到 DMS 里处理。")
-        return Plan(staff, group, post[0] if post else None, post[1] if post else "",
-                    "remove_group" if whole else "remove_post", tuple(dtos), phone, remove=True), None
+            return None, Outcome(NOOP, f"{who} 不在 {group.name} 里，无需移除。")
+        if post[0] not in mine["postList"]:
+            return None, Outcome(NOOP, f"{who} 在 {group.name} 里没有岗位「{post[1]}」，无需移除。")
+        if len(mine["postList"]) == 1:
+            return None, Outcome(INVALID, f"「{post[1]}」是 {who} 在 {group.name} 里的最后一个岗位，移除后该组织下就没有岗位了，"
+                                          "这种情况没有验证过，机器人不处理。请先给他加另一个岗位再移除这个，或到 DMS 里处理。")
+        mine["postList"].remove(post[0])
+        return Plan(staff, group, post[0], post[1], "remove_post", tuple(dtos), phone, remove=True), None
 
     def _load_staff(self, raw_phone: str, base: dict) -> tuple[tuple[Staff, dict, str] | None, Outcome | None]:
         phone, err = validate_phone(raw_phone)
@@ -188,12 +182,11 @@ class FleetService:
                 self.audit.log(event="not_found", detail=f"words={' '.join(words)[:60]}", **base)
                 return bad, None
             if remove and not post_text.strip():
-                post = None                                      # no post named: take the whole group out
-            else:
-                post, bad = self._find_post(group, post_text)
-                if bad:
-                    self.audit.log(event="not_found", detail=f"post={post_text[:40]}", **base)
-                    return bad, None
+                return Outcome(INVALID, f"请写要移除的岗位（一次移除一个）。\n{USAGE_REMOVE}"), None
+            post, bad = self._find_post(group, post_text)
+            if bad:
+                self.audit.log(event="not_found", detail=f"post={post_text[:40]}", **base)
+                return bad, None
             loaded, bad = self._load_staff(raw_phone, base)
             if bad:
                 return bad, None
@@ -201,7 +194,7 @@ class FleetService:
             plan, bad = (self._plan_remove if remove else self._plan)(detail, staff, group, post, phone)
             if bad:
                 self.audit.log(event="noop" if bad.kind == NOOP else "refused", target_user_no=staff.user_no,
-                               detail=f"{group.name}/{post[1] if post else '*'}", **base)
+                               detail=f"{group.name}/{post[1]}", **base)
                 return bad, None
         except DmsAuthError as e:
             return self._auth(e, base), None
@@ -210,8 +203,8 @@ class FleetService:
             self.audit.log(event="dms_error", detail=str(e), **base)
             return Outcome(ESCALATE, "DMS 调用失败，已转人工处理。", str(e)), None
         self.audit.log(event="prepared", target_user_no=staff.user_no,
-                       detail=f"{group.name}/{post[1] if post else '*'} {plan.kind}", **base)
-        return Outcome(CONFIRM, f"{group.name} · {post[1] if post else '全部'}"), plan
+                       detail=f"{group.name}/{post[1]} {plan.kind}", **base)
+        return Outcome(CONFIRM, f"{group.name} · {post[1]}"), plan
 
     def _auth(self, e: Exception, base: dict) -> Outcome:
         self.audit.log(event="auth_error", detail=str(e), **base)
@@ -238,16 +231,15 @@ class FleetService:
             return "（读取失败，请到 DMS 页面查看）"
 
     # ------------------------------------------------------------------ step 2
-    def execute(self, user_id_str: str, group_id: int, post_id: int | None, phone: str, dry: bool, ctx: Ctx,
+    def execute(self, user_id_str: str, group_id: int, post_id: int, phone: str, dry: bool, ctx: Ctx,
                 remove: bool = False) -> Outcome:
         dry = dry or self.dry_run
         base = self._base(ctx, dry, phone=phone)
         user_no = ""
         try:
             group = next((g for g in self.dms.list_groups() if g.group_id == group_id), None)
-            post = (next(((p, n) for p, n, _c in self.dms.group_posts(group_id) if p == post_id), None)
-                    if group and post_id is not None else None)
-            if not group or (post_id is not None and not post):
+            post = next(((p, n) for p, n, _c in self.dms.group_posts(group_id) if p == post_id), None) if group else None
+            if not (group and post):
                 return Outcome(NOTFOUND, "组织或岗位已不存在，或你无权分配该岗位，请重新发起。")
             detail = self.dms.get_detail(user_id_str)
             user_no = str(detail.get("userNo", ""))
@@ -260,20 +252,18 @@ class FleetService:
             plan, bad = (self._plan_remove if remove else self._plan)(detail, staff, group, post, phone)
             if bad:
                 self.audit.log(event="noop" if bad.kind == NOOP else "refused", target_user_no=user_no,
-                               detail=f"{group.name}/{post[1] if post else '*'}", **base)
+                               detail=f"{group.name}/{post[1]}", **base)
                 return bad
-            what = f"{group.name}/{post[1] if post else '*'} {plan.kind}"
+            what = f"{group.name}/{post[1]} {plan.kind}"
             if dry:
                 self.audit.log(event="dry_run", target_user_no=user_no, detail=what, **base)
                 return Outcome(DRY, f"[试运行] 工号 {user_no} 将{_describe(plan)}，未写入 DMS。")
             self.audit.log(event="attempt", target_user_no=user_no, detail=what, **base)   # log BEFORE writing
-            self.dms.update_external_groups(detail, list(plan.dtos),
-                                            [int(d["groupId"]) for d in plan.dtos] if remove else None)
+            self.dms.update_external_groups(detail, list(plan.dtos))
             after = self.dms.get_detail(user_id_str)
             mine = next((g for g in after.get("baseUserGroupsInfoVOS") or [] if int(g["groupId"]) == group_id), None)
             ok = {"add_group": mine is not None and post_id in (mine.get("postList") or []),
                   "add_post": mine is not None and post_id in (mine.get("postList") or []),
-                  "remove_group": mine is None,
                   "remove_post": mine is not None and post_id not in (mine.get("postList") or [])}[plan.kind]
             if not ok:
                 reason = "保存后员工详情里的组织/岗位与预期不符"
@@ -302,9 +292,6 @@ def _describe(plan: Plan, done: bool = False) -> str:
     g = f"{KIND.get(plan.group.type, '组织')} {plan.group.name}"
     if plan.kind == "add_group":
         return f"加入 {g}，岗位「{plan.post_name}」"
-    if plan.kind == "remove_group":
-        extra = f"（去掉岗位「{plan.post_name}」后该组织下已无岗位）" if plan.post_name else "（含其下全部岗位）"
-        return f"移出 {g}{extra}"
     if plan.kind == "remove_post":
         return f"从 {g} 里移除岗位「{plan.post_name}」"
     return f"在 {g} 里追加岗位「{plan.post_name}」"
@@ -317,17 +304,17 @@ def _confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
             f"**将{_describe(plan)}**")
     tail = "确认后写入 DMS。"
     if plan.remove:
-        tail = "移出后该员工将失去对应的访问权限，请核对无误再确认。\n" + tail
+        tail = "移除后该员工将失去这个岗位对应的权限，请核对无误再确认。\n" + tail
     if dry:
         tail = "**【试运行】点确认只预览，不会写入 DMS。**\n" + tail
     return {"config": {"wide_screen_mode": True},
-            "header": {"title": {"tag": "plain_text", "content": "移出组织 / 岗位" if plan.remove else "添加组织 / 岗位"},
+            "header": {"title": {"tag": "plain_text", "content": "移除岗位" if plan.remove else "添加组织 / 岗位"},
                        "template": "red" if plan.remove else "orange"},
             "elements": [
                 {"tag": "div", "text": {"tag": "lark_md", "content": f"{body}\n\n{tail}"}},
                 {"tag": "action", "actions": [{
                     "tag": "button", "type": "danger",
-                    "text": {"tag": "plain_text", "content": "确认移出" if plan.remove else "确认添加"},
+                    "text": {"tag": "plain_text", "content": "确认移除" if plan.remove else "确认添加"},
                     "value": {"act": "fleet_rm" if plan.remove else "fleet", "requester": ctx.requester,
                               "uid": s.user_id_str, "gid": plan.group.group_id, "pid": plan.post_id,
                               "phone": plan.phone, "dry": dry, "nonce": nonce, "rm": plan.remove}}]}]}

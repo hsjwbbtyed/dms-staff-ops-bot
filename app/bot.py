@@ -177,7 +177,7 @@ class StaffOpsBot:
                     self.lark.send(ctx.chat_id, "interactive",
                                    fleet_card(plan, ctx, r.dry or self.cfg.fleet.dry_run, uuid.uuid4().hex))
                 else:
-                    self._deliver(out, ctx, r, what="移出组织/岗位" if r.feature == FLEET_REMOVE else "添加组织/岗位")
+                    self._deliver(out, ctx, r, what="移除岗位" if r.feature == FLEET_REMOVE else "添加组织/岗位")
             elif r.feature == GRANT:
                 out, plan = self.grant.prepare(r.site, r.rest, ctx, r.dry, r.phones)
                 if out.kind == CONFIRM and plan:
@@ -270,7 +270,7 @@ class StaffOpsBot:
         return toast("info", "处理中，结果稍后在群里通知。")
 
     _OF = {"reset": ("reset_pwd", "重置密码"), "grant": ("menu_grant", "批量加菜单权限"), "fleet": ("fleet_add", "添加组织/岗位"),
-           "fleet_rm": ("fleet_add", "移出组织/岗位")}
+           "fleet_rm": ("fleet_add", "移除岗位")}
 
     def _on_cancel(self, value: dict, clicker: str, chat_id: str, card_msg: str, toast) -> P2CardActionTriggerResponse:
         """The requester withdraws a request before confirming it: nothing is executed, the card is replaced."""
@@ -299,8 +299,8 @@ class StaffOpsBot:
         ctx = Ctx(requester, chat_id, card_msg)
         try:
             out = self.fleet.execute(value["uid"], int(value["gid"]),
-                                     int(value["pid"]) if value.get("pid") is not None else None,
-                                     value.get("phone", ""), bool(value.get("dry")), ctx, bool(value.get("rm")))
+                                     int(value["pid"]), value.get("phone", ""), bool(value.get("dry")), ctx,
+                                     bool(value.get("rm")))
         except Exception:  # noqa: BLE001
             log.exception("fleet add failed")
             out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "fleet execute raised, see log")

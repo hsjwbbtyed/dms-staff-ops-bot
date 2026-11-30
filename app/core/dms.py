@@ -327,14 +327,11 @@ class DmsClient:
         return [(int(p["postId"]), str(p.get("postName") or ""), str(p.get("postCode") or ""))
                 for p in body.get("data") or [] if p.get("postId") is not None]
 
-    def update_external_groups(self, detail: dict, group_dtos: list[dict],
-                               group_ids: list[int] | None = None) -> None:
-        """Save an external employee with new organisation/post assignments (status unchanged).
-        group_ids: set `groups` explicitly (used when organisations are removed); None = as DMS returned it."""
-        payload = build_update_payload(detail, str(detail.get("status", "0")), group_dtos)
-        if group_ids is not None:
-            payload["groups"] = group_ids
-        body = self._call("POST", "/bas-baseapi/pc/user-info/externalStaffUserUpdate", json=payload,
+    def update_external_groups(self, detail: dict, group_dtos: list[dict]) -> None:
+        """Save an external employee with new organisation/post assignments (status unchanged). Same body as the
+        修改 dialog: `groups` stays as DMS returned it, only baseUserGroupsDTOList changes (HAR: add and remove)."""
+        body = self._call("POST", "/bas-baseapi/pc/user-info/externalStaffUserUpdate",
+                          json=build_update_payload(detail, str(detail.get("status", "0")), group_dtos),
                           retry_limited=1)
         if body.get("data") is not True:
             raise DmsError(body.get("code"), f"update returned data={body.get('data')!r}")
