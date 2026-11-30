@@ -17,7 +17,7 @@ _EMAIL = re.compile(r"[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+")
 # what the user typed/sees, so only the visible text is ever parsed.
 _MAILTO = re.compile(r"\[([^\]]*)\]\(mailto:[^)]*\)")
 _GRANT_WORD = re.compile(r"加权限|开权限|添加权限|分配权限|开通权限|菜单权限")
-_ADD_WORD = re.compile(r"添加|加入")        # after _GRANT_WORD: "添加权限 …" is the menu feature
+_ADD_WORD = re.compile(r"添加|加入|加角色|加岗位|分配角色|分配岗位")        # after _GRANT_WORD: "添加权限 …" is the menu feature
 _RESET_WORD = re.compile(r"重置|重设|\breset(?:\s*(?:password|pwd))?\b|\bresetpwd\b", re.I)
 _CHANGE_PHONE_WORD = re.compile(r"改手机号")
 _CAPTCHA_WORD = re.compile(r"验证码|captcha", re.I)

@@ -117,6 +117,12 @@ class MenuGrantService:
         hint = f" 相近的有：{'、'.join(near)}。" if near else ""
         return None, Outcome(NOTFOUND, f"找不到站点（所属组织）「{site}」，请核对名称，如 DFW01。{hint}")
 
+    def names_menu_system(self, rest: str) -> bool:
+        """True if the leading words of `rest` spell a menu system (站点PDA, Hub PDA, ...)."""
+        words = rest.split()
+        labels = {_norm(label) for _, label in self.dms.menu_systems()}
+        return any(_norm(" ".join(words[:k])) in labels for k in range(1, len(words) + 1))
+
     def _find_system(self, rest: str) -> tuple[tuple[int, str] | None, str, Outcome | None]:
         """Longest system label that the leading words of `rest` spell out -> (system, remaining text)."""
         systems = self.dms.menu_systems()

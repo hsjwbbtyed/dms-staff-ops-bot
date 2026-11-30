@@ -47,6 +47,7 @@ class Config:
     rate_limit_count: int = 30
     rate_limit_window_s: int = 3600
     audit_db_path: str = "audit.db"
+    max_event_age_s: int = 120      # older events (Lark redelivers a backlog after a reconnect) are dropped
     status: FeatureCfg = field(default_factory=FeatureCfg)
     reset: FeatureCfg = field(default_factory=FeatureCfg)
     grant: FeatureCfg = field(default_factory=FeatureCfg)
@@ -79,6 +80,7 @@ class Config:
             rate_limit_count=int(os.getenv("RATE_LIMIT_COUNT", "30")),
             rate_limit_window_s=int(os.getenv("RATE_LIMIT_WINDOW_S", "3600")),
             audit_db_path=os.getenv("AUDIT_DB_PATH", "audit.db"),
+            max_event_age_s=int(os.getenv("MAX_EVENT_AGE_S", "120")),
             status=FeatureCfg.from_env("STATUS"),
             reset=FeatureCfg.from_env("RESET"),
             grant=FeatureCfg.from_env("GRANT"),

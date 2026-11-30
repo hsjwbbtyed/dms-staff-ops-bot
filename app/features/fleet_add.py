@@ -35,6 +35,11 @@ def _norm(s: str) -> str:
     return re.sub(r"\s+", "", s).casefold()
 
 
+def _org_key(s: str) -> str:
+    """Normalised organisation word without a trailing/leading 站点 / 车队 / 组织 label."""
+    return re.sub(r"站点|车队|组织", "", _norm(s))
+
+
 @dataclass(frozen=True)
 class Plan:
     staff: Staff
@@ -63,7 +68,11 @@ class FleetService:
     def _group_and_post_text(self, words: tuple[str, ...]) -> tuple[Group | None, str, Outcome | None]:
         groups = self.dms.list_groups()
         by_name = {_norm(g.name): g for g in groups}
-        idx = [i for i, w in enumerate(words) if _norm(w) in by_name]
+
+        def hit(w: str) -> Group | None:
+            return by_name.get(_norm(w)) or (by_name.get(_org_key(w)) if _org_key(w) != _norm(w) else None)
+
+        idx = [i for i, w in enumerate(words) if hit(w)]
         if len(idx) > 1:
             names = "、".join(words[i] for i in idx)
             return None, "", Outcome(INVALID, f"同时匹配到多个组织（{names}），请只写一个组织名。\n{USAGE}")
@@ -74,7 +83,7 @@ class FleetService:
                     near += [g.name for g in groups if _norm(w) in _norm(g.name)]
             hint = f" 相近的有：{'、'.join(dict.fromkeys(near[:8]))}。" if near else ""
             return None, "", Outcome(NOTFOUND, f"没有找到组织/车队名（如 LDJ-M88）。{hint}\n{USAGE}")
-        group = by_name[_norm(words[idx[0]])]
+        group = hit(words[idx[0]])
         rest = " ".join(w for i, w in enumerate(words) if i != idx[0])
         return group, rest, None
 

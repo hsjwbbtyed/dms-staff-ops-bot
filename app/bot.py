@@ -67,7 +67,9 @@ class StaffOpsBot:
     def on_message(self, data) -> None:
         msg = data.event.message
         self._log_incoming(data)
-        if msg.message_type != "text" or (msg.chat_type == "group" and not msg.mentions):
+        if msg.message_type != "text":
+            return
+        if not self._should_handle(data):
             return
         with self._lock:
             if msg.message_id in self._seen:
@@ -75,6 +77,30 @@ class StaffOpsBot:
             self._seen.add(msg.message_id)
         self._pool.submit(self._handle, Ctx(data.event.sender.sender_id.open_id, msg.chat_id,
                                             msg.message_id), json.loads(msg.content).get("text", ""))
+
+    def _should_handle(self, data) -> bool:
+        """Decide silently (never reply) whether this event is for us: fresh, and in a group only when the bot
+        itself is @-mentioned by someone allowed to use the bot. DMs are always ours."""
+        msg, sender = data.event.message, data.event.sender.sender_id.open_id
+        created = getattr(msg, "create_time", None)
+        if created and self.cfg.max_event_age_s > 0:
+            age_s = time.time() - int(created) / 1000
+            if age_s > self.cfg.max_event_age_s:
+                log.info("dropping stale message msg=%s age_s=%d", msg.message_id, age_s)
+                return False
+        if msg.chat_type != "group":
+            return True
+        me = self.lark.bot_open_id()
+        if not me:                                   # cannot tell who is addressed: say nothing rather than guess
+            log.warning("bot open_id unknown, ignoring group message msg=%s", msg.message_id)
+            return False
+        if not any(getattr(getattr(m, "id", None), "open_id", None) == me for m in (msg.mentions or [])):
+            return False                             # @ someone else, or nobody
+        allowed = self.cfg.bot_allowed_open_ids
+        if allowed and sender.lower() not in allowed:
+            log.info("ignoring group message from a user outside BOT_ALLOWED_OPEN_IDS msg=%s", msg.message_id)
+            return False
+        return True
 
     @staticmethod
     def _log_incoming(data) -> None:
@@ -102,6 +128,7 @@ class StaffOpsBot:
             r = route(text)
             if not r:
                 return self.lark.reply(ctx.message_id, HELP)
+            r = self._reroute(r)
             fcfg = self._fcfg(r.feature)
             if not fcfg.enabled:
                 return self.lark.reply(ctx.message_id, "该功能暂未开通。")
@@ -161,6 +188,19 @@ class StaffOpsBot:
         except Exception:  # noqa: BLE001
             log.exception("unhandled error in handler")
             self.lark.dm_owner(f"⚠️ 机器人处理消息时出现未捕获错误，消息 ID：{ctx.message_id}，详见日志。")
+
+    def _reroute(self, r: Route) -> Route:
+        """`加权限 <手机号> <组织> <岗位>` means roles, not menus: with phone numbers and no menu system named,
+        hand it to the organisation/post feature (that feature's own whitelist then applies)."""
+        if r.feature != GRANT or not r.phones:
+            return r
+        try:
+            if self.grant.names_menu_system(r.rest):
+                return r
+        except Exception:  # noqa: BLE001 - DMS hiccup: keep the menu feature, its own handler will report it
+            log.exception("could not tell menu system from organisation")
+            return r
+        return Route(FLEET, r.phones[0], dry=r.dry, phones=r.phones, words=tuple(r.rest.split()))
 
     def _deliver(self, out: Outcome, ctx: Ctx, r: Route | None, *, phone: str = "", what: str = "") -> None:
         """Reply to the requester; react on success; DM the owner on anomalies."""

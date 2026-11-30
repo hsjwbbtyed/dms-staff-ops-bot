@@ -17,7 +17,7 @@ CTX = Ctx("ou_1", "oc_1", "om_1")
 GROUPS = [{"groupId": 118, "groupName": "LDJ01", "type": 3}, {"groupId": 158, "groupName": "LDJ-M88", "type": 2},
           {"groupId": 159, "groupName": "LDJ-LGT", "type": 2}, {"groupId": 2, "groupName": "TEST-DSP", "type": 2}]
 POSTS = {158: [(115, "Driver", "000152"), (151, "DSP Driver Lead", "000191"), (266, "Driver Sorter", "000315")],
-         159: [(115, "Driver", "000152")], 118: [(259, "站点路区集包", "000308")], 2: [(115, "Driver", "000152")]}
+         159: [(115, "Driver", "000152")], 118: [(259, "站点路区集包", "000308")], 2: [(115, "Driver", "000152"), (112, "DSP Manager", "000149")]}
 
 
 class FakeFleetDms:
@@ -39,6 +39,8 @@ class FakeFleetDms:
         path, ok = req.url.path, (lambda d: httpx.Response(200, json={"code": 200, "data": d}))  # noqa: E731
         if path.endswith("/getActiveAuthGroupDropBox"):
             return ok([dict(g, type=0) if self.unknown_types and g["groupId"] == 2 else g for g in GROUPS])
+        if path.endswith("/getMenuSystemType"):
+            return ok([{"key": 4, "label": "站点PDA"}, {"key": 2, "label": "Hub PDA"}, {"key": 7, "label": "DSP系统"}])
         if path.endswith("/listGroupPostLessCurrWeight"):
             gid = int(req.url.params["groupId"])
             return ok([{"postId": p, "postName": n, "postCode": c, "postLevel": 3, "weight": 0}
@@ -197,3 +199,34 @@ def test_bot_wide_allowlist_and_multi_phone_and_help(tmp_path):
     assert "一次只能给一个手机号" in lark.replies[-1] and lark.sent == []
     b._handle(Ctx("ou_1", "oc_1", "om_2"), "@_user_1 添加 LDJ-M88 driver")
     assert "没有识别到手机号" in lark.replies[-1]
+
+
+def test_organisation_word_may_carry_a_label(tmp_path):
+    fake = FakeFleetDms(groups=[{"groupId": 2, "postList": [115]}])
+    s, _ = svc(tmp_path, fake)
+    for words in (("DSP", "manager", "test-dsp站点"), ("TEST-DSP车队", "DSP Manager"), ("dsp manager", "test-dsp")):
+        out, plan = s.prepare("7725550001", words, CTX)
+        assert out.kind == CONFIRM and (plan.group.name, plan.post_id, plan.kind) == ("TEST-DSP", 112, "add_post"), words
+
+
+def test_jia_quanxian_with_phone_and_no_menu_system_means_roles(tmp_path):
+    """The exact message that used to come back as 'no menu system recognised'."""
+    fake = FakeFleetDms(groups=[{"groupId": 2, "postList": [115]}])
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 加权限 7725550001 DSP manager test-dsp站点")
+    (msg_type, card), = lark.sent
+    assert msg_type == "interactive" and "没有识别到菜单系统" not in " ".join(lark.replies)
+    value = card["elements"][1]["actions"][0]["value"]
+    assert (value["act"], value["gid"], value["pid"]) == ("fleet", 2, 112) and fake.updates == []
+    b.on_card(_click(value))
+    b._pool.shutdown(wait=True)
+    assert fake.updates[0]["baseUserGroupsDTOList"] == [{"groupId": 2, "postList": [115, 112]}]
+
+
+def test_jia_quanxian_with_a_menu_system_still_goes_to_the_menu_feature(tmp_path):
+    fake = FakeFleetDms()
+    b, lark = _bot(tmp_path, fake)                     # grant is not whitelisted here -> its own refusal proves routing
+    b._handle(CTX, "@_user_1 加权限 站点PDA 站点签入 7725550001")
+    assert lark.sent == [] and "尚未配置允许的群" in lark.replies[-1] and fake.updates == []
+    assert route("@_user_1 分配角色 7725550001 LDJ-M88 driver").feature == FLEET
+    assert route("@_user_1 加岗位 7725550001 LDJ-M88 driver").feature == FLEET

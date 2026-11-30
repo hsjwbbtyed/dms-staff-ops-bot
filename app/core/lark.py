@@ -23,6 +23,20 @@ class Lark:
         self.client = (lark.Client.builder().app_id(cfg.lark_app_id)
                        .app_secret(cfg.lark_app_secret).domain(self.domain).build())
 
+    def bot_open_id(self) -> str | None:
+        """The bot's own open_id (GET /open-apis/bot/v3/info), cached once known. None if it cannot be read."""
+        if getattr(self, "_bot_open_id", None):
+            return self._bot_open_id
+        try:
+            req = (lark.BaseRequest.builder().http_method(lark.HttpMethod.GET).uri("/open-apis/bot/v3/info")
+                   .token_types({lark.AccessTokenType.TENANT}).build())
+            resp = self.client.request(req)
+            self._bot_open_id = (json.loads(resp.raw.content).get("bot") or {}).get("open_id") or None
+        except Exception:  # noqa: BLE001
+            log.exception("could not read the bot's own open_id")
+            self._bot_open_id = None
+        return self._bot_open_id
+
     def reply(self, message_id: str, text: str) -> None:
         req = (ReplyMessageRequest.builder().message_id(message_id)
                .request_body(ReplyMessageRequestBody.builder()
