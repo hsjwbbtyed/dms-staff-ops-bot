@@ -230,3 +230,24 @@ def test_jia_quanxian_with_a_menu_system_still_goes_to_the_menu_feature(tmp_path
     assert lark.sent == [] and "尚未配置允许的群" in lark.replies[-1] and fake.updates == []
     assert route("@_user_1 分配角色 7725550001 LDJ-M88 driver").feature == FLEET
     assert route("@_user_1 加岗位 7725550001 LDJ-M88 driver").feature == FLEET
+
+
+def test_done_message_lists_what_the_person_has_now(tmp_path):
+    fake = FakeFleetDms(groups=[{"groupId": 118, "postList": [259]}])
+    out = svc(tmp_path, fake)[0].execute("E1", 158, 115, "7725550001", False, CTX)
+    assert out.kind == DONE and "该员工目前的组织/岗位：" in out.text
+    assert "· 站点 LDJ01：站点路区集包" in out.text and "· 车队 LDJ-M88：Driver" in out.text      # names, not ids
+
+
+def test_current_list_survives_unknown_posts_and_a_failed_lookup(tmp_path):
+    fake = FakeFleetDms(groups=[{"groupId": 158, "postList": [115, 999]}])         # 999 not in the assignable list
+    s, _ = svc(tmp_path, fake)
+    out = s.execute("E1", 158, 151, "7725550001", False, CTX)
+    assert out.kind == DONE and "Driver、岗位#999、DSP Driver Lead" in out.text
+    s.dms.list_groups = lambda: (_ for _ in ()).throw(RuntimeError("boom"))        # read-back must never break the result
+    assert "读取失败" in s._current(fake.detail())
+
+
+def test_dry_run_does_not_claim_current_state(tmp_path):
+    out = svc(tmp_path, FakeFleetDms(), dry=True)[0].execute("E1", 158, 115, "7725550001", False, CTX)
+    assert out.kind == DRY and "目前的组织" not in out.text

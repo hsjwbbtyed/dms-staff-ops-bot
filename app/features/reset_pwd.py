@@ -13,6 +13,7 @@ import logging
 from typing import Callable
 
 from ..core.audit import Audit
+from ..core.card import with_cancel
 from ..core.dms import (ACTIVE, EXTERNAL, INTERNAL, DmsAuthError, DmsClient, DmsError,
                         DmsNotSupported, DmsRateLimited, Staff, same_phone)
 from ..core.outcome import CONFIRM, DENIED, DONE, DRY, ESCALATE, INVALID, NOTFOUND, TOKEN_HELP, Ctx, Outcome
@@ -172,7 +173,7 @@ class ResetService:
         return Outcome(ESCALATE, "机器人内部错误，已转人工处理。", repr(e))
 
 
-def confirm_card(staff: Staff, ctx: Ctx, phone: str, email: str = "", dry: bool = False) -> dict:
+def _confirm_card(staff: Staff, ctx: Ctx, phone: str, email: str = "", dry: bool = False) -> dict:
     """Lark interactive card: masked info + a confirm button only the requester may press."""
     if staff.kind == EXTERNAL and email:
         tail = f"确认后将重置该员工密码，并把新密码发送到你在指令里指定的邮箱：**{email}**。请核对无误再点确认。"
@@ -194,3 +195,7 @@ def confirm_card(staff: Staff, ctx: Ctx, phone: str, email: str = "", dry: bool 
                     "value": {"act": "reset", "kind": staff.kind, "uid": staff.user_id_str,
                               "no": staff.user_no, "requester": ctx.requester, "phone": phone,
                               "email": email if staff.kind == EXTERNAL else "", "dry": dry}}]}]}
+
+
+def confirm_card(staff: Staff, ctx: Ctx, phone: str, email: str = "", dry: bool = False) -> dict:
+    return with_cancel(_confirm_card(staff, ctx, phone, email, dry), ctx.requester, "reset", staff.user_id_str)

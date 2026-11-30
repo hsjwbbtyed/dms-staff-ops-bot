@@ -15,6 +15,7 @@ from lark_oapi.event.callback.model.p2_card_action_trigger import (
 
 from .config import Config, FeatureCfg
 from .core.audit import Audit
+from .core.card import CANCEL_ACT, cancelled_card
 from .core.dms import STATUS_NAME, DmsClient
 from .core.lark import Lark
 from .core.outcome import CONFIRM, DONE, ESCALATE, NOOP, TOKEN_HELP, Ctx, Outcome
@@ -50,6 +51,7 @@ class StaffOpsBot:
         self._pool = ThreadPoolExecutor(max_workers=4)
         self._seen: set[str] = set()        # Lark may redeliver events
         self._done: set[str] = set()        # card clicks already executed
+        self._cancelled: set[str] = set()   # cards the requester cancelled
         self._lock = threading.Lock()
 
     def _fcfg(self, feature: str) -> FeatureCfg:
@@ -69,6 +71,10 @@ class StaffOpsBot:
         self._log_incoming(data)
         if msg.message_type != "text":
             return
+        age_s = self._age_s(msg)
+        if age_s is not None and self.cfg.max_event_age_s > 0 and age_s > self.cfg.max_event_age_s:
+            self._stale(data, age_s)
+            return
         if not self._should_handle(data):
             return
         with self._lock:
@@ -78,16 +84,34 @@ class StaffOpsBot:
         self._pool.submit(self._handle, Ctx(data.event.sender.sender_id.open_id, msg.chat_id,
                                             msg.message_id), json.loads(msg.content).get("text", ""))
 
+    @staticmethod
+    def _age_s(msg) -> float | None:
+        created = getattr(msg, "create_time", None)
+        return time.time() - int(created) / 1000 if created else None
+
+    def _sender_allowed(self, open_id: str) -> bool:
+        allowed = self.cfg.bot_allowed_open_ids
+        return not allowed or open_id.lower() in allowed
+
+    def _stale(self, data, age_s: float) -> None:
+        """A message older than MAX_EVENT_AGE_S (Lark redelivers a backlog after a reconnect) is never executed.
+        In a DM from someone allowed we say so once, instead of leaving them wondering; groups stay silent."""
+        msg, sender = data.event.message, data.event.sender.sender_id.open_id
+        log.info("dropping stale message msg=%s age_s=%d", msg.message_id, age_s)
+        if msg.chat_type == "group" or not self._sender_allowed(sender):
+            return
+        with self._lock:
+            if msg.message_id in self._seen:
+                return
+            self._seen.add(msg.message_id)
+        mins = max(1, round(age_s / 60))
+        self._pool.submit(self.lark.reply, msg.message_id,
+                          f"这条消息是约 {mins} 分钟前发的，当时机器人不在线，为安全起见没有执行。请重新发送。")
+
     def _should_handle(self, data) -> bool:
         """Decide silently (never reply) whether this event is for us: fresh, and in a group only when the bot
         itself is @-mentioned by someone allowed to use the bot. DMs are always ours."""
         msg, sender = data.event.message, data.event.sender.sender_id.open_id
-        created = getattr(msg, "create_time", None)
-        if created and self.cfg.max_event_age_s > 0:
-            age_s = time.time() - int(created) / 1000
-            if age_s > self.cfg.max_event_age_s:
-                log.info("dropping stale message msg=%s age_s=%d", msg.message_id, age_s)
-                return False
         if msg.chat_type != "group":
             return True
         me = self.lark.bot_open_id()
@@ -96,8 +120,7 @@ class StaffOpsBot:
             return False
         if not any(getattr(getattr(m, "id", None), "open_id", None) == me for m in (msg.mentions or [])):
             return False                             # @ someone else, or nobody
-        allowed = self.cfg.bot_allowed_open_ids
-        if allowed and sender.lower() not in allowed:
+        if not self._sender_allowed(sender):
             log.info("ignoring group message from a user outside BOT_ALLOWED_OPEN_IDS msg=%s", msg.message_id)
             return False
         return True
@@ -224,6 +247,8 @@ class StaffOpsBot:
             return P2CardActionTriggerResponse({"toast": {"type": kind, "content": text}})
 
         act = value.get("act")
+        if act == CANCEL_ACT:
+            return self._on_cancel(value, clicker, chat_id, card_msg, toast)
         if act not in ("reset", "grant", "fleet"):
             return toast("error", "未知操作")
         if clicker != value.get("requester"):
@@ -234,6 +259,8 @@ class StaffOpsBot:
             return toast("error", denied or "该功能暂未开通。")
         key = f"{card_msg}:{value.get('nonce') if act in ('grant', 'fleet') else value['uid']}"
         with self._lock:
+            if key in self._cancelled:
+                return toast("info", "这个请求已经取消，没有执行。")
             if key in self._done:
                 return toast("info", "已处理过，请勿重复点击。")
             self._done.add(key)
@@ -241,6 +268,31 @@ class StaffOpsBot:
         job = {"grant": self._do_grant, "fleet": self._do_fleet}.get(act, self._do_reset)
         self._pool.submit(job, chat_id, card_msg, clicker, value)
         return toast("info", "处理中，结果稍后在群里通知。")
+
+    _OF = {"reset": ("reset_pwd", "重置密码"), "grant": ("menu_grant", "批量加菜单权限"), "fleet": ("fleet_add", "添加组织/岗位")}
+
+    def _on_cancel(self, value: dict, clicker: str, chat_id: str, card_msg: str, toast) -> P2CardActionTriggerResponse:
+        """The requester withdraws a request before confirming it: nothing is executed, the card is replaced."""
+        of = value.get("of")
+        if of not in self._OF:
+            return toast("error", "未知操作")
+        if clicker != value.get("requester"):
+            return toast("error", "只有发起人本人可以取消。")
+        fcfg = {"grant": self.cfg.grant, "fleet": self.cfg.fleet}.get(of, self.cfg.reset)
+        denied = check_access(fcfg, chat_id, clicker, self.cfg.bot_allowed_open_ids)
+        if denied or not fcfg.enabled:
+            return toast("error", denied or "该功能暂未开通。")
+        key = f"{card_msg}:{value.get('kid')}"
+        with self._lock:
+            if key in self._done:
+                return toast("info", "已经确认并在执行，无法取消。")
+            if key in self._cancelled:
+                return toast("info", "已经取消过了。")
+            self._cancelled.add(key)
+        feature, name = self._OF[of]
+        self.audit.log(feature=feature, event="cancelled", requester=clicker, chat_id=chat_id, message_id=card_msg)
+        return P2CardActionTriggerResponse({"toast": {"type": "info", "content": "已取消，没有做任何修改。"},
+                                            "card": {"type": "raw", "data": cancelled_card(f"**{name}**")}})
 
     def _do_fleet(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
         ctx = Ctx(requester, chat_id, card_msg)

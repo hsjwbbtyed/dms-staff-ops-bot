@@ -17,6 +17,7 @@ import re
 from dataclasses import dataclass
 
 from ..core.audit import Audit
+from ..core.card import with_cancel
 from ..core.dms import ACTIVE, DmsAuthError, DmsClient, DmsError, Group, Staff, same_phone
 from ..core.outcome import (CONFIRM, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, TOKEN_HELP, Ctx,
                             Outcome)
@@ -184,6 +185,26 @@ class FleetService:
         self.audit.log(event="auth_error", detail=str(e), **base)
         return Outcome(ESCALATE, "DMS 登录已失效，已通知管理员，请稍后再试。", f"DMS token 失效/无权限：{e}\n{TOKEN_HELP}")
 
+    def _current(self, detail: dict) -> str:
+        """What the person belongs to right now: one line per organisation with its post names.
+        Never raises: the change is already saved, a failed read-back only shortens the message."""
+        try:
+            by_id = {g.group_id: g for g in self.dms.list_groups()}
+            lines = []
+            for g in detail.get("baseUserGroupsInfoVOS") or []:
+                gid = int(g["groupId"])
+                grp = by_id.get(gid)
+                try:
+                    names = {p: n for p, n, _c in self.dms.group_posts(gid)}
+                except DmsError:
+                    names = {}
+                posts = "、".join(names.get(p, f"岗位#{p}") for p in g.get("postList") or []) or "无岗位"
+                lines.append(f"· {KIND.get(grp.type, '组织') if grp else '组织'} {grp.name if grp else gid}：{posts}")
+            return "\n".join(lines) or "（没有组织）"
+        except Exception:  # noqa: BLE001
+            log.exception("could not render current assignments")
+            return "（读取失败，请到 DMS 页面查看）"
+
     # ------------------------------------------------------------------ step 2
     def execute(self, user_id_str: str, group_id: int, post_id: int, phone: str, dry: bool, ctx: Ctx) -> Outcome:
         dry = dry or self.dry_run
@@ -221,7 +242,8 @@ class FleetService:
                 self.audit.log(event="verify_failed", target_user_no=user_no, detail=reason, **base)
                 return Outcome(ESCALATE, f"工号 {user_no} 修改未生效，已转人工处理。", reason)
             self.audit.log(event="ok", target_user_no=user_no, detail=what, **base)
-            return Outcome(DONE, f"工号 {user_no}（{plan.staff.name_masked}）已{_describe(plan)}。")
+            return Outcome(DONE, f"工号 {user_no}（{plan.staff.name_masked}）已{_describe(plan)}。\n\n"
+                                 f"该员工目前的组织/岗位：\n{self._current(after)}")
         except DmsAuthError as e:
             return self._auth(e, base)
         except DmsError as e:
@@ -245,7 +267,7 @@ def _describe(plan: Plan) -> str:
     return f"在 {g} 里追加岗位「{plan.post_name}」"
 
 
-def confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
+def _confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
     s = plan.staff
     body = (f"**员工**：{s.name_masked}（工号 {s.user_no}，外部员工）\n**手机**：{mask_phone(plan.phone)}\n"
             f"**现有组织**：{s.group_names or '-'}\n**现有岗位**：{s.post_name or '-'}\n\n"
@@ -262,3 +284,7 @@ def confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
                     "value": {"act": "fleet", "requester": ctx.requester, "uid": s.user_id_str,
                               "gid": plan.group.group_id, "pid": plan.post_id, "phone": plan.phone,
                               "dry": dry, "nonce": nonce}}]}]}
+
+
+def confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
+    return with_cancel(_confirm_card(plan, ctx, dry, nonce), ctx.requester, "fleet", nonce)

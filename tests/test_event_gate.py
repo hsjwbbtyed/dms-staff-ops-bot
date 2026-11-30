@@ -38,10 +38,22 @@ def test_group_message_mentioning_the_bot_is_handled(tmp_path):
     assert "用法" in run(tmp_path, event(mentions=["ou_colleague", BOT]))[0]
 
 
-def test_stale_backlog_is_dropped_in_groups_and_dms(tmp_path):
-    assert run(tmp_path, event(mentions=[BOT], age_s=3920)) == []         # redelivered after a reconnect
-    assert run(tmp_path, event(chat_type="p2p", age_s=3920)) == []
+def test_stale_backlog_is_never_executed_groups_silent_dms_told(tmp_path):
+    assert run(tmp_path, event(mentions=[BOT], age_s=3920)) == []         # redelivered after a reconnect: silence in groups
+    out = run(tmp_path, event(chat_type="p2p", age_s=316, text="@_user_1 离职 7725550001"))
+    assert len(out) == 1 and "没有执行" in out[0] and "5 分钟前" in out[0]   # a DM gets one explicit notice, nothing runs
     assert "用法" in run(tmp_path, event(chat_type="p2p", age_s=30))[0]    # fresh DM still works
+
+
+def test_stale_dm_notice_only_for_allowed_senders_and_only_once(tmp_path):
+    assert run(tmp_path, event(chat_type="p2p", age_s=400, sender="ou_stranger"), allowed=["ou_me"]) == []
+    lark = FakeLark()
+    b = StaffOpsBot(Config(), FakeDms().client(), Audit(str(tmp_path / "a.db")), lark)
+    d = event(chat_type="p2p", age_s=400, mid="om_same")
+    b.on_message(d)
+    b.on_message(d)                                                      # Lark redelivers the same event
+    b._pool.shutdown(wait=True)
+    assert len(lark.replies) == 1
 
 
 def test_dm_is_always_ours(tmp_path):

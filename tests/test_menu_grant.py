@@ -309,3 +309,28 @@ def test_bot_phone_flow_card_and_click(tmp_path):
     b._pool.shutdown(wait=True)
     assert [x["userIdStr"] for x in fake.binds] == ["P1", "P2"]
     assert b.on_card(_click(value, who="ou_evil")).toast.content.startswith("只有发起人")
+
+
+def test_result_lists_each_persons_current_menus_by_name(tmp_path):
+    fake = FakeMenuDms(have={"U1": {16305}})                                        # U1 already has an unrelated menu
+    out = svc(tmp_path, fake)[0].execute(14, 4, 16790, False, CTX)
+    assert out.kind == DONE and "目前的菜单权限：" in out.text
+    assert "· 1001 周***：站点PDA（3 项）站点揽收、入库、入库/站点签入" in out.text
+    assert "· 1005 周***：站点PDA（2 项）入库、入库/站点签入" in out.text
+
+
+def test_current_menus_count_other_systems_and_big_batches_show_counts_only(tmp_path):
+    fake = FakeMenuDms(have={"U1": {99999}})                                        # an id that is not in 站点PDA's tree
+    out = svc(tmp_path, fake)[0].execute(14, 4, 16790, False, CTX)
+    assert "其他系统 1 项" in out.text
+    many = [worker(i, ["DFW01"]) for i in range(1, 9)]
+    out = svc(tmp_path, FakeMenuDms(workers=many))[0].execute(14, 4, 16790, False, CTX)
+    assert "只显示数量" in out.text and "共 2 项菜单权限（站点PDA 2 项，其他系统 0 项）" in out.text
+    assert "入库/站点签入" not in out.text.split("目前的菜单权限")[1]
+
+
+def test_dry_run_and_phone_mode_current_menus(tmp_path):
+    out = svc(tmp_path, FakeMenuDms(), dry=True)[0].execute(14, 4, 16790, False, CTX)
+    assert out.kind == DRY and "目前的菜单权限" not in out.text
+    out = svc(tmp_path, FakeMenuDms())[0].execute(None, 4, 16790, False, CTX, PHONES)
+    assert "· 2001 李**" in out.text and "站点PDA（2 项）入库、入库/站点签入" in out.text

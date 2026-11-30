@@ -18,6 +18,7 @@ import re
 from dataclasses import dataclass
 
 from ..core.audit import Audit
+from ..core.card import with_cancel
 from ..core.dms import (ACTIVE, DmsAuthError, DmsClient, DmsError, DmsRateLimited, Group, TempWorker,
                         same_phone)
 from ..core.security import mask_phone, validate_phone
@@ -29,6 +30,8 @@ MAX_PHONES = 50             # phone-list mode: at most this many numbers per com
 MAX_TARGETS = 200            # refuse bigger batches: probably the wrong site
 MAX_CONSECUTIVE_FAILS = 5    # stop hammering DMS when it keeps failing
 SHOW = 20                    # people listed in a message
+SHOW_MENUS_FOR = 5           # up to this many people get their full menu list in the result
+MAX_NAMES = 40               # menu names listed per person
 
 USAGE = ("用法：@我 加权限 <站点> <菜单系统> <菜单名>\n"
          "例：@我 加权限 DFW01 站点PDA 站点签入\n"
@@ -273,8 +276,8 @@ class MenuGrantService:
         try:
             group = next((g for g in self.dms.list_groups() if g.group_id == group_id), None) if not phones else None
             system = next(((k, v) for k, v in self.dms.menu_systems() if k == system_type), None)
-            hit = next(((n, p, a) for n, p, a in _walk(self.dms.menu_tree(system_type))
-                        if int(n["menuId"]) == menu_id), None) if system else None
+            tree = self.dms.menu_tree(system_type) if system else []
+            hit = next(((n, p, a) for n, p, a in _walk(tree) if int(n["menuId"]) == menu_id), None) if system else None
             if not ((group or phones) and system and hit):
                 return Outcome(NOTFOUND, "站点或菜单已不存在，请重新发起。")
             target = self._target(group, system, {"node": hit[0], "path": "/".join(hit[1]), "anc": hit[2]})
@@ -328,7 +331,8 @@ class MenuGrantService:
                 failed.append((w, repr(e)))
                 abort = f"内部错误：{e!r}"
                 break
-        return self._summary(plan, label, dry, done, had, would, failed, abort, base, detail)
+        current = "" if dry else self._current_menus(tree, plan.target.system_label, done + had)
+        return self._summary(plan, label, dry, done, had, would, failed, abort, base, detail, current)
 
     def _safe_log(self, event: str, wb: dict, detail: str) -> None:
         try:
@@ -336,7 +340,35 @@ class MenuGrantService:
         except Exception:  # noqa: BLE001
             log.exception("audit also failed")
 
-    def _summary(self, plan: Plan, label: str, dry: bool, done, had, would, failed, abort, base, detail) -> Outcome:
+    def _current_menus(self, tree: list[dict], system_label: str, workers: list[TempWorker]) -> str:
+        """Each handled person's menus right now. Up to SHOW_MENUS_FOR people get the names (inside the system that
+        was edited; other systems are only counted); more than that, just a count each. Never raises."""
+        if not workers:
+            return ""
+        names = {int(n["menuId"]): "/".join(p) for n, p, _a in _walk(tree)}
+        lines = []
+        for w in workers[:SHOW_MENUS_FOR] if len(workers) <= SHOW_MENUS_FOR else workers[:SHOW]:
+            try:
+                ids = self.dms.user_menu_ids(w.user_id_str)
+            except DmsError:
+                ids = None
+            who = f"{w.user_no} {w.name_masked}"
+            if ids is None:
+                lines.append(f"· {who}：读取失败，请到 DMS 页面查看")
+                continue
+            mine = [names[i] for i in sorted(ids) if i in names]
+            other = len(ids) - len(mine)
+            if len(workers) > SHOW_MENUS_FOR:
+                lines.append(f"· {who}：共 {len(ids)} 项菜单权限（{system_label} {len(mine)} 项，其他系统 {other} 项）")
+                continue
+            shown = "、".join(mine[:MAX_NAMES]) + (f"…等共 {len(mine)} 项" if len(mine) > MAX_NAMES else "")
+            lines.append(f"· {who}：{system_label}（{len(mine)} 项）{shown or '无'}"
+                         + (f"；其他系统 {other} 项" if other else ""))
+        head = "\n目前的菜单权限：" if len(workers) <= SHOW_MENUS_FOR else "\n目前的菜单权限（人数较多，只显示数量）："
+        return head + "\n" + "\n".join(lines)
+
+    def _summary(self, plan: Plan, label: str, dry: bool, done, had, would, failed, abort, base, detail,
+                 current: str = "") -> Outcome:
         todo = len(plan.single) - len(done) - len(had) - len(would) - len(failed)
         lines = [f"{label}（{'指定手机号' if plan.target.group is None else '单站点临时工'} {len(plan.single)} 人）"]
         if dry:
@@ -353,7 +385,7 @@ class MenuGrantService:
             lines.append(f"离职临时工 {plan.left} 人已忽略。")
         if plan.problems:
             lines.append(f"\n以下 {len(plan.problems)} 个号码未处理：\n" + "\n".join(f"· {p}" for p in plan.problems[:SHOW]))
-        text = "\n".join(lines)
+        text = "\n".join(lines) + current
         self._safe_log("summary", dict(base), f"{detail} ok={len(done)} had={len(had)} would={len(would)} "
                                               f"failed={len(failed)} multi={len(plan.multi)}")
         if failed or abort:
@@ -363,7 +395,7 @@ class MenuGrantService:
         return Outcome(DONE if done else NOOP, text)
 
 
-def confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str, phones: tuple[str, ...] = ()) -> dict:
+def _confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str, phones: tuple[str, ...] = ()) -> dict:
     t = plan.target
     who = "指定手机号的内部员工" if t.group is None else "单站点临时工"
     body = (f"**对象**：{'按手机号指定' if t.group is None else '站点 ' + t.group.name}\n"
@@ -387,3 +419,7 @@ def confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str, phones: tuple[str,
                     "value": {"act": "grant", "requester": ctx.requester,
                               "gid": t.group.group_id if t.group else None, "phones": list(phones),
                               "st": t.system_type, "mid": t.menu_id, "dry": dry, "nonce": nonce}}]}]}
+
+
+def confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str, phones: tuple[str, ...] = ()) -> dict:
+    return with_cancel(_confirm_card(plan, ctx, dry, nonce, phones), ctx.requester, "grant", nonce)
