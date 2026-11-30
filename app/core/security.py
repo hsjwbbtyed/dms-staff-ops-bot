@@ -44,8 +44,15 @@ def email_allowed(domains: list[str], email: str) -> bool:
     return not domains or email.rsplit("@", 1)[-1].lower() in domains
 
 
-def check_access(fcfg: FeatureCfg, chat_id: str, open_id: str, bot_allowed: list[str] | tuple = ()) -> str | None:
-    """None if allowed, else a user-facing reason (per feature whitelist)."""
+def check_access(fcfg: FeatureCfg, chat_id: str, open_id: str, bot_allowed: list[str] | tuple = (),
+                 trusted_any_chat: bool = False) -> str | None:
+    """None if allowed, else a user-facing reason (per feature whitelist).
+    trusted_any_chat: a person named in BOT_ALLOWED_OPEN_IDS may use an enabled feature in ANY chat (the chat
+    whitelist is waived for them only; the feature's own open-id list still applies). Opt-in, never implied."""
+    if trusted_any_chat and bot_allowed and open_id.lower() in bot_allowed:
+        if fcfg.allowed_open_ids and open_id not in fcfg.allowed_open_ids:
+            return "你没有使用该功能的权限。"
+        return None
     if not fcfg.allowed_chat_ids:
         return f"该功能尚未配置允许的群。当前群 chat_id: {chat_id}（请管理员加入白名单）"
     if chat_id not in fcfg.allowed_chat_ids:

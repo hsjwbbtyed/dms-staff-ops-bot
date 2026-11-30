@@ -107,6 +107,9 @@ class StaffOpsBot:
         allowed = allowed or ([self.cfg.owner_open_id.lower()] if self.cfg.owner_open_id else [])
         return open_id.lower() in allowed
 
+    def _access(self, fcfg, chat_id: str, open_id: str) -> str | None:
+        return check_access(fcfg, chat_id, open_id, self.cfg.bot_allowed_open_ids, self.cfg.trusted_any_chat)
+
     def _stale(self, data, age_s: float) -> None:
         """A message older than MAX_EVENT_AGE_S (Lark redelivers a backlog after a reconnect) is never executed.
         In a DM from someone allowed we say so once, instead of leaving them wondering; groups stay silent."""
@@ -173,7 +176,7 @@ class StaffOpsBot:
             fcfg = self._fcfg(r.feature)
             if not fcfg.enabled:
                 return self.lark.reply(ctx.message_id, "该功能暂未开通。")
-            denied = check_access(fcfg, ctx.chat_id, ctx.requester, self.cfg.bot_allowed_open_ids)
+            denied = self._access(fcfg, ctx.chat_id, ctx.requester)
             if denied:
                 self.audit.log(feature=r.feature, event="denied", requester=ctx.requester,
                                chat_id=ctx.chat_id, message_id=ctx.message_id, detail=denied)
@@ -279,7 +282,7 @@ class StaffOpsBot:
         if clicker != value.get("requester"):
             return toast("error", "只有发起人本人可以确认。")
         fcfg = {"grant": self.cfg.grant, "fleet": self.cfg.fleet, "fleet_rm": self.cfg.fleet}.get(act, self.cfg.reset)
-        denied = check_access(fcfg, chat_id, clicker, self.cfg.bot_allowed_open_ids)
+        denied = self._access(fcfg, chat_id, clicker)
         if denied or not fcfg.enabled:
             return toast("error", denied or "该功能暂未开通。")
         issued = float(value.get("ts") or 0)                 # a card without a timestamp predates this rule: expired
@@ -308,7 +311,7 @@ class StaffOpsBot:
         if clicker != value.get("requester"):
             return toast("error", "只有发起人本人可以取消。")
         fcfg = {"grant": self.cfg.grant, "fleet": self.cfg.fleet, "fleet_rm": self.cfg.fleet}.get(of, self.cfg.reset)
-        denied = check_access(fcfg, chat_id, clicker, self.cfg.bot_allowed_open_ids)
+        denied = self._access(fcfg, chat_id, clicker)
         if denied or not fcfg.enabled:
             return toast("error", denied or "该功能暂未开通。")
         key = f"{card_msg}:{value.get('kid')}"
