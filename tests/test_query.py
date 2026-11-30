@@ -96,7 +96,7 @@ def test_external_driver_card_shows_organisations_and_posts(tmp_path):
     out, card = svc(tmp_path, FakeQueryDms()).run("7725550001", CTX)
     t = text_of(card)
     assert out.kind == DONE and card["header"]["template"] == "blue" and all(e["tag"] != "action" for e in card["elements"])
-    assert "外部员工（司机）" in t and "工号 496358" in t and "状态**：在职" in t
+    assert "外部员工（司机）" in t and "工号**：496358" in t and "状态**：在职" in t
     assert "reset test" in t and "手机**：7725550001" in t and "*****" not in t and "772***" not in t        # nothing masked
     assert "· 车队 LDJ-M88：Driver、DSP Driver Lead" in t and "菜单权限" not in t     # drivers have no menu section
 
@@ -128,7 +128,7 @@ def test_menu_read_failure_does_not_hide_the_rest(tmp_path):
 def test_fuzzy_neighbour_with_another_phone_is_not_shown(tmp_path):
     out, card = svc(tmp_path, FakeQueryDms(unknown_phone_in_detail=True)).run("7725550001", CTX)
     t = text_of(card)
-    assert "工号 496358" in t and "2009" not in t and "查到 1 人" in out.text
+    assert "工号**：496358" in t and "2009" not in t and "查到 1 人" in out.text
 
 
 def test_not_found_invalid_and_dms_errors(tmp_path):
@@ -187,3 +187,42 @@ def test_masked_number_is_not_taken_as_a_phone(tmp_path):
     b, lark = _bot(tmp_path, FakeQueryDms())
     b._handle(CTX, "@_user_1 查112***2600")
     assert "带 * 的脱敏号码不能用" in lark.replies[-1] and lark.sent == []
+
+
+def test_more_query_words():
+    for w in ("select", "SELECT", "search", "find", "lookup", "搜", "搜索", "查找", "检索", "看看", "看下", "查"):
+        r = route(f"@_user_1 {w} 1121202600")
+        assert (r.feature, r.phone) == (QUERY, "1121202600"), w
+    assert route("@_user_1 select 1121202600").feature == QUERY
+    assert route("@_user_1 重置 1121202600").feature != QUERY and route("@_user_1 离职 1121202600").feature != QUERY
+    assert route("@_user_1 添加 1121202600 LDJ-M88 driver").feature == "fleet_add"
+
+
+def test_phone_numbers_with_spaces_dashes_and_parentheses_work_everywhere():
+    for t in ("查 112 120 2600", "查 (112) 120-2600", "查 +1 112-120-2600", "查 1 112 120 2600", "查 112.120.2600"):
+        assert route(t).phone == "1121202600", t
+    for t in ("添加 772 555 0001 LDJ-M88 driver", "添加 (772) 555-0001, LDJ-M88, driver", "添加 LDJ-M88 driver +1 772-555-0001"):
+        r = route(t)
+        assert r.feature == "fleet_add" and r.phone == "7725550001" and sorted(r.words) == ["LDJ-M88", "driver"], t
+    r = route("移除 772 555 0001 LDJ-M88 DSP Driver Lead")
+    assert r.feature == "fleet_remove" and r.phone == "7725550001" and r.words == ("LDJ-M88", "DSP", "Driver", "Lead")
+    r = route("加权限 站点PDA 站点签入 772 555 0001, (772) 555-0002 7725550003")
+    assert r.feature == "menu_grant" and r.phones == ("7725550001", "7725550002", "7725550003") and r.rest == "站点PDA 站点签入"
+    # lists of plain numbers are not merged into one
+    assert route("添加 7725550001 7725550002 LDJ-M88 driver").phones == ("7725550001", "7725550002")
+    assert route("查 112***2600").phone is None
+
+
+def test_query_card_has_one_field_per_line(tmp_path):
+    out, card = svc(tmp_path, FakeQueryDms()).run("7725550002", CTX)
+    t = text_of(card)
+    for line in ("**姓名**：李小红", "**工号**：2002", "**手机**：7725550002", "**状态**：在职", "**类型**：临时工"):
+        assert line in t.split("\n"), line
+    assert "　**" not in t and "**　" not in t                            # no bold next to a full-width space
+
+
+def test_a_mention_ending_in_1_never_merges_with_the_number():
+    for t in ("@_user_1 1121202600 a@gofo.com 重置", "@_user_1 1121202600 查", "@_user_11 112 120 2600 查询",
+              "@_user_1 添加 1121202600 LDJ-M88 driver"):
+        r = route(t)
+        assert r is not None and r.phone == "1121202600", t

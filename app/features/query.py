@@ -94,9 +94,14 @@ class QueryService:
         internal = kind == "internal"
         mold = {"0": "正式员工", "1": "临时工"}.get(str(detail.get("userMold", staff.mold)), "")
         status = STATUS_NAME.get(str(detail.get("status", staff.status)), "未知")
-        head = (f"**{'内部员工' if internal else '外部员工（司机）'}**　{detail.get('userName') or staff.name_masked}　工号 "
-                f"{staff.job_number or staff.user_no}\n"
-                f"**手机**：{detail.get('phoneNumber') or phone}　**状态**：{status}" + (f"　**类型**：{mold}" if internal and mold else ""))
+        lines = [f"**{'内部员工' if internal else '外部员工（司机）'}**",
+                 f"**姓名**：{detail.get('userName') or staff.name_masked}",
+                 f"**工号**：{staff.job_number or staff.user_no}",
+                 f"**手机**：{detail.get('phoneNumber') or phone}",
+                 f"**状态**：{status}"]
+        if internal and mold:
+            lines.append(f"**类型**：{mold}")
+        head = "\n".join(lines)
         body = f"**站点 / 组织与岗位**\n{self._fleet._current(detail)}"
         if internal:
             body += f"\n\n**菜单权限**\n{self._menus_text(staff.user_id_str)}"

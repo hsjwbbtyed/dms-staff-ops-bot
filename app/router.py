@@ -20,7 +20,11 @@ _MAILTO = re.compile(r"\[([^\]]*)\]\(mailto:[^)]*\)")
 _GRANT_WORD = re.compile(r"加权限|开权限|添加权限|分配权限|开通权限|菜单权限")
 # read-only; only when nothing else matched. A lone 查 counts ("查 1121202600", "查1121202600") but not inside a
 # word (检查 / 排查): no CJK character right before or after it.
-_QUERY_WORD = re.compile(r"查询|查看|查一下|(?<![\u4e00-\u9fff])查(?![\u4e00-\u9fff])|\bquery\b", re.I)
+_QUERY_WORD = re.compile(r"查询|查看|查一下|查找|查查|搜索|检索|看看|看下|(?<![\u4e00-\u9fff])[查搜](?![\u4e00-\u9fff])"
+                         r"|\b(?:query|select|search|find|lookup)\b", re.I)
+# "772 555 0001", "(772) 555-0001", "+1 772-555-0001" -> "7725550001" (11 digits with a leading 1 lose it, as in validate_phone)
+# the separators after a country code are only consumed when there really is a "1" / "+1" (never the space before the number)
+_SPACED_PHONE = re.compile(r"(?<![\d*])(?:\+?1[\s\-.]*)?\(?(\d{3})\)?[\s\-.]*(\d{3})[\s\-.]*(\d{4})(?!\d)")
 _MASKED = re.compile(r"\d[\d\-]*\*{2,}[\d\-]*\d")      # "112***2600": a number copied from a masked display
 _REMOVE_WORD = re.compile(r"移出|移除|去掉|删除|\bremove\b", re.I)   # reverse of 添加; checked first
 _ADD_WORD = re.compile(r"添加|加入|加角色|加岗位|分配角色|分配岗位")        # after _GRANT_WORD: "添加权限 …" is the menu feature
@@ -70,13 +74,17 @@ HELP = ("用法：\n"
         "加上 dry / 试运行 只预览不修改。")
 
 
+def _squash(s: str) -> str:
+    return _SPACED_PHONE.sub(lambda m: m.group(1) + m.group(2) + m.group(3), s)
+
+
 def route(text: str) -> Route | None:
     text = _MAILTO.sub(r"\1", text)
     m = _EMAIL.search(text)
     email = m.group().lower() if m else ""
     if m:                                   # keep the email's digits out of phone extraction
         text = text[:m.start()] + " " + text[m.end():]
-    t = strip_mentions(text)
+    t = _squash(strip_mentions(text))
     dry = "试运行" in t or bool(re.search(r"\bdry\b", t, re.I))
     g = _GRANT_WORD.search(t)
     if g:
@@ -112,7 +120,7 @@ def route(text: str) -> Route | None:
     reset = bool(_RESET_WORD.search(t))
     left = "离职" in t
     active = any(k in t for k in ("在职", "复职", "恢复"))
-    phone = extract_phone_digits(text)
+    phone = extract_phone_digits(t)                # t: mentions stripped first, then spaced numbers squashed
     if phone is None and email:
         # "1121202600shijie@gofo.com" (no space): the mailbox regex swallowed the phone. Only peel the
         # digits off when no other phone exists, so a real mailbox that starts with digits is never cut.
