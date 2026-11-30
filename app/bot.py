@@ -88,7 +88,7 @@ class StaffOpsBot:
             fcfg = self._fcfg(r.feature)
             if not fcfg.enabled:
                 return self.lark.reply(ctx.message_id, "该功能暂未开通。")
-            denied = check_access(fcfg, ctx.chat_id, ctx.requester)
+            denied = check_access(fcfg, ctx.chat_id, ctx.requester, self.cfg.bot_allowed_open_ids)
             if denied:
                 self.audit.log(feature=r.feature, event="denied", requester=ctx.requester,
                                chat_id=ctx.chat_id, message_id=ctx.message_id, detail=denied)
@@ -143,7 +143,7 @@ class StaffOpsBot:
             return toast("error", "未知操作")
         if clicker != value.get("requester"):
             return toast("error", "只有发起人本人可以确认。")
-        denied = check_access(self.cfg.reset, chat_id, clicker)
+        denied = check_access(self.cfg.reset, chat_id, clicker, self.cfg.bot_allowed_open_ids)
         if denied or not self.cfg.reset.enabled:
             return toast("error", denied or "该功能暂未开通。")
         key = f"{card_msg}:{value['uid']}"

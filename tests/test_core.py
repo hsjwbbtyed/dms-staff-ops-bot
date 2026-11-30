@@ -112,3 +112,21 @@ def test_login_provider_without_credentials_needs_human():
     from app.core.dms import LoginNeedsHuman, LoginTokenProvider
     with pytest.raises(LoginNeedsHuman):
         LoginTokenProvider("", "").get()
+
+
+def test_bot_wide_allowlist_is_fail_closed_and_case_insensitive():
+    from app.config import FeatureCfg
+    from app.core.security import check_access
+    f = FeatureCfg(True, True, ["oc_1"], [])                      # feature itself allows anyone in oc_1
+    assert check_access(f, "oc_1", "ou_x") is None                # no bot-wide list -> unchanged
+    assert check_access(f, "oc_1", "ou_x", ["ou_it"]) == "你没有使用该机器人的权限。"
+    assert check_access(f, "oc_1", "OU_IT", ["ou_it"]) is None
+    assert "尚未配置允许的群" in check_access(FeatureCfg(True, True, [], []), "oc_1", "ou_it", ["ou_it"])
+    f2 = FeatureCfg(True, True, ["oc_1"], ["ou_other"])           # feature list still applies on top
+    assert check_access(f2, "oc_1", "ou_it", ["ou_it"]) == "你没有使用该功能的权限。"
+
+
+def test_bot_allowed_open_ids_parsing(monkeypatch):
+    from app.config import Config
+    monkeypatch.setenv("BOT_ALLOWED_OPEN_IDS", " OU_A , ou_b ,,")
+    assert Config.from_env().bot_allowed_open_ids == ["ou_a", "ou_b"]

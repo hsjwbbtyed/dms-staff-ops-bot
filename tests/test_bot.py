@@ -117,3 +117,16 @@ def test_token_failure_note_to_owner_tells_how_to_get_a_new_token(tmp_path):
     out = b.reset._error(DmsAuthError(401, "expired"), {"feature": "reset_pwd", "requester": "ou_1",
                                                          "chat_id": "oc_1", "message_id": "om_1", "dry_run": False})
     assert "Authorization" in out.owner_note and "DMS_TOKEN" in out.owner_note and "GET_DMS_TOKEN" in out.owner_note
+
+
+def test_bot_wide_allowlist_blocks_everyone_else_before_touching_dms(tmp_path):
+    fake = FakeDms()
+    cfg = Config(status=FeatureCfg(True, False, ["oc_1"], []), reset=FeatureCfg(True, False, ["oc_1"], []),
+                 reset_email_domains=["gofo.com"], bot_allowed_open_ids=["ou_it_member"])
+    lark = FakeLark()
+    b = StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "a.db")), lark)
+    b._handle(CTX, "@_user_1 reset 7725550001 a@gofo.com")           # CTX requester is ou_1: not on the list
+    assert lark.replies == ["你没有使用该机器人的权限。"] and not [c for c in lark.sent if c[0] == "interactive"]
+    assert fake.resets == [] and fake.sends == []
+    b._handle(Ctx("ou_it_member", "oc_1", "om_2"), "@_user_1 reset 7725550001 a@gofo.com")
+    assert [c for c in lark.sent if c[0] == "interactive"]           # an allowed person gets the card
