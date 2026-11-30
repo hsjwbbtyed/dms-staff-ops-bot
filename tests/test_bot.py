@@ -20,10 +20,16 @@ def bot(tmp_path, fake, *, status_dry=False, reset_dry=False, change_phone_dry=F
     return b, lark
 
 
-def test_status_success_reacts_and_echoes(tmp_path):
-    b, lark = bot(tmp_path, FakeDms())
+def test_status_sends_a_card_first_and_writes_only_after_confirm(tmp_path):
+    fake = FakeDms()
+    b, lark = bot(tmp_path, fake)
     b._handle(CTX, "@_user_1 离职 7725550001")
-    assert lark.reactions == ["om_1"] and "已由「在职」改为「离职」" in lark.replies[0] and lark.owner == []
+    (kind, card), = lark.sent
+    assert kind == "interactive" and fake.updates == [] and lark.replies == []           # nothing written yet
+    value = card["elements"][1]["actions"][0]["value"]
+    assert (value["act"], value["to"]) == ("status", "1")
+    b._do_status("oc_1", "card1", "ou_1", value)
+    assert fake.detail["status"] == "1" and "已由「在职」改为「离职」" in lark.sent[-1][1]["text"] and lark.owner == []
 
 
 def test_not_found_replies_without_bothering_owner(tmp_path):
@@ -45,8 +51,8 @@ def test_feature_whitelist_is_separate(tmp_path):
     b.cfg.reset.allowed_chat_ids.append("oc_other")
     b._handle(CTX, "@_user_1 重置 7725550001")
     assert "未开通" in lark.replies[0] and fake.resets == []
-    b._handle(Ctx("ou_1", "oc_1", "om_2"), "@_user_1 离职 7725550001")      # status still allowed
-    assert lark.reactions == ["om_2"]
+    b._handle(Ctx("ou_1", "oc_1", "om_2"), "@_user_1 离职 7725550001")      # status still allowed: gets its card
+    assert [k for k, _ in lark.sent] == ["interactive"] and fake.updates == []
 
 
 def test_reset_flow_card_then_confirm(tmp_path):

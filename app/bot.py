@@ -28,6 +28,7 @@ from .features.menu_grant import MenuGrantService
 from .features.query import QueryService
 from .features.menu_grant import confirm_card as grant_card
 from .features.status import StatusService
+from .features.status import confirm_card as status_card
 from .router import (CHANGE_PHONE, CHANGE_PHONE_CONFIRM, FLEET, FLEET_REMOVE, GRANT, HELP_CMD, QUERY, STATUS, UNKNOWN,
                      Route, help_text, route)
 
@@ -223,8 +224,12 @@ class StaffOpsBot:
                 else:
                     self._deliver(out, ctx, r, what="加菜单权限")
             elif r.feature == STATUS:
-                out = self.status.run(r.phone, r.status, r.dry, ctx)
-                self._deliver(out, ctx, r)
+                out, plan = self.status.prepare(r.phone, r.status, ctx, r.dry, log_prepared=True)
+                if out.kind == CONFIRM and plan:
+                    self.lark.send(ctx.chat_id, "interactive",
+                                   status_card(plan, ctx, r.dry or self.cfg.status.dry_run, uuid.uuid4().hex))
+                else:
+                    self._deliver(out, ctx, r)
             elif r.feature == CHANGE_PHONE:
                 out, card = self.change_phone.start(r.phone, r.new_phone, ctx)
                 if card:
@@ -286,18 +291,19 @@ class StaffOpsBot:
         act = value.get("act")
         if act == CANCEL_ACT:
             return self._on_cancel(value, clicker, chat_id, card_msg, toast)
-        if act not in ("reset", "grant", "fleet", "fleet_rm"):
+        if act not in ("reset", "grant", "fleet", "fleet_rm", "status"):
             return toast("error", "未知操作")
         if clicker != value.get("requester"):
             return toast("error", "只有发起人本人可以确认。")
-        fcfg = {"grant": self.cfg.grant, "fleet": self.cfg.fleet, "fleet_rm": self.cfg.fleet}.get(act, self.cfg.reset)
+        fcfg = {"grant": self.cfg.grant, "fleet": self.cfg.fleet, "fleet_rm": self.cfg.fleet,
+                "status": self.cfg.status}.get(act, self.cfg.reset)
         denied = self._access(fcfg, chat_id, clicker)
         if denied or not fcfg.enabled:
             return toast("error", denied or "该功能暂未开通。")
         issued = float(value.get("ts") or 0)                 # a card without a timestamp predates this rule: expired
         if self.cfg.card_ttl_s > 0 and time.time() - issued > self.cfg.card_ttl_s:
             return toast("error", f"这张卡片已过期（超过 {max(1, self.cfg.card_ttl_s // 60)} 分钟），请重新发起。")
-        key = f"{card_msg}:{value.get('nonce') if act in ('grant', 'fleet', 'fleet_rm') else value['uid']}"
+        key = f"{card_msg}:{value.get('nonce') if act in ('grant', 'fleet', 'fleet_rm', 'status') else value['uid']}"
         with self._lock:
             if key in self._cancelled:
                 return toast("info", "这个请求已经取消，没有执行。")
@@ -305,12 +311,13 @@ class StaffOpsBot:
                 return toast("info", "已处理过，请勿重复点击。")
             self._done.add(key)
         # must answer within ~3s
-        job = {"grant": self._do_grant, "fleet": self._do_fleet, "fleet_rm": self._do_fleet}.get(act, self._do_reset)
+        job = {"grant": self._do_grant, "fleet": self._do_fleet, "fleet_rm": self._do_fleet,
+               "status": self._do_status}.get(act, self._do_reset)
         self._pool.submit(job, chat_id, card_msg, clicker, value)
         return toast("info", "处理中，结果稍后在群里通知。")
 
     _OF = {"reset": ("reset_pwd", "重置密码"), "grant": ("menu_grant", "批量加菜单权限"), "fleet": ("fleet_add", "添加组织/岗位"),
-           "fleet_rm": ("fleet_add", "移除岗位")}
+           "fleet_rm": ("fleet_add", "移除岗位"), "status": ("status", "改在职状态")}
 
     def _on_cancel(self, value: dict, clicker: str, chat_id: str, card_msg: str, toast) -> P2CardActionTriggerResponse:
         """The requester withdraws a request before confirming it: nothing is executed, the card is replaced."""
@@ -319,7 +326,8 @@ class StaffOpsBot:
             return toast("error", "未知操作")
         if clicker != value.get("requester"):
             return toast("error", "只有发起人本人可以取消。")
-        fcfg = {"grant": self.cfg.grant, "fleet": self.cfg.fleet, "fleet_rm": self.cfg.fleet}.get(of, self.cfg.reset)
+        fcfg = {"grant": self.cfg.grant, "fleet": self.cfg.fleet, "fleet_rm": self.cfg.fleet,
+                "status": self.cfg.status}.get(of, self.cfg.reset)
         denied = self._access(fcfg, chat_id, clicker)
         if denied or not fcfg.enabled:
             return toast("error", denied or "该功能暂未开通。")
@@ -334,6 +342,18 @@ class StaffOpsBot:
         self.audit.log(feature=feature, event="cancelled", requester=clicker, chat_id=chat_id, message_id=card_msg)
         return P2CardActionTriggerResponse({"toast": {"type": "info", "content": "已取消，没有做任何修改。"},
                                             "card": {"type": "raw", "data": cancelled_card(f"**{name}**")}})
+
+    def _do_status(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
+        ctx = Ctx(requester, chat_id, card_msg)
+        try:
+            out = self.status.execute(value["uid"], value.get("phone", ""), value["to"], bool(value.get("dry")), ctx)
+        except Exception:  # noqa: BLE001
+            log.exception("status change failed")
+            out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "status execute raised, see log")
+        self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> {out.text}'})
+        if out.kind == ESCALATE:
+            self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：改在职状态\n"
+                               f"{self.lark.who(requester, chat_id)}")
 
     def _do_fleet(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
         ctx = Ctx(requester, chat_id, card_msg)
