@@ -15,17 +15,31 @@ DETAIL = {"userId": 1, "userMold": "0", "userNo": "1", "userName": "A B", "phone
 class FakeDms:
     """Stateful fake of the external-staff DMS endpoints (shapes from a real HAR)."""
 
-    def __init__(self, records=1, status="0", update_works=True, phone="7725550001", internal=None):
+    def __init__(self, records=1, status="0", update_works=True, phone="7725550001", internal=None,
+                 extra_external=None):
         # internal: list of dicts {jobNumber, userIdStr, status, email, phone}
+        # extra_external: list of dicts {userIdStr, userNo, phone, status} returned by a phone
+        #                 search that doesn't match `phone` (e.g. a duplicate-number check)
         self.internal = internal or []
+        self.extra_external = extra_external or []
         self.detail = dict(DETAIL, status=status, phoneNumber=phone)
         self.records, self.update_works = records, update_works
         self.updates, self.resets, self.sends, self.calls = [], [], [], 0
+        self.sms_captchas, self.phone_updates = [], []
 
     def handler(self, req: httpx.Request):
         self.calls += 1
         path = req.url.path
         if path.endswith("/externalStaffUserPage/desensitize"):
+            body = json.loads(req.content)
+            wanted = body.get("phoneNumber", "")
+            extra = [e for e in self.extra_external if not wanted or e["phone"] == wanted]
+            if extra:
+                recs = [{"userIdStr": e["userIdStr"], "userNo": e["userNo"], "userName": "*** Lee",
+                         "phoneNumber": e["phone"][:3] + "***" + e["phone"][-4:],
+                         "groupNames": "G", "postName": "Driver", "status": e.get("status", "0")}
+                        for e in extra]
+                return httpx.Response(200, json={"code": 200, "data": {"records": recs}})
             recs = [{"userIdStr": f"E{i}", "userNo": "1", "userName": "*** Hill", "phoneNumber": "772***0001",
                      "groupNames": "G", "postName": "Driver", "status": self.detail["status"]}
                     for i in range(self.records)]
@@ -45,18 +59,29 @@ class FakeDms:
                 if i["userIdStr"] == uid:
                     return httpx.Response(200, json={"code": 200, "data": dict(
                         DETAIL, userId=9, userNo="9", status=i["status"], email=i["email"], phoneNumber=i["phone"])})
+            for e in self.extra_external:
+                if e["userIdStr"] == uid:
+                    return httpx.Response(200, json={"code": 200, "data": dict(
+                        DETAIL, userId=e["userNo"], userNo=e["userNo"], status=e.get("status", "0"),
+                        phoneNumber=e["phone"])})
             return httpx.Response(200, json={"code": 200, "data": self.detail})
         if path.endswith("/externalStaffUserUpdate"):
             body = json.loads(req.content)
             self.updates.append(body)
             if self.update_works:
                 self.detail["status"] = body["status"]
+                if "phoneCaptcha" in body:
+                    self.phone_updates.append(body)
+                    self.detail["phoneNumber"] = body["phoneNumber"]
             return httpx.Response(200, json={"code": 200, "data": True})
         if "/resetPwd/" in path:
             self.resets.append(path.rsplit("/", 1)[-1])
             return httpx.Response(200, json={"code": 200, "data": None})
         if path.endswith("/sendUserPwd"):
             self.sends.append(json.loads(req.content))
+            return httpx.Response(200, json={"code": 200, "data": None})
+        if path.endswith("/sms/sendSmsCaptcha"):
+            self.sms_captchas.append(json.loads(req.content))
             return httpx.Response(200, json={"code": 200, "data": None})
         return httpx.Response(404)
 

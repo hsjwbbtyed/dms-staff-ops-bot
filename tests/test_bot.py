@@ -10,9 +10,10 @@ from tests.helpers import FakeDms, FakeLark
 CTX = Ctx("ou_1", "oc_1", "om_1")
 
 
-def bot(tmp_path, fake, *, status_dry=False, reset_dry=False):
+def bot(tmp_path, fake, *, status_dry=False, reset_dry=False, change_phone_dry=False):
     cfg = Config(status=FeatureCfg(True, status_dry, ["oc_1"], []),
-                 reset=FeatureCfg(True, reset_dry, ["oc_1"], []), reset_email_domains=["gofo.com"])
+                 reset=FeatureCfg(True, reset_dry, ["oc_1"], []),
+                 change_phone=FeatureCfg(True, change_phone_dry, ["oc_1"], []), reset_email_domains=["gofo.com"])
     lark = FakeLark()
     b = StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "a.db")), lark)
     b.reset.dms.find_internal_email_by_employee_no = lambda no: "me@gofo.com"
@@ -109,6 +110,47 @@ def test_reset_without_dry_keyword_still_really_resets_when_dry_run_off(tmp_path
     assert value["dry"] is False
     b._do_reset("oc_1", "om_card", "ou_1", value)
     assert fake.sends == [{"email": "a@gofo.com", "userId": "E0"}]
+
+
+def test_change_phone_end_to_end_two_messages(tmp_path):
+    fake = FakeDms()
+    b, lark = bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 7725550001 改手机号 3015237486")
+    assert fake.sms_captchas == [{"appid": "web", "areaCode": "+1", "phone": "3015237486"}]
+    assert "验证码已发送" in lark.replies[-1]
+    b._handle(Ctx("ou_1", "oc_1", "om_2"), "@_user_1 验证码 1481")
+    assert "7725550001" in lark.replies[-1] and "3015237486" in lark.replies[-1]
+    assert fake.phone_updates and fake.phone_updates[0]["phoneCaptcha"] == "1481"
+    assert lark.reactions == ["om_1", "om_2"]      # sms-sent and the final confirm both react
+
+
+def test_change_phone_duplicate_number_sends_card_not_sms(tmp_path):
+    fake = FakeDms(extra_external=[{"userIdStr": "E9", "userNo": "9", "phone": "3015237486", "status": "0"}])
+    b, lark = bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 7725550001 改手机号 3015237486")
+    assert fake.sms_captchas == []
+    (msg_type, card), = lark.sent
+    assert msg_type == "interactive" and card["header"]["title"]["content"] == "改手机号 - 无法修改"
+    assert lark.replies == []
+
+
+def test_change_phone_missing_new_number(tmp_path):
+    b, lark = bot(tmp_path, FakeDms())
+    b._handle(CTX, "@_user_1 7725550001 改手机号")
+    assert "没有识别到新手机号" in lark.replies[0]
+
+
+def test_change_phone_confirm_without_pending(tmp_path):
+    b, lark = bot(tmp_path, FakeDms())
+    b._handle(CTX, "@_user_1 验证码 1481")
+    assert "没有待确认" in lark.replies[0]
+
+
+def test_change_phone_dry_run_sends_no_sms(tmp_path):
+    fake = FakeDms()
+    b, lark = bot(tmp_path, fake, change_phone_dry=True)
+    b._handle(CTX, "@_user_1 7725550001 改手机号 3015237486")
+    assert fake.sms_captchas == [] and "试运行" in lark.replies[0]
 
 
 def test_token_failure_note_to_owner_tells_how_to_get_a_new_token(tmp_path):

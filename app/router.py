@@ -8,6 +8,7 @@ from .core.dms import ACTIVE, EXTERNAL, INTERNAL, LEFT
 from .core.security import extract_phone_digits, strip_mentions
 
 STATUS, RESET = "status", "reset_pwd"
+CHANGE_PHONE, CHANGE_PHONE_CONFIRM = "change_phone", "change_phone_confirm"
 
 # Taken from the raw text BEFORE mentions are stripped (strip_mentions would eat "@domain").
 _EMAIL = re.compile(r"[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+")
@@ -16,6 +17,8 @@ _EMAIL = re.compile(r"[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+")
 # what the user typed/sees, so only the visible text is ever parsed.
 _MAILTO = re.compile(r"\[([^\]]*)\]\(mailto:[^)]*\)")
 _RESET_WORD = re.compile(r"重置|重设|\breset(?:\s*(?:password|pwd))?\b|\bresetpwd\b", re.I)
+_CHANGE_PHONE_WORD = re.compile(r"改手机号")
+_CAPTCHA_WORD = re.compile(r"验证码|captcha", re.I)
 
 
 @dataclass(frozen=True)
@@ -26,6 +29,8 @@ class Route:
     dry: bool = False
     kind_hint: str | None = None  # reset: force EXTERNAL / INTERNAL
     email: str = ""              # reset: destination mailbox typed in the command (lower-cased), "" = none
+    new_phone: str | None = None  # change_phone: raw digits of the new number
+    captcha: str = ""             # change_phone_confirm: the SMS code the requester typed back
 
 
 HELP = ("用法：\n"
@@ -33,6 +38,8 @@ HELP = ("用法：\n"
         "· @我 重置 <手机号>：重置密码（可加 内部/外部 指定类型），新密码发到你登记的邮箱\n"
         "· @我 重置 <手机号> <邮箱>：重置外部员工密码并发到指定邮箱\n"
         "  重置 也可写成 重置密码 / 密码重置 / 重设 / reset / reset password（大小写、空格不敏感，手机号与邮箱顺序不限）\n"
+        "· @我 <旧手机号> 改手机号 <新手机号>：修改司机（外部员工）手机号，验证码会发到新手机号\n"
+        "  收到验证码后回复：验证码 <验证码> 完成修改\n"
         "加上 dry / 试运行 只预览不修改。")
 
 
@@ -43,6 +50,15 @@ def route(text: str) -> Route | None:
     if m:                                   # keep the email's digits out of phone extraction
         text = text[:m.start()] + " " + text[m.end():]
     t = strip_mentions(text)
+    cap_m = _CAPTCHA_WORD.search(t)
+    if cap_m:
+        code_m = re.search(r"\d{3,8}", t)
+        return Route(CHANGE_PHONE_CONFIRM, None, captcha=code_m.group() if code_m else "")
+    cp_m = _CHANGE_PHONE_WORD.search(t)
+    if cp_m:
+        before, after = t[:cp_m.start()], t[cp_m.end():]
+        dry = "试运行" in t or bool(re.search(r"\bdry\b", t, re.I))
+        return Route(CHANGE_PHONE, extract_phone_digits(before), dry=dry, new_phone=extract_phone_digits(after))
     reset = bool(_RESET_WORD.search(t))
     left = "离职" in t
     active = any(k in t for k in ("在职", "复职", "恢复"))

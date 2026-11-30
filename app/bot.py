@@ -18,9 +18,10 @@ from .core.dms import STATUS_NAME, DmsClient
 from .core.lark import Lark
 from .core.outcome import CONFIRM, DONE, ESCALATE, NOOP, TOKEN_HELP, Ctx, Outcome
 from .core.security import RateLimiter, check_access, mask_phone, validate_phone
+from .features.change_phone import ChangePhoneService
 from .features.reset_pwd import ResetService, confirm_card
 from .features.status import StatusService
-from .router import HELP, STATUS, Route, route
+from .router import CHANGE_PHONE, CHANGE_PHONE_CONFIRM, HELP, STATUS, Route, route
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +37,7 @@ class StaffOpsBot:
                                   employee_no_of=self.lark.employee_no,
                                   profile_email_of=self.lark.profile_email,
                                   email_map=cfg.reset_email_map)
+        self.change_phone = ChangePhoneService(dms, audit, dry_run=cfg.change_phone.dry_run)
         audit.identify = getattr(self.lark, "identity", None)
         self.limiter = RateLimiter(cfg.rate_limit_count, cfg.rate_limit_window_s)
         self._pool = ThreadPoolExecutor(max_workers=4)
@@ -44,7 +46,11 @@ class StaffOpsBot:
         self._lock = threading.Lock()
 
     def _fcfg(self, feature: str) -> FeatureCfg:
-        return self.cfg.status if feature == STATUS else self.cfg.reset
+        if feature == STATUS:
+            return self.cfg.status
+        if feature in (CHANGE_PHONE, CHANGE_PHONE_CONFIRM):
+            return self.cfg.change_phone
+        return self.cfg.reset
 
     # ------------------------------------------------------------------ message event
     def on_message(self, data) -> None:
@@ -93,8 +99,10 @@ class StaffOpsBot:
                 self.audit.log(feature=r.feature, event="denied", requester=ctx.requester,
                                chat_id=ctx.chat_id, message_id=ctx.message_id, detail=denied)
                 return self.lark.reply(ctx.message_id, denied)
-            if not r.phone:
+            if r.feature != CHANGE_PHONE_CONFIRM and not r.phone:
                 return self.lark.reply(ctx.message_id, "没有识别到手机号。\n" + HELP)
+            if r.feature == CHANGE_PHONE and not r.new_phone:
+                return self.lark.reply(ctx.message_id, "没有识别到新手机号。\n" + HELP)
             if not self.limiter.allow(ctx.requester):
                 self.audit.log(feature=r.feature, event="rate_limited", requester=ctx.requester,
                                chat_id=ctx.chat_id, message_id=ctx.message_id)
@@ -103,6 +111,15 @@ class StaffOpsBot:
             if r.feature == STATUS:
                 out = self.status.run(r.phone, r.status, r.dry, ctx)
                 self._deliver(out, ctx, r)
+            elif r.feature == CHANGE_PHONE:
+                out, card = self.change_phone.start(r.phone, r.new_phone, ctx)
+                if card:
+                    self.lark.send(ctx.chat_id, "interactive", card)
+                else:
+                    self._deliver(out, ctx, r, what="改手机号")
+            elif r.feature == CHANGE_PHONE_CONFIRM:
+                out = self.change_phone.confirm(r.captcha, ctx)
+                self._deliver(out, ctx, r, what="改手机号")
             else:
                 if r.email:
                     bad = self.reset.check_target_email(r.email, r.phone, ctx)

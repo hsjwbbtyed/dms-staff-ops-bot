@@ -73,6 +73,16 @@
 | `STATUS_DRY_RUN` | 默认 `true`，只预览不写 |
 | `STATUS_ALLOWED_CHAT_IDS` / `STATUS_ALLOWED_OPEN_IDS` | 同上，独立于重置功能的白名单 |
 
+## 4b. 改手机号功能（仅外部员工 / 司机）
+
+| 变量 | 说明 |
+|---|---|
+| `CHANGE_PHONE_ENABLED` | 默认 `true` |
+| `CHANGE_PHONE_DRY_RUN` | `true` 只预览，不发验证码、不写 DMS；`false` 真改。默认 `true`，上线前确认 |
+| `CHANGE_PHONE_ALLOWED_CHAT_IDS` / `CHANGE_PHONE_ALLOWED_OPEN_IDS` | 同上，独立于其他功能的白名单 |
+
+指令：`<旧手机号> 改手机号 <新手机号>`，再回复 `验证码 <验证码>` 完成。DMS 要求短信验证码（发到新手机号，机器人读不到），所以是两条消息；验证码请求 10 分钟内有效，过期需重新发起第一步。新手机号已被其他外部员工占用时，回一张信息卡片说明无法修改，不发验证码。
+
 ## 5. 通用
 
 | 变量 | 默认 | 说明 |
