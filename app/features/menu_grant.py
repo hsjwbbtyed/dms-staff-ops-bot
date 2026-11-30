@@ -190,11 +190,15 @@ class MenuGrantService:
             elif any(w.user_id_str == found[0].user_id_str for w in ok):
                 problems.append(f"{tag}：与前面的号码是同一个人，已合并")
             else:
+                uid = found[0].user_id or int(detail.get("userId") or 0)      # search record first (HAR-verified)
+                if not uid:
+                    problems.append(f"{tag}：取不到用户 ID，请人工处理")
+                    continue
                 ok.append(TempWorker(
-                    user_id=int(detail["userId"]), user_id_str=found[0].user_id_str, user_no=found[0].user_no,
+                    user_id=uid, user_id_str=found[0].user_id_str, user_no=found[0].user_no,
                     name_masked=found[0].name_masked, status=ACTIVE,
                     groups=tuple(x.strip() for x in found[0].group_names.split(",") if x.strip()),
-                    phone=phone, mold=str(detail.get("userMold", ""))))
+                    phone=phone, mold=found[0].mold or str(detail.get("userMold", ""))))
         return Plan(target, tuple(ok), (), 0, tuple(problems))
 
     def _resolve_menu(self, rest: str, base: dict) -> tuple[tuple[tuple[int, str], dict] | None, Outcome | None]:

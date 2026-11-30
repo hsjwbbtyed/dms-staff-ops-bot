@@ -73,6 +73,8 @@ class Staff:
     post_name: str
     status: str
     job_number: str = ""
+    user_id: int = 0      # numeric id, from the search record (userBindMenu needs it); 0 = not given
+    mold: str = ""        # userMold from the search record: "1" 临时工, "0" 正式员工
 
 
 TEMP_WORKER = "1"             # userMold value of 临时工
@@ -280,7 +282,8 @@ class DmsClient:
         return Staff(kind=kind, user_id_str=r["userIdStr"], user_no=str(r.get("userNo", "")),
                      name_masked=r.get("userName") or "", phone_masked=r.get("phoneNumber") or "",
                      group_names=r.get("groupNames") or "", post_name=r.get("postName") or "",
-                     status=str(r.get("status", "")), job_number=r.get("jobNumber") or "")
+                     status=str(r.get("status", "")), job_number=r.get("jobNumber") or "",
+                     user_id=int(r.get("userId") or 0), mold=str(r.get("userMold", "")))
 
     def search_external_by_phone(self, phone: str) -> list[Staff]:
         body = self._call("POST", "/bas-baseapi/pc/user-info/externalStaffUserPage/desensitize",

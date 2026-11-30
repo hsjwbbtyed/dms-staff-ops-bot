@@ -61,13 +61,12 @@ class FakeMenuDms:
         body = json.loads(req.content) if req.content else {}
         if path.endswith("/internalStaffUserPage/desensitize") and body.get("phoneNumber"):
             rows = [{"userIdStr": u["idstr"], "userNo": u["no"], "userName": "李**", "groupNames": u["groups"],
-                     "status": u["status"], "userMold": u["mold"]}
+                     "status": u["status"], "userMold": u["mold"], "userId": int(u["no"])}
                     for u in self.people if u["phone"] == body["phoneNumber"]]
             return ok({"records": rows, "total": len(rows)})
         if path.endswith("/getUserDetail"):
             u = next(u for u in self.people if u["idstr"] == body["userIdStr"])
-            return ok({"userId": int(u["no"]), "phoneNumber": u.get("detail_phone", u["phone"]),
-                       "status": u["status"], "userMold": u["mold"]})
+            return ok({"phoneNumber": u.get("detail_phone", u["phone"]), "status": u["status"]})
         if path.endswith("/internalStaffUserPage/desensitize"):
             self.searches.append(body)
             assert body["userType"] == "00" and body["userMold"] == "1" and body["groupId"] == 14
