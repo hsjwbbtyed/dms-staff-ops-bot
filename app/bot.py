@@ -6,6 +6,7 @@ import logging
 import re
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 import lark_oapi as lark
@@ -20,8 +21,10 @@ from .core.outcome import CONFIRM, DONE, ESCALATE, NOOP, TOKEN_HELP, Ctx, Outcom
 from .core.security import RateLimiter, check_access, mask_phone, validate_phone
 from .features.change_phone import ChangePhoneService
 from .features.reset_pwd import ResetService, confirm_card
+from .features.menu_grant import MenuGrantService
+from .features.menu_grant import confirm_card as grant_card
 from .features.status import StatusService
-from .router import CHANGE_PHONE, CHANGE_PHONE_CONFIRM, HELP, STATUS, Route, route
+from .router import CHANGE_PHONE, CHANGE_PHONE_CONFIRM, GRANT, HELP, STATUS, Route, route
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +40,7 @@ class StaffOpsBot:
                                   employee_no_of=self.lark.employee_no,
                                   profile_email_of=self.lark.profile_email,
                                   email_map=cfg.reset_email_map)
+        self.grant = MenuGrantService(dms, audit, cfg.grant.dry_run)
         self.change_phone = ChangePhoneService(dms, audit, dry_run=cfg.change_phone.dry_run)
         audit.identify = getattr(self.lark, "identity", None)
         self.limiter = RateLimiter(cfg.rate_limit_count, cfg.rate_limit_window_s)
@@ -48,6 +52,8 @@ class StaffOpsBot:
     def _fcfg(self, feature: str) -> FeatureCfg:
         if feature == STATUS:
             return self.cfg.status
+        if feature == GRANT:
+            return self.cfg.grant
         if feature in (CHANGE_PHONE, CHANGE_PHONE_CONFIRM):
             return self.cfg.change_phone
         return self.cfg.reset
@@ -99,7 +105,7 @@ class StaffOpsBot:
                 self.audit.log(feature=r.feature, event="denied", requester=ctx.requester,
                                chat_id=ctx.chat_id, message_id=ctx.message_id, detail=denied)
                 return self.lark.reply(ctx.message_id, denied)
-            if r.feature != CHANGE_PHONE_CONFIRM and not r.phone:
+            if r.feature not in (GRANT, CHANGE_PHONE_CONFIRM) and not r.phone:
                 return self.lark.reply(ctx.message_id, "没有识别到手机号。\n" + HELP)
             if r.feature == CHANGE_PHONE and not r.new_phone:
                 return self.lark.reply(ctx.message_id, "没有识别到新手机号。\n" + HELP)
@@ -108,7 +114,14 @@ class StaffOpsBot:
                                chat_id=ctx.chat_id, message_id=ctx.message_id)
                 return self.lark.reply(ctx.message_id, "操作过于频繁，请稍后再试。")
 
-            if r.feature == STATUS:
+            if r.feature == GRANT:
+                out, plan = self.grant.prepare(r.site, r.rest, ctx, r.dry)
+                if out.kind == CONFIRM and plan:
+                    card = grant_card(plan, ctx, r.dry or self.cfg.grant.dry_run, uuid.uuid4().hex)
+                    self.lark.send(ctx.chat_id, "interactive", card)
+                else:
+                    self._deliver(out, ctx, r, what="加菜单权限")
+            elif r.feature == STATUS:
                 out = self.status.run(r.phone, r.status, r.dry, ctx)
                 self._deliver(out, ctx, r)
             elif r.feature == CHANGE_PHONE:
@@ -156,20 +169,35 @@ class StaffOpsBot:
         def toast(kind: str, text: str) -> P2CardActionTriggerResponse:
             return P2CardActionTriggerResponse({"toast": {"type": kind, "content": text}})
 
-        if value.get("act") != "reset":
+        act = value.get("act")
+        if act not in ("reset", "grant"):
             return toast("error", "未知操作")
         if clicker != value.get("requester"):
             return toast("error", "只有发起人本人可以确认。")
-        denied = check_access(self.cfg.reset, chat_id, clicker, self.cfg.bot_allowed_open_ids)
-        if denied or not self.cfg.reset.enabled:
+        fcfg = self.cfg.grant if act == "grant" else self.cfg.reset
+        denied = check_access(fcfg, chat_id, clicker, self.cfg.bot_allowed_open_ids)
+        if denied or not fcfg.enabled:
             return toast("error", denied or "该功能暂未开通。")
-        key = f"{card_msg}:{value['uid']}"
+        key = f"{card_msg}:{value.get('nonce') if act == 'grant' else value['uid']}"
         with self._lock:
             if key in self._done:
                 return toast("info", "已处理过，请勿重复点击。")
             self._done.add(key)
-        self._pool.submit(self._do_reset, chat_id, card_msg, clicker, value)   # must answer within ~3s
+        # must answer within ~3s
+        self._pool.submit(self._do_grant if act == "grant" else self._do_reset, chat_id, card_msg, clicker, value)
         return toast("info", "处理中，结果稍后在群里通知。")
+
+    def _do_grant(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
+        ctx = Ctx(requester, chat_id, card_msg)
+        try:
+            out = self.grant.execute(int(value["gid"]), int(value["st"]), int(value["mid"]), bool(value.get("dry")), ctx)
+        except Exception:  # noqa: BLE001
+            log.exception("grant failed")
+            out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "grant execute raised, see log")
+        self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> {out.text}'})
+        if out.kind == ESCALATE:
+            self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：批量加菜单权限\n"
+                               f"{self.lark.who(requester, chat_id)}")
 
     def _do_reset(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
         ctx = Ctx(requester, chat_id, card_msg)

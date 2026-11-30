@@ -7,6 +7,7 @@ Lark 群机器人：在群里 @ 它，完成 DMS 员工的日常运维操作。�
 | 在职状态 | `@bot 离职 <手机号>` / `@bot 在职 <手机号>` | 仅外部员工；已是目标状态则不改 |
 | 重置密码 | `@bot 重置 <手机号>` / `@bot 重置 <手机号> <邮箱>` | 外部、内部员工；需点确认卡片。可加 `内部` / `外部` 指定类型 |
 | 改手机号 | `@bot <旧手机号> 改手机号 <新手机号>`，再回复 `验证码 <验证码>` | 仅外部员工（司机）；DMS 要求短信验证码，分两条消息完成，见下 |
+| 批量加菜单权限 | `@bot 加权限 <站点> <菜单系统> <菜单名>` | 内部员工里的**单站点临时工**；追加权限；需点确认卡片 |
 
 所有指令可加 `dry` 或 `试运行`：只预览，不写入。完整环境变量清单见 [`docs/CONFIG.md`](docs/CONFIG.md)；token 怎么拿见 [`docs/GET_DMS_TOKEN.md`](docs/GET_DMS_TOKEN.md)；踩过的坑与上线检查清单见 [`docs/PITFALLS.md`](docs/PITFALLS.md)。
 
@@ -20,10 +21,19 @@ Lark 群机器人：在群里 @ 它，完成 DMS 员工的日常运维操作。�
 | 重置外部员工密码，新密码发到**指定邮箱** | `重置 <手机号> <邮箱>` 或 `reset <手机号> <邮箱>` | `@bot reset 1121202600 name@gofo.com` |
 | 重置内部员工密码（`INTERNAL_ENABLED=true` 才可用） | `重置 内部 <手机号>` | `@bot 重置 内部 7725550001` |
 | 改在职状态 | `离职 <手机号>` / `在职 <手机号>`（`复职`、`恢复` 同 `在职`） | `@bot 离职 7725550001` |
+| 给站点的临时工批量加菜单权限 | `加权限 <站点> <菜单系统> <菜单名>` | `@bot 加权限 DFW01 站点PDA 站点签入` |
 | 只预览不修改 | 任意指令后加 `dry` 或 `试运行` | `@bot 重置 1121202600 dry` |
 
 **重置的触发词**（任选其一，大小写、空格不敏感）：`重置`、`重置密码`、`密码重置`、`重设`、`重设密码`、`reset`、`reset password`、`reset pwd`、`resetpwd`。
 **手机号与邮箱的顺序不限**，也容忍两者之间没有空格（`1121202600name@gofo.com` 会被拆开）。邮箱统一转小写。
+
+**批量加菜单权限（`加权限`）**
+- 触发词：`加权限`、`开权限`、`添加权限`、`分配权限`、`开通权限`、`菜单权限`。
+- `站点` = DMS 里的**所属组织**，如 `DFW01`（不区分大小写，必须完全一致，找不到会提示相近的）。`菜单系统` = DMS 菜单分配页的系统，如 `站点PDA`、`Sort-PDA`、`Hub PDA`。`菜单名` 在该系统的菜单树里查；重名时写路径，如 `入库/集包签入`（机器人会列出所有重名的完整路径）。
+- 对象：内部员工里 `用户类型 = 临时工`、**在职**、且所属组织**只有这一个站点**的人。所属组织里还有别的站点的临时工，只在卡片和结果里**列出来，不修改**，请人工确认。离职的忽略。
+- 动作：追加（不删已有权限）。写入内容与在 DMS 页面勾选该菜单时一致：该菜单 + 它的所有子菜单 + 它的所有上级；已经有的人跳过。
+- 流程：先发确认卡片（站点、菜单、人数、名单、多站点名单），发起人点确认后才写入；写入时会重新读取，以点击时的数据为准。每人写入前先记审计（`menu_grant`），写入后回读校验；单个失败不影响其他人，失败的列在结果里并私信 owner；连续 5 人失败则中止。一次最多 200 人，超过拒绝。
+- 建议配置 `GRANT_ALLOWED_OPEN_IDS`，只让少数人能发放权限。
 
 **指定邮箱的规则**
 - 仅对**外部员工**生效；内部员工的新密码由 DMS 发到系统里已存的邮箱，指令里的邮箱不起作用。
@@ -70,7 +80,7 @@ app/
   router.py             关键词 → 功能（新增功能只需在此加一条路由）
   bot.py                Lark 事件、确认卡片回调、异常转 owner
   core/                 共用：dms.py（请求 / 登录 / 保活）、lark.py、security.py、audit.py、outcome.py
-  features/             status.py（在职状态）、reset_pwd.py（重置密码）、change_phone.py（改手机号）
+  features/             status.py（在职状态）、reset_pwd.py（重置密码）、change_phone.py（改手机号）、menu_grant.py（批量加菜单权限）
 tests/                  单测，DMS 响应格式取自真实 HAR
 app/oplog.py            查看操作日志：python -m app.oplog 50
 ```
@@ -90,6 +100,12 @@ app/oplog.py            查看操作日志：python -m app.oplog 50
 | 发短信验证码（改手机号用） | `POST /bas-baseapi/web/sms/sendSmsCaptcha {appid:"web",areaCode,phone}`，发到**新**手机号 | HAR 已验证 |
 | 重置密码（外部） | `GET .../resetPwd/{userIdStr}` 然后 `POST .../sendUserPwd {email,userId}` | 来自旧版抓包 |
 | 重置密码（内部） | `GET .../resetPwd/{userIdStr}`，返回 `{userId, type:"1"}`；DMS 对短时间重复请求返回 `1100020 请求频繁` | HAR 已验证（发信行为待实测） |
+
+| 所属组织列表（站点名 → groupId） | `GET /bas-baseapi/pc/auth-group/getActiveAuthGroupDropBox` | HAR 已验证 |
+| 按所属组织、用户类型筛内部员工 | 同搜索内部员工，加 `groupId`、`userMold:"1"`（临时工），`pageNum`/`pageSize` 翻页 | HAR 已验证（`pageSize` 取 50 未验证，只抓到 10） |
+| 菜单系统 / 菜单树 | `GET /base/menu/getMenuSystemType`、`GET /base/menu/getTreeList/{systemType}` | HAR 已验证 |
+| 用户已有菜单 | `POST /bas-baseapi/pc/user-info/getUserBindMenu {userIdStr}` | HAR 已验证（只抓到空数组，有数据时的格式是推测的，已做容错） |
+| 追加菜单权限 | `POST /bas-baseapi/pc/user-info/userBindMenu {list:[{menuId,userId,systemType,parentNode?}],userIdStr}` | HAR 已验证；追加语义由你确认 |
 
 改状态时保存前后各读一次详情，确认状态确实变了。
 
@@ -132,7 +148,7 @@ sqlite3 audit.db "select ts,feature,event,target_user_no,detail from audit order
 
 | 变量 | 说明 |
 |---|---|
-| `STATUS_*` / `RESET_*` / `CHANGE_PHONE_*` | 各功能的 `ENABLED`、`DRY_RUN`（默认 true）、`ALLOWED_CHAT_IDS`、`ALLOWED_OPEN_IDS`（空 = 群内任何人） |
+| `STATUS_*` / `RESET_*` / `CHANGE_PHONE_*` / `GRANT_*` | 各功能的 `ENABLED`、`DRY_RUN`（默认 true）、`ALLOWED_CHAT_IDS`、`ALLOWED_OPEN_IDS`（空 = 群内任何人） |
 | `RESET_EMAIL_DOMAINS` | 重置密码时，为提问人查到的邮箱必须属于这些域名 |
 | `INTERNAL_ENABLED` | 是否允许重置**内部员工**密码（默认 `false`）。按提问人工号查邮箱不受此开关影响 |
 | `DMS_RATE_LIMIT_WAIT_S` | 重置时遇到 DMS 限流（1100020）会等待该秒数（默认 30）后自动重试 1 次；仍被限流才回复「请稍后再试」。抓包显示间隔约 23 秒后可成功，准确窗口未知 |

@@ -49,6 +49,7 @@ class Config:
     audit_db_path: str = "audit.db"
     status: FeatureCfg = field(default_factory=FeatureCfg)
     reset: FeatureCfg = field(default_factory=FeatureCfg)
+    grant: FeatureCfg = field(default_factory=FeatureCfg)
     change_phone: FeatureCfg = field(default_factory=FeatureCfg)
     reset_email_domains: list[str] = field(default_factory=list)
     # open_id -> work mailbox, maintained by admins (RESET_EMAIL_MAP=ou_x=a@gofo.com,ou_y=b@gofo.com).
@@ -79,6 +80,7 @@ class Config:
             audit_db_path=os.getenv("AUDIT_DB_PATH", "audit.db"),
             status=FeatureCfg.from_env("STATUS"),
             reset=FeatureCfg.from_env("RESET"),
+            grant=FeatureCfg.from_env("GRANT"),
             change_phone=FeatureCfg.from_env("CHANGE_PHONE"),
             reset_email_domains=[d.lower() for d in _csv("RESET_EMAIL_DOMAINS")],
             bot_allowed_open_ids=[i.lower() for i in _csv("BOT_ALLOWED_OPEN_IDS")],
