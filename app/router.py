@@ -26,8 +26,11 @@ _QUERY_WORD = re.compile(r"查询|查看|查一下|查找|查查|搜索|检索|�
 # the separators after a country code are only consumed when there really is a "1" / "+1" (never the space before the number)
 _SPACED_PHONE = re.compile(r"(?<![\d*])(?:\+?1[\s\-.]*)?\(?(\d{3})\)?[\s\-.]*(\d{3})[\s\-.]*(\d{4})(?!\d)")
 _MASKED = re.compile(r"\d[\d\-]*\*{2,}[\d\-]*\d")      # "112***2600": a number copied from a masked display
-_REMOVE_WORD = re.compile(r"移出|移除|去掉|删除|\bremove\b", re.I)   # reverse of 添加; checked first
-_ADD_WORD = re.compile(r"添加|加入|加角色|加岗位|分配角色|分配岗位")        # after _GRANT_WORD: "添加权限 …" is the menu feature
+_CJK_NO = r"(?<![\u4e00-\u9fff]){}(?![\u4e00-\u9fff])"                 # a lone character, not inside a word
+_REMOVE_WORD = re.compile(r"移出|移除|去掉|删除|删掉|移走|撤掉|" + _CJK_NO.format("删") + r"|\b(?:remove|delete)\b",
+                          re.I)                                          # reverse of 添加; checked first
+_FILLER = {"权限", "角色", "岗位", "职位", "站点", "车队", "组织", "一个", "的", "给", "把", "为"}   # words people add around a command
+_ADD_WORD = re.compile(r"添加|加入|新增|增加|新加|追加|加角色|加岗位|分配角色|分配岗位|" + _CJK_NO.format("加"))        # after _GRANT_WORD: "添加权限 …" is the menu feature
 _RESET_WORD = re.compile(r"重置|重设|\breset(?:\s*(?:password|pwd))?\b|\bresetpwd\b", re.I)
 _CHANGE_PHONE_WORD = re.compile(r"改手机号")
 _CAPTCHA_WORD = re.compile(r"验证码|captcha", re.I)
@@ -109,14 +112,14 @@ def route(text: str) -> Route | None:
         ws = re.sub(r"[,，、;；]", " ", ws).split()
         phones = tuple(dict.fromkeys(d for w in ws if (d := _phone_word(w))))
         return Route(FLEET_REMOVE, phones[0] if phones else None, dry=dry, phones=phones,
-                     words=tuple(w for w in ws if not _phone_word(w)))
+                     words=tuple(w for w in ws if not _phone_word(w) and w not in _FILLER))
     a = _ADD_WORD.search(t)
     if a:                                         # "添加 <手机号> LDJ-M88 Driver", any order
         ws = re.sub(r"试运行|\bdry\b", " ", t[:a.start()] + " " + t[a.end():], flags=re.I)
         ws = re.sub(r"[,，、;；]", " ", ws).split()
         phones = tuple(dict.fromkeys(d for w in ws if (d := _phone_word(w))))
         return Route(FLEET, phones[0] if phones else None, dry=dry, phones=phones,
-                     words=tuple(w for w in ws if not _phone_word(w)))
+                     words=tuple(w for w in ws if not _phone_word(w) and w not in _FILLER))
     reset = bool(_RESET_WORD.search(t))
     left = "离职" in t
     active = any(k in t for k in ("在职", "复职", "恢复"))

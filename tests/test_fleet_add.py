@@ -384,3 +384,24 @@ def test_post_may_be_a_unique_part_of_the_name(tmp_path, monkeypatch):
     out, plan = s.prepare("7725550001", ("TEST-DSP", "manager"), CTX)
     assert out.kind == INVALID and plan is None and "DSP Manager" in out.text and "DSP Financial Manager" in out.text
     assert s.prepare("7725550001", ("LDJ-M88", "pilot"), CTX)[0].kind == NOTFOUND                  # nothing matches
+
+
+def test_more_words_for_add_and_remove_and_filler_words():
+    for w in ("新增", "增加", "新加", "追加", "添加", "加入", "加", "加角色", "加岗位", "分配角色"):
+        r = route(f"@_user_1 {w} 7725550001 LDJ-M88 driver")
+        assert (r.feature, r.phone) == (FLEET, "7725550001") and sorted(r.words) == ["LDJ-M88", "driver"], w
+    for w in ("移除", "移出", "去掉", "删除", "删掉", "移走", "撤掉", "删", "remove", "delete", "Delete"):
+        r = route(f"@_user_1 {w} 7725550001 LDJ-M88 driver")
+        assert (r.feature, r.phone) == (FLEET_REMOVE, "7725550001"), w
+    # the message that used to get only the help text
+    r = route("@_user_1 512-548-2731 新增 dsp owner AUS02-DOM")
+    assert (r.feature, r.phone, r.words) == (FLEET, "5125482731", ("dsp", "owner", "AUS02-DOM"))
+    # filler words people put around a command are dropped; group/post words are untouched
+    r = route("@_user_1 给 7725550001 新增 岗位 LDJ-M88 的 DSP Owner")
+    assert r.feature == FLEET and r.words == ("LDJ-M88", "DSP", "Owner")
+    r = route("@_user_1 新增权限 7725550001 TEST-DSP DSP Owner")                   # not the menu feature's word
+    assert r.feature == FLEET and r.words == ("权限", "TEST-DSP", "DSP", "Owner") or r.words == ("TEST-DSP", "DSP", "Owner")
+    # unchanged neighbours: the lone 加 is not 加权限 / 加班, and the menu feature keeps its words
+    assert route("@_user_1 加权限 站点PDA 站点签入 7725550001").feature == GRANT
+    assert route("@_user_1 加班 7725550001") is None or route("@_user_1 加班 7725550001").feature != FLEET
+    assert route("@_user_1 查 7725550001").feature == "query" and route("@_user_1 重置 7725550001").feature == "reset_pwd"
