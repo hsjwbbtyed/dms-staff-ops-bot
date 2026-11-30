@@ -75,6 +75,9 @@ class Staff:
     job_number: str = ""
 
 
+TEMP_WORKER = "1"             # userMold value of 临时工
+
+
 @dataclass(frozen=True)
 class Group:
     """所属组织 (e.g. DFW01 = groupId 14)."""
@@ -91,9 +94,10 @@ class TempWorker:
     name_masked: str
     status: str
     groups: tuple[str, ...]     # all 所属组织 names of this person
+    phone: str = ""             # only filled when found by phone number
+    mold: str = TEMP_WORKER     # userMold: "1" 临时工, "0" 正式员工
 
 
-TEMP_WORKER = "1"             # userMold value of 临时工
 PAGE_SIZE, MAX_PAGES = 50, 40
 
 

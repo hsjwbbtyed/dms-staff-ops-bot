@@ -40,6 +40,14 @@ class FakeMenuDms:
             worker(4, ["DFW01"], mold="0"), worker(5, ["DFW01"])]
         self.have = {k: set(v) for k, v in (have or {}).items()}      # userIdStr -> menuIds
         self.fail_for, self.binds, self.searches = set(fail_for), [], []
+        self.people = [   # internal staff found by phone: a 正式员工, a 临时工, a 离职, a phone mismatch
+            {"idstr": "P1", "no": "2001", "phone": "7725550001", "groups": "DFW01,AUS01", "status": "0", "mold": "0"},
+            {"idstr": "P2", "no": "2002", "phone": "7725550002", "groups": "LBB01", "status": "0", "mold": "1"},
+            {"idstr": "P3", "no": "2003", "phone": "7725550003", "groups": "LBB01", "status": "1", "mold": "1"},
+            {"idstr": "P4", "no": "2004", "phone": "7725550004", "groups": "LBB01", "status": "0", "mold": "1",
+             "detail_phone": "9999999999"},
+            {"idstr": "P5", "no": "2005", "phone": "7725550005", "groups": "X", "status": "0", "mold": "1"},
+            {"idstr": "P6", "no": "2006", "phone": "7725550005", "groups": "Y", "status": "0", "mold": "1"}]
 
     def handler(self, req: httpx.Request):
         path = req.url.path
@@ -51,6 +59,15 @@ class FakeMenuDms:
         if "/getTreeList/" in path:
             return ok(TREE if path.endswith("/4") else [])
         body = json.loads(req.content) if req.content else {}
+        if path.endswith("/internalStaffUserPage/desensitize") and body.get("phoneNumber"):
+            rows = [{"userIdStr": u["idstr"], "userNo": u["no"], "userName": "李**", "groupNames": u["groups"],
+                     "status": u["status"], "userMold": u["mold"]}
+                    for u in self.people if u["phone"] == body["phoneNumber"]]
+            return ok({"records": rows, "total": len(rows)})
+        if path.endswith("/getUserDetail"):
+            u = next(u for u in self.people if u["idstr"] == body["userIdStr"])
+            return ok({"userId": int(u["no"]), "phoneNumber": u.get("detail_phone", u["phone"]),
+                       "status": u["status"], "userMold": u["mold"]})
         if path.endswith("/internalStaffUserPage/desensitize"):
             self.searches.append(body)
             assert body["userType"] == "00" and body["userMold"] == "1" and body["groupId"] == 14
@@ -229,3 +246,67 @@ def test_bot_wide_allowlist_blocks_grant_message_and_click(tmp_path):
     resp = b.on_card(_click(value))
     b._pool.shutdown(wait=True)
     assert "没有使用" in resp.toast.content and fake.binds == []
+
+
+PHONES = ("7725550001", "7725550002", "7725550003", "7725550004", "7725550005", "7725550009", "123")
+
+
+def test_router_parses_phone_list():
+    # separators: space / comma / Chinese comma; dashes inside a number are fine; duplicates are dropped
+    r = route("@_user_1 加权限 站点PDA 站点签入 7725550001, 772-555-0002，7725550003 7725550001")
+    assert (r.feature, r.site, r.rest) == (GRANT, "", "站点PDA 站点签入")
+    assert r.phones == ("7725550001", "7725550002", "7725550003")
+    r = route("@_user_1 加权限 站点PDA 站点签入 7725550001 7725550002 17725550003 7725550003 dry")
+    assert (r.site, r.rest, r.dry) == ("", "站点PDA 站点签入", True)
+    assert r.phones == ("7725550001", "7725550002", "7725550003")
+    r = route("@_user_1 加权限 Hub PDA 入库/站点签入 (772)-555-0001")
+    assert r.phones == ("7725550001",) and r.rest == "Hub PDA 入库/站点签入"
+    assert route("@_user_1 加权限 DFW01 站点PDA 站点签入").phones == ()       # site mode unchanged
+
+
+def test_phone_mode_classifies_every_number(tmp_path):
+    s, _ = svc(tmp_path, FakeMenuDms())
+    out, plan = s.prepare("", "站点PDA 站点签入", CTX, phones=PHONES)
+    assert out.kind == CONFIRM and plan.target.group is None
+    assert [w.user_no for w in plan.single] == ["2001", "2002"]       # 正式员工 is allowed when named by phone
+    assert [w.mold for w in plan.single] == ["0", "1"]
+    text = " | ".join(plan.problems)
+    for needle in ("772***0003：已离职", "772***0004：详情里的手机号与查询不一致", "772***0005：匹配到 2 个员工",
+                   "772***0009：内部员工里查不到", "123：不是 10 位手机号"):
+        assert needle in text, needle
+
+
+def test_phone_mode_execute_writes_only_verified_people_and_reports_rest(tmp_path):
+    fake = FakeMenuDms()
+    s, db = svc(tmp_path, fake)
+    out = s.execute(None, 4, 16790, False, CTX, PHONES)
+    assert out.kind == DONE and "已新增 2 人" in out.text and "5 个号码未处理" in out.text
+    assert [b["userIdStr"] for b in fake.binds] == ["P1", "P2"]
+    assert fake.binds[0]["list"][0] == {"menuId": 16790, "userId": 2001, "systemType": 4, "parentNode": 16789}
+    assert fake.searches == []                       # never went through the site/group search
+    rows = sqlite3.connect(db).execute("select phone_masked from audit where event='ok'").fetchall()
+    assert rows == [("772***0001",), ("772***0002",)]
+
+
+def test_phone_mode_nobody_valid_and_too_many(tmp_path):
+    s, _ = svc(tmp_path, FakeMenuDms())
+    out, plan = s.prepare("", "站点PDA 站点签入", CTX, phones=("7725550009",))
+    assert out.kind == NOTFOUND and plan is None and "查不到" in out.text
+    out, _ = s.prepare("", "站点PDA 站点签入", CTX, phones=tuple(f"77255{i:05d}" for i in range(51)))
+    assert out.kind == INVALID and "最多 50" in out.text
+    assert s.prepare("", "", CTX, phones=("7725550001",))[0].kind == INVALID      # no menu given
+
+
+def test_bot_phone_flow_card_and_click(tmp_path):
+    fake = FakeMenuDms()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 加权限 站点PDA 站点签入 7725550001 7725550002 7725550009")
+    (msg_type, card), = lark.sent
+    body = card["elements"][0]["text"]["content"]
+    assert msg_type == "interactive" and fake.binds == [] and "按手机号指定" in body and "未处理" in body
+    value = card["elements"][1]["actions"][0]["value"]
+    assert value["gid"] is None and value["phones"] == ["7725550001", "7725550002", "7725550009"]
+    assert "处理中" in b.on_card(_click(value)).toast.content
+    b._pool.shutdown(wait=True)
+    assert [x["userIdStr"] for x in fake.binds] == ["P1", "P2"]
+    assert b.on_card(_click(value, who="ou_evil")).toast.content.startswith("只有发起人")

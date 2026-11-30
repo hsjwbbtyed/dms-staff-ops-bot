@@ -22,6 +22,16 @@ _CHANGE_PHONE_WORD = re.compile(r"改手机号")
 _CAPTCHA_WORD = re.compile(r"验证码|captcha", re.I)
 
 
+def _phone_word(w: str) -> str | None:
+    """A whitespace-separated word that is a phone number (10 digits, or 11 with a leading 1 which is dropped): its digits."""
+    if not re.fullmatch(r"\+?[\d\-().]{10,16}", w):
+        return None
+    d = re.sub(r"\D", "", w)
+    if len(d) == 11 and d[0] == "1":              # US country code, same rule as validate_phone
+        d = d[1:]
+    return d if len(d) == 10 else None
+
+
 @dataclass(frozen=True)
 class Route:
     feature: str
@@ -32,6 +42,7 @@ class Route:
     email: str = ""              # reset: destination mailbox typed in the command (lower-cased), "" = none
     site: str = ""               # grant: 所属组织 name, e.g. DFW01
     rest: str = ""               # grant: "<菜单系统> <菜单名>", resolved by the feature against DMS
+    phones: tuple[str, ...] = ()  # grant: phone numbers given instead of a site (raw digits, in order, de-duplicated)
     new_phone: str | None = None  # change_phone: raw digits of the new number
     captcha: str = ""             # change_phone_confirm: the SMS code the requester typed back
 
@@ -42,6 +53,7 @@ HELP = ("用法：\n"
         "· @我 重置 <手机号> <邮箱>：重置外部员工密码并发到指定邮箱\n"
         "  重置 也可写成 重置密码 / 密码重置 / 重设 / reset / reset password（大小写、空格不敏感，手机号与邮箱顺序不限）\n"
         "· @我 加权限 <站点> <菜单系统> <菜单名>：给该站点的单站点临时工批量加菜单权限（如 加权限 DFW01 站点PDA 站点签入）\n"
+        "· @我 加权限 <菜单系统> <菜单名> <手机号> <手机号>…：给指定手机号的内部员工加菜单权限（手机号用空格或逗号隔开）\n"
         "· @我 <旧手机号> 改手机号 <新手机号>：修改司机（外部员工）手机号，验证码会发到新手机号\n"
         "  收到验证码后回复：验证码 <验证码> 完成修改\n"
         "加上 dry / 试运行 只预览不修改。")
@@ -58,6 +70,11 @@ def route(text: str) -> Route | None:
     g = _GRANT_WORD.search(t)
     if g:
         words = re.sub(r"试运行|\bdry\b", " ", t[:g.start()] + " " + t[g.end():], flags=re.I).split()
+        words = [w for w in re.sub(r"[,，、;；]", " ", " ".join(words)).split()]
+        phones = tuple(dict.fromkeys(d for w in words if (d := _phone_word(w))))
+        if phones:                                # "加权限 站点PDA 站点签入 7725550001 7725550002"
+            rest = " ".join(w for w in words if not _phone_word(w))
+            return Route(GRANT, None, dry=dry, rest=rest, phones=phones)
         return Route(GRANT, None, dry=dry, site=words[0] if words else "", rest=" ".join(words[1:]))
     cap_m = _CAPTCHA_WORD.search(t)
     if cap_m:

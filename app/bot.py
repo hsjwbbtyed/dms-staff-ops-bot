@@ -115,9 +115,9 @@ class StaffOpsBot:
                 return self.lark.reply(ctx.message_id, "操作过于频繁，请稍后再试。")
 
             if r.feature == GRANT:
-                out, plan = self.grant.prepare(r.site, r.rest, ctx, r.dry)
+                out, plan = self.grant.prepare(r.site, r.rest, ctx, r.dry, r.phones)
                 if out.kind == CONFIRM and plan:
-                    card = grant_card(plan, ctx, r.dry or self.cfg.grant.dry_run, uuid.uuid4().hex)
+                    card = grant_card(plan, ctx, r.dry or self.cfg.grant.dry_run, uuid.uuid4().hex, r.phones)
                     self.lark.send(ctx.chat_id, "interactive", card)
                 else:
                     self._deliver(out, ctx, r, what="加菜单权限")
@@ -190,7 +190,8 @@ class StaffOpsBot:
     def _do_grant(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
         ctx = Ctx(requester, chat_id, card_msg)
         try:
-            out = self.grant.execute(int(value["gid"]), int(value["st"]), int(value["mid"]), bool(value.get("dry")), ctx)
+            out = self.grant.execute(int(value["gid"]) if value.get("gid") is not None else None, int(value["st"]),
+                                    int(value["mid"]), bool(value.get("dry")), ctx, tuple(value.get("phones") or ()))
         except Exception:  # noqa: BLE001
             log.exception("grant failed")
             out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "grant execute raised, see log")

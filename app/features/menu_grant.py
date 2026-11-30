@@ -7,6 +7,8 @@ Command: `加权限 <站点> <菜单系统> <菜单名或路径>`, e.g. `加权�
 Targets: internal staff with userMold == 临时工, active, whose 所属组织 is ONLY that site. Temp workers that also
 belong to other sites are listed for a human, never touched. Permissions are APPENDED (userBindMenu), the
 chosen node + its sub-menus + its ancestors, exactly what ticking the node in the DMS tree sends.
+Or, instead of a site, a list of phone numbers: `加权限 <菜单系统> <菜单名> <手机号> <手机号>…` -> exactly those
+internal staff (active, phone verified against the detail record; temp worker or not, the card shows which).
 Two steps like reset: prepare() -> confirm card -> execute() (re-reads everything, so the card may be stale).
 """
 from __future__ import annotations
@@ -16,11 +18,14 @@ import re
 from dataclasses import dataclass
 
 from ..core.audit import Audit
-from ..core.dms import (ACTIVE, DmsAuthError, DmsClient, DmsError, DmsRateLimited, Group, TempWorker)
+from ..core.dms import (ACTIVE, DmsAuthError, DmsClient, DmsError, DmsRateLimited, Group, TempWorker,
+                        same_phone)
+from ..core.security import mask_phone, validate_phone
 from ..core.outcome import CONFIRM, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, TOKEN_HELP, Ctx, Outcome
 
 log = logging.getLogger(__name__)
 FEATURE = "menu_grant"
+MAX_PHONES = 50             # phone-list mode: at most this many numbers per command
 MAX_TARGETS = 200            # refuse bigger batches: probably the wrong site
 MAX_CONSECUTIVE_FAILS = 5    # stop hammering DMS when it keeps failing
 SHOW = 20                    # people listed in a message
@@ -28,7 +33,9 @@ SHOW = 20                    # people listed in a message
 USAGE = ("用法：@我 加权限 <站点> <菜单系统> <菜单名>\n"
          "例：@我 加权限 DFW01 站点PDA 站点签入\n"
          "菜单名重复时写路径：入库/站点签入。站点 = DMS 里的所属组织，如 DFW01。\n"
-         "只给该站点的**单站点临时工**加；多站点的会列出来，不会修改。加 dry / 试运行 只预览。")
+         "只给该站点的**单站点临时工**加；多站点的会列出来，不会修改。\n"
+         "也可指定手机号：@我 加权限 站点PDA 站点签入 7725550001 7725550002（空格或逗号隔开，最多 50 个，内部员工）。\n"
+         "加 dry / 试运行 只预览。")
 
 
 def _norm(s: str) -> str:
@@ -37,7 +44,7 @@ def _norm(s: str) -> str:
 
 @dataclass(frozen=True)
 class Target:
-    group: Group
+    group: Group | None                     # None when targets were given as phone numbers
     system_type: int
     system_label: str
     menu_id: int
@@ -51,6 +58,7 @@ class Plan:
     single: tuple[TempWorker, ...]          # will get the permission
     multi: tuple[TempWorker, ...]           # also in other sites: listed only
     left: int                               # inactive (离职) temp workers, skipped
+    problems: tuple[str, ...] = ()          # phone mode: numbers that could not be used, with the reason
 
 
 def _walk(nodes: list[dict], path: tuple[str, ...] = (), ancestors: tuple[int, ...] = ()):
@@ -75,8 +83,17 @@ def _entries(node: dict, ancestors: tuple[int, ...]) -> tuple[tuple[int, int | N
     return tuple(out)
 
 
+def _label(t: Target) -> str:
+    return " · ".join(([t.group.name] if t.group else []) + [t.system_label, t.menu_path])
+
+
 def _people(ws: tuple[TempWorker, ...]) -> str:
-    rows = [f"· {w.user_no} {w.name_masked}（{'、'.join(w.groups)}）" for w in ws[:SHOW]]
+    def row(w: TempWorker) -> str:
+        who = f"{w.user_no} {w.name_masked}"
+        if w.phone:                                   # phone mode: say who it is, incl. 正式/临时
+            who += f" {mask_phone(w.phone)} {'临时工' if w.mold == '1' else '非临时工'}"
+        return f"· {who}（{'、'.join(w.groups)}）"
+    rows = [row(w) for w in ws[:SHOW]]
     if len(ws) > SHOW:
         rows.append(f"…等共 {len(ws)} 人")
     return "\n".join(rows)
@@ -142,25 +159,76 @@ class MenuGrantService:
         multi = tuple(w for w in active if w not in single)
         return Plan(target, single, multi, len(ws) - len(active))
 
+    def _classify_phones(self, target: Target, phones: tuple[str, ...]) -> Plan:
+        """Look every number up among internal staff. Only a unique, active, phone-verified match is a target."""
+        ok: list[TempWorker] = []
+        problems: list[str] = []
+        for raw in phones:
+            phone, err = validate_phone(raw)
+            if not phone:
+                problems.append(f"{raw}：不是 10 位手机号")
+                continue
+            tag = mask_phone(phone)
+            try:
+                found = self.dms.search_internal_by_phone(phone)
+                if not found:
+                    problems.append(f"{tag}：内部员工里查不到")
+                    continue
+                if len(found) > 1:
+                    problems.append(f"{tag}：匹配到 {len(found)} 个员工，请人工处理")
+                    continue
+                detail = self.dms.get_detail(found[0].user_id_str)
+            except DmsAuthError:
+                raise
+            except DmsError as e:                      # one bad lookup must not sink the rest
+                problems.append(f"{tag}：查询失败（{str(e)[:40]}）")
+                continue
+            if not same_phone(detail.get("phoneNumber", ""), phone):
+                problems.append(f"{tag}：详情里的手机号与查询不一致，请人工处理")
+            elif str(detail.get("status", "")) != ACTIVE:
+                problems.append(f"{tag}：已离职，未处理")
+            elif any(w.user_id_str == found[0].user_id_str for w in ok):
+                problems.append(f"{tag}：与前面的号码是同一个人，已合并")
+            else:
+                ok.append(TempWorker(
+                    user_id=int(detail["userId"]), user_id_str=found[0].user_id_str, user_no=found[0].user_no,
+                    name_masked=found[0].name_masked, status=ACTIVE,
+                    groups=tuple(x.strip() for x in found[0].group_names.split(",") if x.strip()),
+                    phone=phone, mold=str(detail.get("userMold", ""))))
+        return Plan(target, tuple(ok), (), 0, tuple(problems))
+
+    def _resolve_menu(self, rest: str, base: dict) -> tuple[tuple[tuple[int, str], dict] | None, Outcome | None]:
+        system, menu_text, bad = self._find_system(rest)
+        if bad:
+            return None, bad
+        menu, bad = self._find_menu(system, menu_text)
+        if bad:
+            self.audit.log(event="not_found", detail=f"menu={menu_text}", **base)
+            return None, bad
+        return (system, menu), None
+
     # ------------------------------------------------------------------ step 1
-    def prepare(self, site: str, rest: str, ctx: Ctx, dry: bool = False) -> tuple[Outcome, Plan | None]:
+    def prepare(self, site: str, rest: str, ctx: Ctx, dry: bool = False,
+                phones: tuple[str, ...] = ()) -> tuple[Outcome, Plan | None]:
         dry = dry or self.dry_run
         base = self._base(ctx, dry)
-        if not site or not rest.strip():
+        if not rest.strip() or not (site or phones):
             return Outcome(INVALID, USAGE), None
+        if len(phones) > MAX_PHONES:
+            return Outcome(INVALID, f"一次最多 {MAX_PHONES} 个手机号，你给了 {len(phones)} 个，请分批发。"), None
         try:
-            group, bad = self._find_group(site)
+            group = None
+            if not phones:
+                group, bad = self._find_group(site)
+                if bad:
+                    self.audit.log(event="not_found", detail=f"site={site}", **base)
+                    return bad, None
+            resolved, bad = self._resolve_menu(rest, base)
             if bad:
-                self.audit.log(event="not_found", detail=f"site={site}", **base)
                 return bad, None
-            system, menu_text, bad = self._find_system(rest)
-            if bad:
-                return bad, None
-            menu, bad = self._find_menu(system, menu_text)
-            if bad:
-                self.audit.log(event="not_found", detail=f"menu={menu_text}", **base)
-                return bad, None
-            plan = self._classify(self._target(group, system, menu))
+            system, menu = resolved
+            target = self._target(group, system, menu)
+            plan = self._classify_phones(target, phones) if phones else self._classify(target)
         except DmsAuthError as e:
             return self._auth(e, base), None
         except DmsError as e:
@@ -168,15 +236,19 @@ class MenuGrantService:
             self.audit.log(event="dms_error", detail=str(e), **base)
             return Outcome(ESCALATE, "DMS 调用失败，已转人工处理。", str(e)), None
         t = plan.target
-        label = f"{t.group.name} · {t.system_label} · {t.menu_path}"
+        label = _label(t)
         if len(plan.single) > MAX_TARGETS:
             self.audit.log(event="too_many", detail=f"{label} n={len(plan.single)}", **base)
             return Outcome(INVALID, f"{t.group.name} 有 {len(plan.single)} 个单站点临时工，超过一次最多 {MAX_TARGETS} 人，"
                                     "站点可能写错了，请核对。"), None
         if not plan.single:
             extra = f"\n多站点临时工 {len(plan.multi)} 人（未处理）：\n{_people(plan.multi)}" if plan.multi else ""
-            return Outcome(NOTFOUND, f"{label}：{t.group.name} 没有可处理的单站点在职临时工。{extra}"), None
-        self.audit.log(event="prepared", detail=f"{label} single={len(plan.single)} multi={len(plan.multi)}", **base)
+            if plan.problems:
+                extra += "\n未处理的号码：\n" + "\n".join(f"· {p}" for p in plan.problems)
+            why = "没有可处理的手机号" if phones else f"{t.group.name} 没有可处理的单站点在职临时工"
+            return Outcome(NOTFOUND, f"{label}：{why}。{extra}"), None
+        self.audit.log(event="prepared", detail=f"{label} single={len(plan.single)} multi={len(plan.multi)} "
+                                                f"problems={len(plan.problems)}", **base)
         return Outcome(CONFIRM, label), plan
 
     def _auth(self, e: Exception, base: dict) -> Outcome:
@@ -184,31 +256,33 @@ class MenuGrantService:
         return Outcome(ESCALATE, "DMS 登录已失效，已通知管理员，请稍后再试。", f"DMS token 失效/无权限：{e}\n{TOKEN_HELP}")
 
     # ------------------------------------------------------------------ step 2
-    def execute(self, group_id: int, system_type: int, menu_id: int, dry: bool, ctx: Ctx) -> Outcome:
+    def execute(self, group_id: int | None, system_type: int, menu_id: int, dry: bool, ctx: Ctx,
+                phones: tuple[str, ...] = ()) -> Outcome:
         dry = dry or self.dry_run
         base = self._base(ctx, dry)
         try:
-            group = next((g for g in self.dms.list_groups() if g.group_id == group_id), None)
+            group = next((g for g in self.dms.list_groups() if g.group_id == group_id), None) if not phones else None
             system = next(((k, v) for k, v in self.dms.menu_systems() if k == system_type), None)
             hit = next(((n, p, a) for n, p, a in _walk(self.dms.menu_tree(system_type))
                         if int(n["menuId"]) == menu_id), None) if system else None
-            if not (group and system and hit):
+            if not ((group or phones) and system and hit):
                 return Outcome(NOTFOUND, "站点或菜单已不存在，请重新发起。")
-            plan = self._classify(self._target(group, system, {"node": hit[0], "path": "/".join(hit[1]), "anc": hit[2]}))
+            target = self._target(group, system, {"node": hit[0], "path": "/".join(hit[1]), "anc": hit[2]})
+            plan = self._classify_phones(target, phones) if phones else self._classify(target)
         except DmsAuthError as e:
             return self._auth(e, base)
         except DmsError as e:
             self.audit.log(event="dms_error", detail=str(e), **base)
             return Outcome(ESCALATE, "DMS 调用失败，已转人工处理。", str(e))
         t = plan.target
-        label = f"{t.group.name} · {t.system_label} · {t.menu_path}"
+        label = _label(t)
         if len(plan.single) > MAX_TARGETS:
             return Outcome(INVALID, f"单站点临时工 {len(plan.single)} 人，超过一次最多 {MAX_TARGETS} 人，已取消。")
-        detail = f"{t.group.name}/{t.system_label}/{t.menu_path} ({len(t.entries)} menus)"
+        detail = f"{t.group.name if t.group else 'phones'}/{t.system_label}/{t.menu_path} ({len(t.entries)} menus)"
         done, had, would, failed, abort = [], [], [], [], ""
         streak = 0
         for w in plan.single:
-            wb = dict(base, target_user_no=w.user_no)
+            wb = dict(base, target_user_no=w.user_no, phone=w.phone)
             try:
                 have = self.dms.user_menu_ids(w.user_id_str)
                 if have is not None and all(m in have for m, _ in t.entries):
@@ -254,7 +328,7 @@ class MenuGrantService:
 
     def _summary(self, plan: Plan, label: str, dry: bool, done, had, would, failed, abort, base, detail) -> Outcome:
         todo = len(plan.single) - len(done) - len(had) - len(would) - len(failed)
-        lines = [f"{label}（单站点临时工 {len(plan.single)} 人）"]
+        lines = [f"{label}（{'指定手机号' if plan.target.group is None else '单站点临时工'} {len(plan.single)} 人）"]
         if dry:
             lines.append(f"[试运行] 将新增 {len(would)} 人，已有该权限 {len(had)} 人，未写入 DMS。")
         else:
@@ -267,6 +341,8 @@ class MenuGrantService:
             lines.append(f"\n多站点临时工 {len(plan.multi)} 人，未修改，请人工确认：\n{_people(plan.multi)}")
         if plan.left:
             lines.append(f"离职临时工 {plan.left} 人已忽略。")
+        if plan.problems:
+            lines.append(f"\n以下 {len(plan.problems)} 个号码未处理：\n" + "\n".join(f"· {p}" for p in plan.problems[:SHOW]))
         text = "\n".join(lines)
         self._safe_log("summary", dict(base), f"{detail} ok={len(done)} had={len(had)} would={len(would)} "
                                               f"failed={len(failed)} multi={len(plan.multi)}")
@@ -277,13 +353,17 @@ class MenuGrantService:
         return Outcome(DONE if done else NOOP, text)
 
 
-def confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
+def confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str, phones: tuple[str, ...] = ()) -> dict:
     t = plan.target
-    body = (f"**站点**：{t.group.name}\n**菜单系统**：{t.system_label}\n**菜单**：{t.menu_path}"
+    who = "指定手机号的内部员工" if t.group is None else "单站点临时工"
+    body = (f"**对象**：{'按手机号指定' if t.group is None else '站点 ' + t.group.name}\n"
+            f"**菜单系统**：{t.system_label}\n**菜单**：{t.menu_path}"
             f"（含上下级共 {len(t.entries)} 项）\n\n"
-            f"**将新增权限的单站点临时工：{len(plan.single)} 人**\n{_people(plan.single)}")
+            f"**将新增权限的{who}：{len(plan.single)} 人**\n{_people(plan.single)}")
     if plan.multi:
         body += f"\n\n**多站点临时工 {len(plan.multi)} 人 —— 不会修改，请人工确认：**\n{_people(plan.multi)}"
+    if plan.problems:
+        body += f"\n\n**{len(plan.problems)} 个号码未处理：**\n" + "\n".join(f"· {p}" for p in plan.problems[:SHOW])
     tail = "追加权限，不会删除已有权限。点确认后才会写入。"
     if dry:
         tail = "**【试运行】点确认只预览，不会写入 DMS。**\n" + tail
@@ -294,5 +374,6 @@ def confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
                 {"tag": "action", "actions": [{
                     "tag": "button", "type": "danger",
                     "text": {"tag": "plain_text", "content": f"确认（{len(plan.single)} 人）"},
-                    "value": {"act": "grant", "requester": ctx.requester, "gid": t.group.group_id,
+                    "value": {"act": "grant", "requester": ctx.requester,
+                              "gid": t.group.group_id if t.group else None, "phones": list(phones),
                               "st": t.system_type, "mid": t.menu_id, "dry": dry, "nonce": nonce}}]}]}
