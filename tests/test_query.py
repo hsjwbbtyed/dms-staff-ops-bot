@@ -171,3 +171,19 @@ def test_bot_query_goes_through_whitelists(tmp_path):
     b, lark = _bot(tmp_path, FakeQueryDms(), chats=())                                # not whitelisted anywhere: refused
     b._handle(CTX, "@_user_1 查询 7725550001")
     assert "尚未配置允许的群" in lark.replies[-1] and lark.sent == []
+
+
+def test_lone_cha_is_a_query_word_but_not_inside_a_word():
+    for t in ("查 1121202600", "查1121202600", "@_user_1 查 1121202600", "1121202600 查"):
+        r = route(t)
+        assert (r.feature, r.phone) == (QUERY, "1121202600"), t
+    assert route("检查 1121202600") is None and route("排查1121202600") is None        # 查 inside a word
+    assert route("@_user_1 重置 1121202600").feature != QUERY
+
+
+def test_masked_number_is_not_taken_as_a_phone(tmp_path):
+    r = route("查112***2600")
+    assert r.feature == QUERY and r.phone is None                                        # not '2600'
+    b, lark = _bot(tmp_path, FakeQueryDms())
+    b._handle(CTX, "@_user_1 查112***2600")
+    assert "带 * 的脱敏号码不能用" in lark.replies[-1] and lark.sent == []

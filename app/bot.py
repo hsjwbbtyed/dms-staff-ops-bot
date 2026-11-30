@@ -165,7 +165,7 @@ class StaffOpsBot:
                                chat_id=ctx.chat_id, message_id=ctx.message_id, detail=denied)
                 return self.lark.reply(ctx.message_id, denied)
             if r.feature not in (GRANT, CHANGE_PHONE_CONFIRM) and not r.phone:
-                return self.lark.reply(ctx.message_id, "没有识别到手机号。\n" + HELP)
+                return self.lark.reply(ctx.message_id, "没有识别到手机号（带 * 的脱敏号码不能用，请发完整的号码）。\n" + HELP)
             if r.feature == CHANGE_PHONE and not r.new_phone:
                 return self.lark.reply(ctx.message_id, "没有识别到新手机号。\n" + HELP)
             if not self.limiter.allow(ctx.requester):

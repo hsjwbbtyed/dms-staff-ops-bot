@@ -18,7 +18,10 @@ _EMAIL = re.compile(r"[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+")
 # what the user typed/sees, so only the visible text is ever parsed.
 _MAILTO = re.compile(r"\[([^\]]*)\]\(mailto:[^)]*\)")
 _GRANT_WORD = re.compile(r"加权限|开权限|添加权限|分配权限|开通权限|菜单权限")
-_QUERY_WORD = re.compile(r"查询|查看|查一下|\bquery\b", re.I)    # read-only; only when nothing else matched
+# read-only; only when nothing else matched. A lone 查 counts ("查 1121202600", "查1121202600") but not inside a
+# word (检查 / 排查): no CJK character right before or after it.
+_QUERY_WORD = re.compile(r"查询|查看|查一下|(?<![\u4e00-\u9fff])查(?![\u4e00-\u9fff])|\bquery\b", re.I)
+_MASKED = re.compile(r"\d[\d\-]*\*{2,}[\d\-]*\d")      # "112***2600": a number copied from a masked display
 _REMOVE_WORD = re.compile(r"移出|移除|去掉|删除|\bremove\b", re.I)   # reverse of 添加; checked first
 _ADD_WORD = re.compile(r"添加|加入|加角色|加岗位|分配角色|分配岗位")        # after _GRANT_WORD: "添加权限 …" is the menu feature
 _RESET_WORD = re.compile(r"重置|重设|\breset(?:\s*(?:password|pwd))?\b|\bresetpwd\b", re.I)
@@ -122,5 +125,5 @@ def route(text: str) -> Route | None:
     if not reset and left != active:
         return Route(STATUS, phone, status=LEFT if left else ACTIVE, dry=dry)
     if not reset and not left and not active and _QUERY_WORD.search(t):
-        return Route(QUERY, phone)
+        return Route(QUERY, None if _MASKED.search(t) else phone)    # a masked number is not a phone number
     return None
