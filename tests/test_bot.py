@@ -172,3 +172,15 @@ def test_bot_wide_allowlist_blocks_everyone_else_before_touching_dms(tmp_path):
     assert fake.resets == [] and fake.sends == []
     b._handle(Ctx("ou_it_member", "oc_1", "om_2"), "@_user_1 reset 7725550001 a@gofo.com")
     assert [c for c in lark.sent if c[0] == "interactive"]           # an allowed person gets the card
+
+
+def test_bot_wide_allowlist_also_covers_change_phone(tmp_path):
+    fake = FakeDms()
+    cfg = Config(status=FeatureCfg(True, False, ["oc_1"], []), reset=FeatureCfg(True, False, ["oc_1"], []),
+                 change_phone=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=["ou_it_member"])
+    lark = FakeLark()
+    b = StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "a.db")), lark)
+    b._handle(CTX, "@_user_1 改手机号 7725550001 改为 7725550002")       # requester ou_1 is not on the list
+    b._handle(CTX, "@_user_1 验证码 123456")
+    assert lark.replies == ["你没有使用该机器人的权限。", "你没有使用该机器人的权限。"]
+    assert fake.resets == [] and fake.sends == []
