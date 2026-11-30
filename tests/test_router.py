@@ -1,4 +1,4 @@
-from app.router import RESET, STATUS, route
+from app.router import CHANGE_PHONE, CHANGE_PHONE_CONFIRM, RESET, STATUS, route
 
 
 def test_status_routes():
@@ -69,6 +69,33 @@ def test_phone_glued_to_email_without_space():
 def test_mailbox_starting_with_digits_is_not_cut_when_phone_exists():
     r = route("@_user_1 reset 1121202600 12345678abc@gofo.com")
     assert (r.phone, r.email) == ("1121202600", "12345678abc@gofo.com")
+
+
+def test_change_phone_routes_basic_and_formatted():
+    r = route("@_user_1 7725550001 改手机号 3015237486")
+    assert (r.feature, r.phone, r.new_phone, r.dry) == (CHANGE_PHONE, "7725550001", "3015237486", False)
+    r = route("@_user_1 (772)-555-0001 改手机号 (301) 523-7486 dry")
+    assert (r.feature, r.phone, r.new_phone, r.dry) == (CHANGE_PHONE, "7725550001", "3015237486", True)
+    assert route("@_user_1 772-555-0001改手机号301-523-7486").new_phone == "3015237486"
+
+
+def test_change_phone_missing_numbers_still_routes():
+    r = route("@_user_1 改手机号 3015237486")
+    assert (r.feature, r.phone, r.new_phone) == (CHANGE_PHONE, None, "3015237486")
+    r = route("@_user_1 7725550001 改手机号")
+    assert (r.feature, r.phone, r.new_phone) == (CHANGE_PHONE, "7725550001", None)
+
+
+def test_change_phone_confirm_routes_captcha():
+    r = route("@_user_1 验证码 1481")
+    assert (r.feature, r.captcha) == (CHANGE_PHONE_CONFIRM, "1481")
+    assert route("@_user_1 captcha1481").captcha == "1481"
+    assert route("@_user_1 验证码1234").captcha == "1234"
+
+
+def test_change_phone_not_confused_with_reset_or_status():
+    assert route("@_user_1 重置 7725550001").feature == RESET
+    assert route("@_user_1 离职 7725550001").feature == STATUS
 
 
 def test_mailto_link_only_visible_text_is_parsed():

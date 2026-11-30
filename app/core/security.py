@@ -9,7 +9,7 @@ from collections import defaultdict, deque
 from ..config import FeatureCfg
 
 _MENTION = re.compile(r"@_user_\d+|@\S+")
-_PHONE = re.compile(r"\+?\d[\d\s\-()]{2,18}\d")
+PHONE_RE = re.compile(r"\+?\d[\d\s\-()]{2,18}\d")
 
 
 def strip_mentions(text: str) -> str:
@@ -18,7 +18,7 @@ def strip_mentions(text: str) -> str:
 
 def extract_phone_digits(text: str) -> str | None:
     """First digit run in the message (raw, not validated)."""
-    m = _PHONE.search(strip_mentions(text))
+    m = PHONE_RE.search(strip_mentions(text))
     return re.sub(r"\D", "", m.group()) if m else None
 
 

@@ -6,6 +6,7 @@ Lark 群机器人：在群里 @ 它，完成 DMS 员工的日常运维操作。�
 |---|---|---|
 | 在职状态 | `@bot 离职 <手机号>` / `@bot 在职 <手机号>` | 仅外部员工；已是目标状态则不改 |
 | 重置密码 | `@bot 重置 <手机号>` / `@bot 重置 <手机号> <邮箱>` | 外部、内部员工；需点确认卡片。可加 `内部` / `外部` 指定类型 |
+| 改手机号 | `@bot <旧手机号> 改手机号 <新手机号>`，再回复 `验证码 <验证码>` | 仅外部员工（司机）；DMS 要求短信验证码，分两条消息完成，见下 |
 | 批量加菜单权限 | `@bot 加权限 <站点> <菜单系统> <菜单名>` | 内部员工里的**单站点临时工**；追加权限；需点确认卡片 |
 
 所有指令可加 `dry` 或 `试运行`：只预览，不写入。完整环境变量清单见 [`docs/CONFIG.md`](docs/CONFIG.md)；token 怎么拿见 [`docs/GET_DMS_TOKEN.md`](docs/GET_DMS_TOKEN.md)；踩过的坑与上线检查清单见 [`docs/PITFALLS.md`](docs/PITFALLS.md)。
@@ -41,6 +42,14 @@ Lark 群机器人：在群里 @ 它，完成 DMS 员工的日常运维操作。�
 - 飞书会把“手机号 邮箱”自动识别成链接，机器人只解析你看得见的文字，忽略隐藏的链接目标。
 - 不带邮箱时，邮箱按下面“重置密码的邮箱规则”解析。
 
+**改手机号（仅外部员工 / 司机 tab）**
+- 指令：`<旧手机号> 改手机号 <新手机号>`，空格、`-`、括号都会被忽略，顺序固定（旧号在前）。
+- DMS 的修改弹窗要求短信验证码：点保存前会先调 `sendSmsCaptcha` 把验证码发到**新手机号**，保存时把验证码一起传回去（抓包验证）。机器人读不到发到司机手机上的短信，所以分两步：
+  1. 发送上面的指令：机器人按旧手机号找到该司机（须在职、仅外部员工），核对新手机号**没有被其他员工占用**（占用会回一张“无法修改”的信息卡片，不会往下走），然后让 DMS 把验证码发到新手机号，回复提示你向司机要验证码。
+  2. 拿到验证码后回复：`验证码 <验证码>`（如 `验证码 1481`），机器人用它完成修改并核对新手机号已生效。
+  验证码请求 10 分钟内有效（`PENDING_TTL_S`），过期需从第 1 步重新发起。
+- 加 `dry` / `试运行` 只预览（不发验证码、不写 DMS）。
+
 ## 行为
 
 **输入校验（不调 DMS）**：手机号须为 10 位（11 位且首位为 1 会去掉 1），只校验长度；不合格直接回复原因。
@@ -71,12 +80,12 @@ app/
   router.py             关键词 → 功能（新增功能只需在此加一条路由）
   bot.py                Lark 事件、确认卡片回调、异常转 owner
   core/                 共用：dms.py（请求 / 登录 / 保活）、lark.py、security.py、audit.py、outcome.py
-  features/             status.py（在职状态）、reset_pwd.py（重置密码）、menu_grant.py（批量加菜单权限）
-tests/                  72 个单测，DMS 响应格式取自真实 HAR
+  features/             status.py（在职状态）、reset_pwd.py（重置密码）、change_phone.py（改手机号）、menu_grant.py（批量加菜单权限）
+tests/                  单测，DMS 响应格式取自真实 HAR
 app/oplog.py            查看操作日志：python -m app.oplog 50
 ```
 
-加新功能（如改手机号）：新建 `features/xxx.py`，在 `config.py` 加一组 `XXX_*` 开关，在 `router.py` 加关键词，在 `bot.py` 分发。
+加新功能：新建 `features/xxx.py`，在 `config.py` 加一组 `XXX_*` 开关，在 `router.py` 加关键词，在 `bot.py` 分发。
 
 ## DMS 接口
 
@@ -87,7 +96,8 @@ app/oplog.py            查看操作日志：python -m app.oplog 50
 | 搜索外部员工 | `POST /bas-baseapi/pc/user-info/externalStaffUserPage/desensitize` | HAR 已验证 |
 | 搜索内部员工 | `POST /bas-baseapi/pc/user-info/internalStaffUserPage/desensitize`（`userType:"00"`，按 `jobNumber` 或 `phoneNumber`） | HAR 已验证 |
 | 员工详情（内外部通用，含完整邮箱） | `POST /bas-baseapi/pc/user-info/getUserDetail` `{userIdStr}`；带 `/desensitize` 的版本邮箱是打码的，不能用 | HAR 已验证 |
-| 保存（改状态） | `POST /bas-baseapi/pc/user-info/externalStaffUserUpdate`，整条记录回传，仅改 `status` | HAR 已验证 |
+| 保存（改状态 / 改手机号） | `POST /bas-baseapi/pc/user-info/externalStaffUserUpdate`，整条记录回传；改手机号时额外带 `phoneCaptcha` | HAR 已验证 |
+| 发短信验证码（改手机号用） | `POST /bas-baseapi/web/sms/sendSmsCaptcha {appid:"web",areaCode,phone}`，发到**新**手机号 | HAR 已验证 |
 | 重置密码（外部） | `GET .../resetPwd/{userIdStr}` 然后 `POST .../sendUserPwd {email,userId}` | 来自旧版抓包 |
 | 重置密码（内部） | `GET .../resetPwd/{userIdStr}`，返回 `{userId, type:"1"}`；DMS 对短时间重复请求返回 `1100020 请求频繁` | HAR 已验证（发信行为待实测） |
 
@@ -138,7 +148,7 @@ sqlite3 audit.db "select ts,feature,event,target_user_no,detail from audit order
 
 | 变量 | 说明 |
 |---|---|
-| `STATUS_*` / `RESET_*` / `GRANT_*` | 各功能的 `ENABLED`、`DRY_RUN`（默认 true）、`ALLOWED_CHAT_IDS`、`ALLOWED_OPEN_IDS`（空 = 群内任何人） |
+| `STATUS_*` / `RESET_*` / `CHANGE_PHONE_*` / `GRANT_*` | 各功能的 `ENABLED`、`DRY_RUN`（默认 true）、`ALLOWED_CHAT_IDS`、`ALLOWED_OPEN_IDS`（空 = 群内任何人） |
 | `RESET_EMAIL_DOMAINS` | 重置密码时，为提问人查到的邮箱必须属于这些域名 |
 | `INTERNAL_ENABLED` | 是否允许重置**内部员工**密码（默认 `false`）。按提问人工号查邮箱不受此开关影响 |
 | `DMS_RATE_LIMIT_WAIT_S` | 重置时遇到 DMS 限流（1100020）会等待该秒数（默认 30）后自动重试 1 次；仍被限流才回复「请稍后再试」。抓包显示间隔约 23 秒后可成功，准确窗口未知 |
@@ -146,6 +156,7 @@ sqlite3 audit.db "select ts,feature,event,target_user_no,detail from audit order
 | `RATE_LIMIT_*` | 每人每时间窗口的最大次数 |
 
 ## 待办 / 待确认
+- 改手机号：验证码发送、改号本身已 HAR 验证；但验证码**错误/过期**时 DMS 返回什么 code 未知（抓包只有成功路径），目前归类为通用 DMS 错误并转人工，需用真实账号测一次错误验证码来确认具体行为
 - 内部员工重置：已实测，被重置员工本人的系统邮箱收到邮件且可登录。可按需设 `INTERNAL_ENABLED=true`
 - 内部员工按手机号搜索：请求体里有 `phoneNumber` 字段，抓包里已用过，但需用真实号码再确认结果
 - 登录自动化：已实现（无头浏览器走真实登录页，`DMS_USERNAME` / `DMS_PASSWORD`，需 `playwright`）；`DMS_TOKEN` 若设置则优先使用，过期后自动登录。遇验证码/凭证错误时抛 `LoginNeedsHuman`，**尚未用真实账号验证**
