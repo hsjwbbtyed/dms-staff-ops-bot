@@ -1,0 +1,199 @@
+import json
+import sqlite3
+from types import SimpleNamespace as NS
+
+import httpx
+
+from app.bot import StaffOpsBot
+from app.config import Config, FeatureCfg
+from app.core.audit import Audit
+from app.core.dms import DmsClient, StaticTokenProvider
+from app.core.outcome import CONFIRM, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, Ctx
+from app.features.fleet_add import FleetService
+from app.router import FLEET, GRANT, route
+from tests.helpers import FakeLark
+
+CTX = Ctx("ou_1", "oc_1", "om_1")
+GROUPS = [{"groupId": 118, "groupName": "LDJ01", "type": 3}, {"groupId": 158, "groupName": "LDJ-M88", "type": 2},
+          {"groupId": 159, "groupName": "LDJ-LGT", "type": 2}, {"groupId": 2, "groupName": "TEST-DSP", "type": 2}]
+POSTS = {158: [(115, "Driver", "000152"), (151, "DSP Driver Lead", "000191"), (266, "Driver Sorter", "000315")],
+         159: [(115, "Driver", "000152")], 118: [(259, "站点路区集包", "000308")], 2: [(115, "Driver", "000152")]}
+
+
+class FakeFleetDms:
+    """Stateful fake of the external-staff endpoints; shapes from the HAR (detail / update bodies)."""
+
+    def __init__(self, groups=None, status="0", unknown_types=False, update_works=True, strict_supplier=False):
+        self.vos = groups if groups is not None else [{"groupId": 118, "postList": [259]}]
+        self.status, self.update_works, self.strict = status, update_works, strict_supplier
+        self.unknown_types, self.updates, self.phone = unknown_types, [], "7725550001"
+
+    def detail(self):
+        return {"userId": 496358, "userMold": "0", "userNo": "496358", "userName": "reset test",
+                "phoneNumber": self.phone, "depts": [], "groups": [g["groupId"] for g in self.vos], "email": None,
+                "status": self.status, "country": "US", "jobNumber": "496358", "source": 0, "checkPhone": 0,
+                "checkPhoneName": "未验证", "areaCode": "+1", "isMultiDelivery": 0, "roles": None,
+                "baseUserGroupsInfoVOS": [dict(g, sort=1) for g in self.vos]}
+
+    def handler(self, req: httpx.Request):
+        path, ok = req.url.path, (lambda d: httpx.Response(200, json={"code": 200, "data": d}))  # noqa: E731
+        if path.endswith("/getActiveAuthGroupDropBox"):
+            return ok([dict(g, type=0) if self.unknown_types and g["groupId"] == 2 else g for g in GROUPS])
+        if path.endswith("/listGroupPostLessCurrWeight"):
+            gid = int(req.url.params["groupId"])
+            return ok([{"postId": p, "postName": n, "postCode": c, "postLevel": 3, "weight": 0}
+                       for p, n, c in POSTS.get(gid, [])])
+        body = json.loads(req.content) if req.content else {}
+        if path.endswith("/externalStaffUserPage/desensitize"):
+            recs = [{"userIdStr": "E1", "userNo": "496358", "userName": "***** test", "phoneNumber": "772***0001",
+                     "groupNames": "X", "postName": "Driver", "status": self.status}] if body["phoneNumber"] == self.phone else []
+            return ok({"records": recs, "total": len(recs)})
+        if path.endswith("/getUserDetail"):
+            return ok(self.detail())
+        if path.endswith("/externalStaffUserUpdate"):
+            self.updates.append(body)
+            dtos = body["baseUserGroupsDTOList"]
+            if self.strict and sum(1 for d in dtos if d["groupId"] in (2, 158, 159)) > 1:     # DMS's own rule (HAR)
+                return httpx.Response(200, json={"code": 500, "msg": "所属组织不能有多个供应商", "data": None})
+            if self.update_works:
+                self.vos = [dict(d) for d in dtos]
+            return ok(True)
+        return httpx.Response(404)
+
+    def client(self):
+        return DmsClient("https://x/prod-api", "tag", StaticTokenProvider("t"),
+                         transport=httpx.MockTransport(self.handler))
+
+
+def svc(tmp_path, fake, dry=False):
+    return FleetService(fake.client(), Audit(str(tmp_path / "a.db")), dry), tmp_path / "a.db"
+
+
+def events(db):
+    return [r[0] for r in sqlite3.connect(db).execute("select event from audit order by id")]
+
+
+def test_router_any_order_commas_dry_and_menu_feature_untouched():
+    for t in ("@_user_1 添加 7725550001, LDJ-M88, driver", "@_user_1 driver LDJ-M88 添加 772-555-0001",
+              "@_user_1 LDJ-M88 7725550001 driver 添加"):
+        r = route(t)
+        assert (r.feature, r.phone) == (FLEET, "7725550001") and sorted(r.words) == ["LDJ-M88", "driver"], t
+    assert route("@_user_1 添加 7725550001 LDJ-M88 driver dry").dry
+    assert route("@_user_1 添加 LDJ-M88 DSP Driver Lead 7725550001").words == ("LDJ-M88", "DSP", "Driver", "Lead")
+    assert route("@_user_1 添加权限 DFW01 站点PDA 站点签入").feature == GRANT       # menu feature keeps its word
+    assert route("@_user_1 添加 LDJ-M88 driver").phone is None
+
+
+def test_join_new_fleet_builds_the_har_shaped_list(tmp_path):
+    fake = FakeFleetDms()
+    s, db = svc(tmp_path, fake)
+    out, plan = s.prepare("7725550001", ("driver", "ldj-m88"), CTX)            # order + case free
+    assert out.kind == CONFIRM and plan.kind == "add_group" and fake.updates == []
+    assert plan.dtos == ({"groupId": 118, "postList": [259]}, {"groupId": 158, "postList": [115]})
+    out = s.execute("E1", 158, 115, "7725550001", False, CTX)
+    assert out.kind == DONE and "加入 车队 LDJ-M88" in out.text
+    body, = fake.updates
+    assert body["groups"] == [118] and body["userType"] == "01" and body["status"] == "0"   # `groups` as the page sends it
+    assert body["baseUserGroupsDTOList"] == [{"groupId": 118, "postList": [259]}, {"groupId": 158, "postList": [115]}]
+    assert events(db) == ["prepared", "attempt", "ok"]
+
+
+def test_second_fleet_is_refused_before_calling_dms(tmp_path):
+    fake = FakeFleetDms(groups=[{"groupId": 2, "postList": [115]}])             # already in TEST-DSP (车队)
+    s, _ = svc(tmp_path, fake)
+    out, plan = s.prepare("7725550001", ("LDJ-M88", "Driver"), CTX)
+    assert out.kind == INVALID and plan is None and "只能属于一个车队" in out.text and "TEST-DSP" in out.text
+    assert fake.updates == []
+    out, plan = s.prepare("7725550001", ("LDJ01", "站点路区集包"), CTX)          # a 站点 is fine next to a fleet
+    assert out.kind == CONFIRM and plan.dtos[-1] == {"groupId": 118, "postList": [259]}
+
+
+def test_dms_own_supplier_rule_is_explained_not_escalated(tmp_path):
+    fake = FakeFleetDms(groups=[{"groupId": 2, "postList": [115]}], unknown_types=True, strict_supplier=True)
+    s, db = svc(tmp_path, fake)
+    assert s.prepare("7725550001", ("LDJ-M88", "Driver"), CTX)[0].kind == CONFIRM     # precheck can't know (type 0)
+    out = s.execute("E1", 158, 115, "7725550001", False, CTX)
+    assert out.kind == INVALID and "所属组织不能有多个供应商" in out.text
+    assert events(db)[-2:] == ["attempt", "dms_error"] and fake.vos == [{"groupId": 2, "postList": [115]}]
+
+
+def test_add_post_to_existing_group_matches_the_har_success_case(tmp_path):
+    fake = FakeFleetDms(groups=[{"groupId": 158, "postList": [115]}])
+    s, _ = svc(tmp_path, fake)
+    out, plan = s.prepare("7725550001", ("LDJ-M88", "DSP Driver Lead"), CTX)       # multi-word post
+    assert out.kind == CONFIRM and plan.kind == "add_post"
+    assert s.execute("E1", 158, 151, "7725550001", False, CTX).kind == DONE
+    assert fake.updates[0]["baseUserGroupsDTOList"] == [{"groupId": 158, "postList": [115, 151]}]
+    out, _ = s.prepare("7725550001", ("LDJ-M88", "Driver"), CTX)                  # already has Driver
+    assert out.kind == NOOP and len(fake.updates) == 1
+
+
+def test_dry_run_never_writes(tmp_path):
+    for global_dry, force in [(True, False), (False, True)]:
+        fake = FakeFleetDms()
+        s, _ = svc(tmp_path, fake, dry=global_dry)
+        out = s.execute("E1", 158, 115, "7725550001", force, CTX)
+        assert out.kind == DRY and fake.updates == []
+
+
+def test_not_found_cases_and_inactive(tmp_path):
+    s, _ = svc(tmp_path, FakeFleetDms())
+    assert s.prepare("7725550009", ("LDJ-M88", "Driver"), CTX)[0].kind == NOTFOUND              # no such phone
+    out = s.prepare("7725550001", ("LDJ-ZZZ", "Driver"), CTX)[0]
+    assert out.kind == NOTFOUND and "组织/车队" in out.text
+    out = s.prepare("7725550001", ("LDJ-M88", "Pilot"), CTX)[0]
+    assert out.kind == NOTFOUND and "Driver" in out.text                                         # lists assignable posts
+    assert s.prepare("7725550001", ("LDJ-M88",), CTX)[0].kind == INVALID                          # no post given
+    assert s.prepare("7725550001", ("LDJ-M88", "LDJ-LGT"), CTX)[0].kind == INVALID                # two organisations
+    assert s.prepare("123", ("LDJ-M88", "Driver"), CTX)[0].kind == INVALID                        # bad phone
+    assert svc(tmp_path, FakeFleetDms(status="1"))[0].prepare("7725550001", ("LDJ-M88", "Driver"), CTX)[0].kind == INVALID
+    assert s.prepare("7725550001", (), CTX)[0].kind == INVALID
+
+
+def test_unverified_save_is_escalated(tmp_path):
+    fake = FakeFleetDms(update_works=False)
+    out = svc(tmp_path, fake)[0].execute("E1", 158, 115, "7725550001", False, CTX)
+    assert out.kind == ESCALATE and "未生效" in out.text
+
+
+def test_execute_refuses_unassignable_post(tmp_path):
+    out = svc(tmp_path, FakeFleetDms())[0].execute("E1", 159, 151, "7725550001", False, CTX)    # 151 not offered in 159
+    assert out.kind == NOTFOUND
+
+
+def _bot(tmp_path, fake, allowed=()):
+    cfg = Config(fleet=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=list(allowed))
+    lark = FakeLark()
+    return StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "b.db")), lark), lark
+
+
+def _click(value, who="ou_1", chat="oc_1", card="cardF"):
+    return NS(event=NS(action=NS(value=value), operator=NS(open_id=who),
+                       context=NS(open_chat_id=chat, open_message_id=card)))
+
+
+def test_bot_flow_card_click_once_and_wrong_person(tmp_path):
+    fake = FakeFleetDms()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 添加 7725550001, LDJ-M88, driver")
+    (msg_type, card), = lark.sent
+    assert msg_type == "interactive" and fake.updates == []
+    value = card["elements"][1]["actions"][0]["value"]
+    assert value["act"] == "fleet" and value["gid"] == 158 and value["pid"] == 115
+    assert b.on_card(_click(value, who="ou_evil")).toast.content.startswith("只有发起人")
+    assert "处理中" in b.on_card(_click(value)).toast.content
+    b._pool.shutdown(wait=True)
+    assert len(fake.updates) == 1 and "已加入 车队 LDJ-M88" in lark.sent[-1][1]["text"]
+    assert "已处理过" in b.on_card(_click(value)).toast.content and len(fake.updates) == 1
+
+
+def test_bot_wide_allowlist_and_multi_phone_and_help(tmp_path):
+    fake = FakeFleetDms()
+    b, lark = _bot(tmp_path, fake, allowed=["ou_other"])
+    b._handle(CTX, "@_user_1 添加 7725550001 LDJ-M88 driver")
+    assert "没有使用" in lark.replies[-1] and lark.sent == []
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 添加 7725550001 7725550002 LDJ-M88 driver")
+    assert "一次只能给一个手机号" in lark.replies[-1] and lark.sent == []
+    b._handle(Ctx("ou_1", "oc_1", "om_2"), "@_user_1 添加 LDJ-M88 driver")
+    assert "没有识别到手机号" in lark.replies[-1]

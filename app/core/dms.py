@@ -12,6 +12,11 @@ Internal staff (内部员工管理 tab, HAR-verified):
   GET  /bas-baseapi/pc/user-info/resetPwd/{userIdStr}                reset; no sendUserPwd call is made, DMS mails
                                                                      the stored address itself (to confirm in testing)
 
+External staff organisations + posts (HAR-verified):
+  GET  /bas-baseapi/pc/group-info/listGroupPostLessCurrWeight?groupId=  posts the operator may assign in that group
+  POST /bas-baseapi/pc/user-info/externalStaffUserUpdate             baseUserGroupsDTOList:[{groupId, postList}];
+       DMS refuses a second 车队 (type 2): code 500 "所属组织不能有多个供应商"
+
 Menu permissions (内部员工 → 菜单分配, HAR-verified):
   GET  /bas-baseapi/pc/auth-group/getActiveAuthGroupDropBox          flat list of all 所属组织 {groupId, groupName}
   POST /bas-baseapi/pc/user-info/internalStaffUserPage/desensitize   also filters by groupId (所属组织) / userMold ("1" = 临时工)
@@ -82,9 +87,10 @@ TEMP_WORKER = "1"             # userMold value of 临时工
 
 @dataclass(frozen=True)
 class Group:
-    """所属组织 (e.g. DFW01 = groupId 14)."""
+    """所属组织 (e.g. DFW01 = groupId 14). type: 3 = 站点, 2 = 车队/供应商 (e.g. LDJ-M88), 0 = unknown."""
     group_id: int
     name: str
+    type: int = 0
 
 
 @dataclass(frozen=True)
@@ -217,8 +223,9 @@ def build_phone_change_payload(detail: dict, phone: str, captcha: str) -> dict:
     return payload
 
 
-def build_update_payload(detail: dict, status: str) -> dict:
-    """Rebuild the body the DMS 修改 dialog sends, with a new status."""
+def build_update_payload(detail: dict, status: str, group_dtos: list[dict] | None = None) -> dict:
+    """Rebuild the body the DMS 修改 dialog sends, with a new status and optionally new group/post assignments.
+    `groups` stays as DMS returned it, exactly like the page does when organisations are added (HAR)."""
     groups = detail.get("baseUserGroupsInfoVOS") or []
     return {
         "userId": detail["userId"], "userName": detail.get("userName"), "status": status,
@@ -230,8 +237,8 @@ def build_update_payload(detail: dict, status: str) -> dict:
         "country": detail.get("country"), "jobNumber": detail.get("jobNumber"),
         "source": detail.get("source", 0), "checkPhoneName": detail.get("checkPhoneName"),
         "roles": detail.get("roles"), "phoneNumber": detail.get("phoneNumber"),
-        "baseUserGroupsDTOList": [{"groupId": g["groupId"], "postList": g.get("postList") or []}
-                                  for g in groups],
+        "baseUserGroupsDTOList": group_dtos if group_dtos is not None else
+        [{"groupId": g["groupId"], "postList": g.get("postList") or []} for g in groups],
     }
 
 
@@ -314,6 +321,20 @@ class DmsClient:
         if body.get("data") is not True:
             raise DmsError(body.get("code"), f"update returned data={body.get('data')!r}")
 
+    def group_posts(self, group_id: int) -> list[tuple[int, str, str]]:
+        """Posts the operator may assign inside a group: [(postId, postName, postCode)]."""
+        body = self._call("GET", f"/bas-baseapi/pc/group-info/listGroupPostLessCurrWeight?groupId={group_id}")
+        return [(int(p["postId"]), str(p.get("postName") or ""), str(p.get("postCode") or ""))
+                for p in body.get("data") or [] if p.get("postId") is not None]
+
+    def update_external_groups(self, detail: dict, group_dtos: list[dict]) -> None:
+        """Save an external employee with new organisation/post assignments (status unchanged)."""
+        body = self._call("POST", "/bas-baseapi/pc/user-info/externalStaffUserUpdate",
+                          json=build_update_payload(detail, str(detail.get("status", "0")), group_dtos),
+                          retry_limited=1)
+        if body.get("data") is not True:
+            raise DmsError(body.get("code"), f"update returned data={body.get('data')!r}")
+
     def reset_external_and_send(self, user_id_str: str, email: str) -> None:
         self._call("GET", f"/bas-baseapi/pc/user-info/resetPwd/{user_id_str}", retry_limited=1)
         self._call("POST", "/bas-baseapi/pc/user-info/sendUserPwd",
@@ -355,7 +376,8 @@ class DmsClient:
     # -- menu permissions (internal temp workers) -----------------------
     def list_groups(self) -> list[Group]:
         body = self._call("GET", "/bas-baseapi/pc/auth-group/getActiveAuthGroupDropBox")
-        return [Group(int(g["groupId"]), str(g["groupName"]).strip()) for g in body.get("data") or []
+        return [Group(int(g["groupId"]), str(g["groupName"]).strip(), int(g.get("type") or 0))
+                for g in body.get("data") or []
                 if g.get("groupId") is not None and g.get("groupName")]
 
     def menu_systems(self) -> list[tuple[int, str]]:

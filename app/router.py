@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from .core.dms import ACTIVE, EXTERNAL, INTERNAL, LEFT
 from .core.security import extract_phone_digits, strip_mentions
 
-STATUS, RESET, GRANT = "status", "reset_pwd", "menu_grant"
+STATUS, RESET, GRANT, FLEET = "status", "reset_pwd", "menu_grant", "fleet_add"
 CHANGE_PHONE, CHANGE_PHONE_CONFIRM = "change_phone", "change_phone_confirm"
 
 # Taken from the raw text BEFORE mentions are stripped (strip_mentions would eat "@domain").
@@ -17,6 +17,7 @@ _EMAIL = re.compile(r"[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+")
 # what the user typed/sees, so only the visible text is ever parsed.
 _MAILTO = re.compile(r"\[([^\]]*)\]\(mailto:[^)]*\)")
 _GRANT_WORD = re.compile(r"加权限|开权限|添加权限|分配权限|开通权限|菜单权限")
+_ADD_WORD = re.compile(r"添加|加入")        # after _GRANT_WORD: "添加权限 …" is the menu feature
 _RESET_WORD = re.compile(r"重置|重设|\breset(?:\s*(?:password|pwd))?\b|\bresetpwd\b", re.I)
 _CHANGE_PHONE_WORD = re.compile(r"改手机号")
 _CAPTCHA_WORD = re.compile(r"验证码|captcha", re.I)
@@ -43,6 +44,7 @@ class Route:
     site: str = ""               # grant: 所属组织 name, e.g. DFW01
     rest: str = ""               # grant: "<菜单系统> <菜单名>", resolved by the feature against DMS
     phones: tuple[str, ...] = ()  # grant: phone numbers given instead of a site (raw digits, in order, de-duplicated)
+    words: tuple[str, ...] = ()   # fleet_add: the non-phone words (organisation name and post, any order)
     new_phone: str | None = None  # change_phone: raw digits of the new number
     captcha: str = ""             # change_phone_confirm: the SMS code the requester typed back
 
@@ -56,6 +58,7 @@ HELP = ("用法：\n"
         "· @我 加权限 <菜单系统> <菜单名> <手机号> <手机号>…：给指定手机号的内部员工加菜单权限（手机号用空格或逗号隔开）\n"
         "· @我 <旧手机号> 改手机号 <新手机号>：修改司机（外部员工）手机号，验证码会发到新手机号\n"
         "  收到验证码后回复：验证码 <验证码> 完成修改\n"
+        "· @我 添加 <手机号> <组织/车队名> <岗位>：给外部员工（司机）加入车队/站点并设岗位（顺序不限，如 添加 7725550001 LDJ-M88 Driver）\n"
         "加上 dry / 试运行 只预览不修改。")
 
 
@@ -84,6 +87,13 @@ def route(text: str) -> Route | None:
     if cp_m:
         before, after = t[:cp_m.start()], t[cp_m.end():]
         return Route(CHANGE_PHONE, extract_phone_digits(before), dry=dry, new_phone=extract_phone_digits(after))
+    a = _ADD_WORD.search(t)
+    if a:                                         # "添加 <手机号> LDJ-M88 Driver", any order
+        ws = re.sub(r"试运行|\bdry\b", " ", t[:a.start()] + " " + t[a.end():], flags=re.I)
+        ws = re.sub(r"[,，、;；]", " ", ws).split()
+        phones = tuple(dict.fromkeys(d for w in ws if (d := _phone_word(w))))
+        return Route(FLEET, phones[0] if phones else None, dry=dry, phones=phones,
+                     words=tuple(w for w in ws if not _phone_word(w)))
     reset = bool(_RESET_WORD.search(t))
     left = "离职" in t
     active = any(k in t for k in ("在职", "复职", "恢复"))

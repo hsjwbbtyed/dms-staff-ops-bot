@@ -21,10 +21,12 @@ from .core.outcome import CONFIRM, DONE, ESCALATE, NOOP, TOKEN_HELP, Ctx, Outcom
 from .core.security import RateLimiter, check_access, mask_phone, validate_phone
 from .features.change_phone import ChangePhoneService
 from .features.reset_pwd import ResetService, confirm_card
+from .features.fleet_add import FleetService
+from .features.fleet_add import confirm_card as fleet_card
 from .features.menu_grant import MenuGrantService
 from .features.menu_grant import confirm_card as grant_card
 from .features.status import StatusService
-from .router import CHANGE_PHONE, CHANGE_PHONE_CONFIRM, GRANT, HELP, STATUS, Route, route
+from .router import CHANGE_PHONE, CHANGE_PHONE_CONFIRM, FLEET, GRANT, HELP, STATUS, Route, route
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +43,7 @@ class StaffOpsBot:
                                   profile_email_of=self.lark.profile_email,
                                   email_map=cfg.reset_email_map)
         self.grant = MenuGrantService(dms, audit, cfg.grant.dry_run)
+        self.fleet = FleetService(dms, audit, cfg.fleet.dry_run)
         self.change_phone = ChangePhoneService(dms, audit, dry_run=cfg.change_phone.dry_run)
         audit.identify = getattr(self.lark, "identity", None)
         self.limiter = RateLimiter(cfg.rate_limit_count, cfg.rate_limit_window_s)
@@ -54,6 +57,8 @@ class StaffOpsBot:
             return self.cfg.status
         if feature == GRANT:
             return self.cfg.grant
+        if feature == FLEET:
+            return self.cfg.fleet
         if feature in (CHANGE_PHONE, CHANGE_PHONE_CONFIRM):
             return self.cfg.change_phone
         return self.cfg.reset
@@ -114,7 +119,16 @@ class StaffOpsBot:
                                chat_id=ctx.chat_id, message_id=ctx.message_id)
                 return self.lark.reply(ctx.message_id, "操作过于频繁，请稍后再试。")
 
-            if r.feature == GRANT:
+            if r.feature == FLEET and len(r.phones) > 1:
+                return self.lark.reply(ctx.message_id, "一次只能给一个手机号添加。\n" + HELP)
+            if r.feature == FLEET:
+                out, plan = self.fleet.prepare(r.phone, r.words, ctx, r.dry)
+                if out.kind == CONFIRM and plan:
+                    self.lark.send(ctx.chat_id, "interactive",
+                                   fleet_card(plan, ctx, r.dry or self.cfg.fleet.dry_run, uuid.uuid4().hex))
+                else:
+                    self._deliver(out, ctx, r, what="添加组织/岗位")
+            elif r.feature == GRANT:
                 out, plan = self.grant.prepare(r.site, r.rest, ctx, r.dry, r.phones)
                 if out.kind == CONFIRM and plan:
                     card = grant_card(plan, ctx, r.dry or self.cfg.grant.dry_run, uuid.uuid4().hex, r.phones)
@@ -170,22 +184,36 @@ class StaffOpsBot:
             return P2CardActionTriggerResponse({"toast": {"type": kind, "content": text}})
 
         act = value.get("act")
-        if act not in ("reset", "grant"):
+        if act not in ("reset", "grant", "fleet"):
             return toast("error", "未知操作")
         if clicker != value.get("requester"):
             return toast("error", "只有发起人本人可以确认。")
-        fcfg = self.cfg.grant if act == "grant" else self.cfg.reset
+        fcfg = {"grant": self.cfg.grant, "fleet": self.cfg.fleet}.get(act, self.cfg.reset)
         denied = check_access(fcfg, chat_id, clicker, self.cfg.bot_allowed_open_ids)
         if denied or not fcfg.enabled:
             return toast("error", denied or "该功能暂未开通。")
-        key = f"{card_msg}:{value.get('nonce') if act == 'grant' else value['uid']}"
+        key = f"{card_msg}:{value.get('nonce') if act in ('grant', 'fleet') else value['uid']}"
         with self._lock:
             if key in self._done:
                 return toast("info", "已处理过，请勿重复点击。")
             self._done.add(key)
         # must answer within ~3s
-        self._pool.submit(self._do_grant if act == "grant" else self._do_reset, chat_id, card_msg, clicker, value)
+        job = {"grant": self._do_grant, "fleet": self._do_fleet}.get(act, self._do_reset)
+        self._pool.submit(job, chat_id, card_msg, clicker, value)
         return toast("info", "处理中，结果稍后在群里通知。")
+
+    def _do_fleet(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
+        ctx = Ctx(requester, chat_id, card_msg)
+        try:
+            out = self.fleet.execute(value["uid"], int(value["gid"]), int(value["pid"]), value.get("phone", ""),
+                                     bool(value.get("dry")), ctx)
+        except Exception:  # noqa: BLE001
+            log.exception("fleet add failed")
+            out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "fleet execute raised, see log")
+        self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> {out.text}'})
+        if out.kind == ESCALATE:
+            self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：添加组织/岗位\n"
+                               f"{self.lark.who(requester, chat_id)}")
 
     def _do_grant(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
         ctx = Ctx(requester, chat_id, card_msg)
