@@ -47,9 +47,9 @@ def main() -> None:
         login or LoginTokenProvider("", ""))
     dms = DmsClient(cfg.dms_base_url, cfg.dms_auth_tag, tokens, rate_limit_wait_s=cfg.dms_rate_limit_wait_s)
     logging.info("starting: status(enabled=%s dry_run=%s) reset(enabled=%s dry_run=%s internal=%s) "
-                 "grant(enabled=%s dry_run=%s) fleet(enabled=%s dry_run=%s)",
+                 "grant(enabled=%s dry_run=%s) fleet(enabled=%s dry_run=%s) query(enabled=%s)",
                  cfg.status.enabled, cfg.status.dry_run, cfg.reset.enabled, cfg.reset.dry_run,
-                 cfg.internal_enabled, cfg.grant.enabled, cfg.grant.dry_run, cfg.fleet.enabled, cfg.fleet.dry_run)
+                 cfg.internal_enabled, cfg.grant.enabled, cfg.grant.dry_run, cfg.fleet.enabled, cfg.fleet.dry_run, cfg.query.enabled)
     StaffOpsBot(cfg, dms, Audit(cfg.audit_db_path)).run()
 
 

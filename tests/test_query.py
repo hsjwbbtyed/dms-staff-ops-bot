@@ -1,0 +1,172 @@
+import json
+from types import SimpleNamespace as NS
+
+import httpx
+
+from app.bot import StaffOpsBot
+from app.config import Config, FeatureCfg
+from app.core.audit import Audit
+from app.core.dms import DmsClient, StaticTokenProvider
+from app.core.outcome import DONE, ESCALATE, INVALID, NOTFOUND, Ctx
+from app.features.query import QueryService
+from app.router import QUERY, route
+from tests.helpers import FakeLark
+from tests.test_menu_grant import SYSTEMS, TREE
+
+CTX = Ctx("ou_1", "oc_1", "om_1")
+GROUPS = [{"groupId": 118, "groupName": "LDJ01", "type": 3},          # 站点: type 3, 车队: type 2 (as in the real tree)
+          {"groupId": 158, "groupName": "LDJ-M88", "type": 2}]
+
+
+class FakeQueryDms:
+    """External driver 7725550001 (a 车队 + posts), internal temp worker 7725550002 (site + menus), a fuzzy neighbour."""
+
+    def __init__(self, menus=None, menu_shape="ids", fail_menus=False, unknown_phone_in_detail=False):
+        self.menus = [16790, 16789, 16305] if menus is None else menus
+        self.menu_shape, self.fail_menus, self.tree_calls = menu_shape, fail_menus, 0
+        self.neighbour = unknown_phone_in_detail
+
+    def handler(self, req: httpx.Request):
+        path, ok = req.url.path, (lambda d: httpx.Response(200, json={"code": 200, "data": d}))  # noqa: E731
+        body = json.loads(req.content) if req.content else {}
+        if path.endswith("/getActiveAuthGroupDropBox"):
+            return ok(GROUPS)
+        if path.endswith("/getMenuSystemType"):
+            return ok(SYSTEMS)
+        if "/getTreeList/" in path:
+            self.tree_calls += 1
+            return ok(TREE if path.endswith("/4") else [])
+        if path.endswith("/listGroupPostLessCurrWeight"):
+            return ok([{"postId": 115, "postName": "Driver", "postCode": "c"},
+                       {"postId": 151, "postName": "DSP Driver Lead", "postCode": "d"},
+                       {"postId": 259, "postName": "站点路区集包", "postCode": "e"}])
+        if path.endswith("/externalStaffUserPage/desensitize"):
+            recs = [{"userIdStr": "E1", "userNo": "496358", "userName": "***** test", "groupNames": "LDJ-M88",
+                     "postName": "Driver", "status": "0"}] if body["phoneNumber"] == "7725550001" else []
+            return ok({"records": recs})
+        if path.endswith("/internalStaffUserPage/desensitize"):
+            recs = []
+            if body["phoneNumber"] == "7725550002":
+                recs.append({"userIdStr": "I1", "userId": 2002, "userNo": "2002", "userName": "李**", "jobNumber": "2002",
+                             "groupNames": "LDJ01", "status": "0", "userMold": "1"})
+            if self.neighbour and body["phoneNumber"] == "7725550001":
+                recs.append({"userIdStr": "I9", "userId": 2009, "userNo": "2009", "userName": "别**", "jobNumber": "2009",
+                             "groupNames": "X", "status": "0", "userMold": "0"})
+            return ok({"records": recs})
+        if path.endswith("/getUserDetail"):
+            if body["userIdStr"] == "E1":
+                return ok({"phoneNumber": "7725550001", "status": "0", "userNo": "496358", "userMold": "0",
+                           "baseUserGroupsInfoVOS": [{"groupId": 158, "postList": [115, 151]}]})
+            if body["userIdStr"] == "I9":
+                return ok({"phoneNumber": "9999999999", "status": "0", "userNo": "2009", "baseUserGroupsInfoVOS": []})
+            return ok({"phoneNumber": "7725550002", "status": "0", "userNo": "2002", "userMold": "1",
+                       "baseUserGroupsInfoVOS": [{"groupId": 118, "postList": [259]}]})
+        if path.endswith("/getUserBindMenu"):
+            if self.fail_menus:
+                return httpx.Response(200, json={"code": 500, "msg": "boom", "data": None})
+            return ok([{"menuId": m} if self.menu_shape == "dicts" else m for m in self.menus])
+        return httpx.Response(404)
+
+    def client(self):
+        return DmsClient("https://x/prod-api", "tag", StaticTokenProvider("t"), transport=httpx.MockTransport(self.handler))
+
+
+def svc(tmp_path, fake):
+    return QueryService(fake.client(), Audit(str(tmp_path / "a.db")))
+
+
+def text_of(card):
+    return "\n".join(e.get("text", {}).get("content", "") for e in card["elements"])
+
+
+def test_router_query_words_and_precedence():
+    for w in ("查询", "查看", "查一下", "query"):
+        r = route(f"@_user_1 {w} 7725550001")
+        assert (r.feature, r.phone) == (QUERY, "7725550001"), w
+    assert route("@_user_1 7725550001 查询").feature == QUERY
+    assert route("@_user_1 查询").phone is None                                       # still routes: asks for a phone
+    assert route("@_user_1 重置 7725550001").feature != QUERY                         # other commands keep their words
+    assert route("@_user_1 离职 7725550001").feature != QUERY
+    assert route("@_user_1 加权限 站点PDA 查看 7725550001").feature == "menu_grant"     # a menu called 查看 is not a query
+    assert route("@_user_1 添加 7725550001 LDJ-M88 揽收查看").feature == "fleet_add"
+    assert route("@_user_1 你好") is None
+
+
+def test_external_driver_card_shows_organisations_and_posts(tmp_path):
+    out, card = svc(tmp_path, FakeQueryDms()).run("7725550001", CTX)
+    t = text_of(card)
+    assert out.kind == DONE and card["header"]["template"] == "blue" and all(e["tag"] != "action" for e in card["elements"])
+    assert "外部员工（司机）" in t and "工号 496358" in t and "状态**：在职" in t and "772***0001" in t
+    assert "· 车队 LDJ-M88：Driver、DSP Driver Lead" in t and "菜单权限" not in t     # drivers have no menu section
+
+
+def test_internal_staff_card_shows_menus_by_name_and_other_systems(tmp_path):
+    fake = FakeQueryDms(menus=[16790, 16789, 99999])                                # 99999: in no system's tree
+    out, card = svc(tmp_path, fake).run("7725550002", CTX)
+    t = text_of(card)
+    assert "内部员工" in t and "类型**：临时工" in t and "· 站点 LDJ01：站点路区集包" in t
+    assert "**站点PDA**（2 项）：入库、入库/站点签入" in t and "另有 1 项未能识别名称" in t
+
+
+def test_menu_names_come_from_the_response_when_dms_sends_dicts_and_trees_are_cached(tmp_path):
+    fake = FakeQueryDms(menu_shape="dicts")
+    s = svc(tmp_path, fake)
+    s.run("7725550002", CTX)
+    first = fake.tree_calls
+    s.run("7725550002", CTX)
+    assert fake.tree_calls == first                                                  # second query reuses the id->name map
+    assert FakeQueryDms(menus=[]).menus == [] and "无" in text_of(svc(tmp_path, FakeQueryDms(menus=[])).run("7725550002", CTX)[1])
+
+
+def test_menu_read_failure_does_not_hide_the_rest(tmp_path):
+    out, card = svc(tmp_path, FakeQueryDms(fail_menus=True)).run("7725550002", CTX)
+    t = text_of(card)
+    assert out.kind == DONE and "读取失败，请到 DMS 页面查看" in t and "站点路区集包" in t
+
+
+def test_fuzzy_neighbour_with_another_phone_is_not_shown(tmp_path):
+    out, card = svc(tmp_path, FakeQueryDms(unknown_phone_in_detail=True)).run("7725550001", CTX)
+    t = text_of(card)
+    assert "工号 496358" in t and "2009" not in t and "查到 1 人" in out.text
+
+
+def test_not_found_invalid_and_dms_errors(tmp_path):
+    s = svc(tmp_path, FakeQueryDms())
+    assert s.run("7725550009", CTX)[0].kind == NOTFOUND
+    assert s.run("123", CTX)[0].kind == INVALID and s.run(None, CTX)[0].kind == INVALID
+    from app.core.dms import DmsError
+    s.dms.search_external_by_phone = lambda p: (_ for _ in ()).throw(DmsError(500, "boom"))
+    assert s.run("7725550001", CTX)[0].kind == ESCALATE
+
+
+def _bot(tmp_path, fake, allowed=(), chats=("oc_1",)):
+    cfg = Config(query=FeatureCfg(True, True, list(chats), []), bot_allowed_open_ids=list(allowed))
+    lark = FakeLark()
+    return StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "b.db")), lark), lark
+
+
+def test_bot_replies_with_a_card_and_audits(tmp_path):
+    b, lark = _bot(tmp_path, FakeQueryDms())
+    b._handle(CTX, "@_user_1 查询 7725550001")
+    (msg_type, card), = lark.sent
+    assert msg_type == "interactive" and "车队 LDJ-M88" in text_of(card) and lark.replies == []
+    import sqlite3
+    ev = sqlite3.connect(str(tmp_path / "b.db")).execute("select event,target_user_no from audit").fetchall()
+    assert ("queried", "496358") in ev
+
+
+def test_bot_query_not_found_goes_to_the_requester_without_pinging_the_owner(tmp_path):
+    b, lark = _bot(tmp_path, FakeQueryDms())
+    b._handle(CTX, "@_user_1 查询 7725550009")
+    assert "不存在" in lark.replies[-1] and lark.sent == [] and lark.owner == []
+    b._handle(Ctx("ou_1", "oc_1", "om_2"), "@_user_1 查询")
+    assert "没有识别到手机号" in lark.replies[-1]
+
+
+def test_bot_query_goes_through_whitelists(tmp_path):
+    b, lark = _bot(tmp_path, FakeQueryDms(), allowed=["ou_other"])
+    b._handle(CTX, "@_user_1 查询 7725550001")
+    assert "没有使用" in lark.replies[-1] and lark.sent == []
+    b, lark = _bot(tmp_path, FakeQueryDms(), chats=())                                # not whitelisted anywhere: refused
+    b._handle(CTX, "@_user_1 查询 7725550001")
+    assert "尚未配置允许的群" in lark.replies[-1] and lark.sent == []

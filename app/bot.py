@@ -25,9 +25,10 @@ from .features.reset_pwd import ResetService, confirm_card
 from .features.fleet_add import FleetService
 from .features.fleet_add import confirm_card as fleet_card
 from .features.menu_grant import MenuGrantService
+from .features.query import QueryService
 from .features.menu_grant import confirm_card as grant_card
 from .features.status import StatusService
-from .router import CHANGE_PHONE, CHANGE_PHONE_CONFIRM, FLEET, FLEET_REMOVE, GRANT, HELP, STATUS, Route, route
+from .router import CHANGE_PHONE, CHANGE_PHONE_CONFIRM, FLEET, FLEET_REMOVE, GRANT, HELP, QUERY, STATUS, Route, route
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +46,7 @@ class StaffOpsBot:
                                   email_map=cfg.reset_email_map)
         self.grant = MenuGrantService(dms, audit, cfg.grant.dry_run)
         self.fleet = FleetService(dms, audit, cfg.fleet.dry_run)
+        self.query = QueryService(dms, audit)
         self.change_phone = ChangePhoneService(dms, audit, dry_run=cfg.change_phone.dry_run)
         audit.identify = getattr(self.lark, "identity", None)
         self.limiter = RateLimiter(cfg.rate_limit_count, cfg.rate_limit_window_s)
@@ -61,6 +63,8 @@ class StaffOpsBot:
             return self.cfg.grant
         if feature in (FLEET, FLEET_REMOVE):
             return self.cfg.fleet
+        if feature == QUERY:
+            return self.cfg.query
         if feature in (CHANGE_PHONE, CHANGE_PHONE_CONFIRM):
             return self.cfg.change_phone
         return self.cfg.reset
@@ -169,6 +173,13 @@ class StaffOpsBot:
                                chat_id=ctx.chat_id, message_id=ctx.message_id)
                 return self.lark.reply(ctx.message_id, "操作过于频繁，请稍后再试。")
 
+            if r.feature == QUERY:
+                out, card = self.query.run(r.phone, ctx)
+                if card:
+                    self.lark.send(ctx.chat_id, "interactive", card)
+                else:
+                    self._deliver(out, ctx, r, what="查询")
+                return
             if r.feature in (FLEET, FLEET_REMOVE) and len(r.phones) > 1:
                 return self.lark.reply(ctx.message_id, "一次只能给一个手机号操作。\n" + HELP)
             if r.feature in (FLEET, FLEET_REMOVE):

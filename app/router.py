@@ -7,7 +7,8 @@ from dataclasses import dataclass
 from .core.dms import ACTIVE, EXTERNAL, INTERNAL, LEFT
 from .core.security import extract_phone_digits, strip_mentions
 
-STATUS, RESET, GRANT, FLEET, FLEET_REMOVE = "status", "reset_pwd", "menu_grant", "fleet_add", "fleet_remove"
+STATUS, RESET, GRANT, FLEET, FLEET_REMOVE, QUERY = ("status", "reset_pwd", "menu_grant", "fleet_add", "fleet_remove",
+                                                    "query")
 CHANGE_PHONE, CHANGE_PHONE_CONFIRM = "change_phone", "change_phone_confirm"
 
 # Taken from the raw text BEFORE mentions are stripped (strip_mentions would eat "@domain").
@@ -17,6 +18,7 @@ _EMAIL = re.compile(r"[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+")
 # what the user typed/sees, so only the visible text is ever parsed.
 _MAILTO = re.compile(r"\[([^\]]*)\]\(mailto:[^)]*\)")
 _GRANT_WORD = re.compile(r"加权限|开权限|添加权限|分配权限|开通权限|菜单权限")
+_QUERY_WORD = re.compile(r"查询|查看|查一下|\bquery\b", re.I)    # read-only; only when nothing else matched
 _REMOVE_WORD = re.compile(r"移出|移除|去掉|删除|\bremove\b", re.I)   # reverse of 添加; checked first
 _ADD_WORD = re.compile(r"添加|加入|加角色|加岗位|分配角色|分配岗位")        # after _GRANT_WORD: "添加权限 …" is the menu feature
 _RESET_WORD = re.compile(r"重置|重设|\breset(?:\s*(?:password|pwd))?\b|\bresetpwd\b", re.I)
@@ -61,6 +63,7 @@ HELP = ("用法：\n"
         "  收到验证码后回复：验证码 <验证码> 完成修改\n"
         "· @我 添加 <手机号> <组织/车队名> <岗位>：给外部员工（司机）加入车队/站点并设岗位（顺序不限，如 添加 7725550001 LDJ-M88 Driver）\n"
         "· @我 移除 <手机号> <组织/车队名> <岗位>：去掉外部员工在某组织里的一个岗位，一次一个（也可写 移出/去掉/删除/remove）\n"
+        "· @我 查询 <手机号>：查看这个人现在的站点（组织）、岗位，内部员工还有菜单权限（只读，回一张卡片）\n"
         "加上 dry / 试运行 只预览不修改。")
 
 
@@ -118,4 +121,6 @@ def route(text: str) -> Route | None:
         return Route(RESET, phone, dry=dry, kind_hint=hint, email=email)
     if not reset and left != active:
         return Route(STATUS, phone, status=LEFT if left else ACTIVE, dry=dry)
+    if not reset and not left and not active and _QUERY_WORD.search(t):
+        return Route(QUERY, phone)
     return None

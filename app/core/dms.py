@@ -410,12 +410,17 @@ class DmsClient:
                 return out
         raise DmsError(None, f"more than {MAX_PAGES * PAGE_SIZE} rows for group {group_id}")
 
+    def user_bind_menus(self, user_id_str: str) -> list | None:
+        """The user's menus exactly as DMS returns them (ids or dicts; the non-empty shape was never captured)."""
+        data = self._call("POST", "/bas-baseapi/pc/user-info/getUserBindMenu",
+                          json={"userIdStr": user_id_str}).get("data")
+        return data if isinstance(data, list) else None
+
     def user_menu_ids(self, user_id_str: str) -> set[int] | None:
         """menuIds the user already has; None when the response shape is not recognised
         (then callers must not rely on it)."""
-        data = self._call("POST", "/bas-baseapi/pc/user-info/getUserBindMenu",
-                          json={"userIdStr": user_id_str}).get("data")
-        if not isinstance(data, list):
+        data = self.user_bind_menus(user_id_str)
+        if data is None:
             return None
         ids: set[int] = set()
         for x in data:
