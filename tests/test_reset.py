@@ -28,24 +28,31 @@ def test_prepare_rejections(tmp_path):
     assert make(tmp_path, FakeDms()).prepare("7725550001", "internal", CTX)[0].kind == DENIED
 
 
-def test_external_reset_mails_requesters_email(tmp_path):
+def test_external_reset_mails_the_typed_email(tmp_path):
     fake = FakeDms()
-    out = make(tmp_path, fake).execute("external", "E0", "1", "7725550001", CTX)
-    assert out.kind == DONE and "me@gofo.com" in out.text
-    assert fake.resets == ["E0"] and fake.sends == [{"email": "me@gofo.com", "userId": "E0"}]
+    out = make(tmp_path, fake).execute("external", "E0", "1", "7725550001", CTX, email_override="Boss@Gofo.com")
+    assert out.kind == DONE and "boss@gofo.com" in out.text
+    assert fake.resets == ["E0"] and fake.sends == [{"email": "boss@gofo.com", "userId": "E0"}]
 
 
 def test_external_reset_dry_run_writes_nothing(tmp_path):
     fake = FakeDms()
-    assert make(tmp_path, fake, dry=True).execute("external", "E0", "1", "7725550001", CTX).kind == DRY
-    assert fake.resets == [] and fake.sends == []
+    out = make(tmp_path, fake, dry=True).execute("external", "E0", "1", "7725550001", CTX, email_override="a@gofo.com")
+    assert out.kind == DRY and fake.resets == [] and fake.sends == []
 
 
-@pytest.mark.parametrize("kw", [dict(employee_no=None), dict(email=None), dict(email="x@evil.com")])
-def test_external_reset_unresolvable_email_escalates_and_never_resets(tmp_path, kw):
+def test_external_reset_without_a_typed_email_is_refused_and_never_resets(tmp_path):
+    """No fallback to the requester's own mailbox any more (a stale card, or a hand-made click, cannot bypass it)."""
     fake = FakeDms()
-    assert make(tmp_path, fake, **kw).execute("external", "E0", "1", "7725550001", CTX).kind == ESCALATE
+    out = make(tmp_path, fake).execute("external", "E0", "1", "7725550001", CTX)
+    assert out.kind == DENIED and "必须在指令里写" in out.text
     assert fake.resets == [] and fake.sends == []
+
+
+def test_external_reset_typed_email_outside_the_domains_is_refused(tmp_path):
+    fake = FakeDms()
+    out = make(tmp_path, fake).execute("external", "E0", "1", "7725550001", CTX, email_override="x@evil.com")
+    assert out.kind == DENIED and fake.resets == [] and fake.sends == []
 
 
 STAFF = dict(jobNumber="GL700509", userIdStr="I1", status="0", email="me@gofo.com", phone="8575550009")
@@ -70,18 +77,6 @@ def test_email_lookup_rejects_inactive_and_duplicates(tmp_path):
     dup = FakeDms(internal=[STAFF, dict(STAFF, userIdStr="I2")]).client()
     with pytest.raises(Exception, match="share jobNumber"):
         dup.find_internal_email_by_employee_no("GL700509")
-
-
-def test_external_reset_end_to_end_with_real_lookup(tmp_path):
-    fake = FakeDms(internal=[STAFF])
-    out = real(tmp_path, fake).execute("external", "E0", "1", "7725550001", CTX)
-    assert out.kind == DONE and fake.sends == [{"email": "me@gofo.com", "userId": "E0"}]
-
-
-def test_external_reset_requester_not_in_dms_escalates(tmp_path):
-    fake = FakeDms(internal=[])
-    assert real(tmp_path, fake).execute("external", "E0", "1", "7725550001", CTX).kind == ESCALATE
-    assert fake.resets == []
 
 
 def test_internal_prepare_and_reset_has_no_send_step(tmp_path):

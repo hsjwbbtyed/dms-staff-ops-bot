@@ -49,7 +49,7 @@ def test_feature_whitelist_is_separate(tmp_path):
     b, lark = bot(tmp_path, fake)
     b.cfg.reset.allowed_chat_ids.clear()
     b.cfg.reset.allowed_chat_ids.append("oc_other")
-    b._handle(CTX, "@_user_1 重置 7725550001")
+    b._handle(CTX, "@_user_1 重置 7725550001 me@gofo.com")
     assert "未开通" in lark.replies[0] and fake.resets == []
     b._handle(Ctx("ou_1", "oc_1", "om_2"), "@_user_1 离职 7725550001")      # status still allowed: gets its card
     assert [k for k, _ in lark.sent] == ["interactive"] and fake.updates == []
@@ -58,7 +58,7 @@ def test_feature_whitelist_is_separate(tmp_path):
 def test_reset_flow_card_then_confirm(tmp_path):
     fake = FakeDms()
     b, lark = bot(tmp_path, fake)
-    b._handle(CTX, "@_user_1 重置 7725550001")
+    b._handle(CTX, "@_user_1 重置 7725550001 me@gofo.com")
     (msg_type, card), = lark.sent
     assert msg_type == "interactive" and fake.resets == []           # nothing happens before the click
     value = card["elements"][1]["actions"][0]["value"]
@@ -195,3 +195,22 @@ def test_bot_wide_allowlist_also_covers_change_phone(tmp_path):
     b._handle(CTX, "@_user_1 验证码 123456")
     assert lark.replies == ["你没有使用该机器人的权限。", "你没有使用该机器人的权限。"]
     assert fake.resets == [] and fake.sends == []
+
+
+def test_reset_without_email_in_command_is_refused_before_any_search_or_card(tmp_path):
+    fake = FakeDms()
+    b, lark = bot(tmp_path, fake)
+    for text in ("@_user_1 重置 7725550001", "@_user_1 改密码 7725550001", "@_user_1 7725550001 reset"):
+        b._handle(CTX, text)
+    assert lark.sent == [] and len(lark.replies) == 3
+    assert all("必须在指令里写" in r and "<邮箱>" in r for r in lark.replies)
+    assert fake.resets == [] and fake.sends == [] and fake.calls == 0
+
+
+def test_reset_with_email_any_order_and_new_keywords_gives_a_card(tmp_path):
+    for text in ("@_user_1 改密码 a@gofo.com 7725550001", "@_user_1 7725550001 忘记密码 a@gofo.com",
+                 "@_user_1 change password 7725550001 a@gofo.com"):
+        fake = FakeDms()
+        b, lark = bot(tmp_path, fake)
+        b._handle(CTX, text)
+        assert [k for k, _ in lark.sent] == ["interactive"], text

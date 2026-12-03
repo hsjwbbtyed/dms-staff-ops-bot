@@ -22,7 +22,7 @@ def click(value, card="cardX"):
 
 def setup_reset(tmp_path):
     fake = FakeDms(); b, lark = reset_bot(tmp_path, fake)
-    return b, lark, "@_user_1 重置 7725550001", lambda: fake.resets + fake.sends
+    return b, lark, "@_user_1 重置 7725550001 me@gofo.com", lambda: fake.resets + fake.sends
 
 
 def setup_grant(tmp_path):

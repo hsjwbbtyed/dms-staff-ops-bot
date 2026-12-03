@@ -46,7 +46,8 @@ def test_email_digits_do_not_leak_into_phone_and_mention_survives():
 
 def test_reset_synonyms_with_email_any_order():
     for word in ("重置", "重置密码", "密码重置", "重设", "重设密码", "reset", "RESET", "Reset Password",
-                 "reset pwd", "resetpwd", "ResetPWD"):
+                 "reset pwd", "resetpwd", "ResetPWD", "改密码", "修改密码", "找回密码", "忘记密码", "重新设置",
+                 "初始化密码", "change password", "forgot password"):
         for text in (f"@_user_1 {word} 1121202600 a@gofo.com", f"@_user_1 {word}  a@gofo.com   1121202600",
                      f"@_user_1 1121202600 a@gofo.com {word}"):
             r = route(text)

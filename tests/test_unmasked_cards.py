@@ -20,7 +20,7 @@ def body(lark):
 
 def test_reset_card_shows_real_name_and_full_phone(tmp_path):
     b, lark = reset_bot(tmp_path, FakeDms())                     # search returns '*** Hill' / '772***0001', detail the real ones
-    b._handle(CTX, "@_user_1 重置 7725550001")
+    b._handle(CTX, "@_user_1 重置 7725550001 me@gofo.com")
     t = body(lark)
     assert "**姓名**：A B" in t and "**手机**：7725550001" in t and "***" not in t
 

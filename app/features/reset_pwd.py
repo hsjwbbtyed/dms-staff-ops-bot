@@ -25,6 +25,9 @@ FEATURE = "reset_pwd"
 KIND_NAME = {EXTERNAL: "外部员工", INTERNAL: "内部员工"}
 
 
+RESET_NEED_EMAIL = "重置密码必须在指令里写收新密码的邮箱，例如：重置 <手机号> <邮箱>（顺序不限）。"
+
+
 class ResetService:
     def __init__(self, dms: DmsClient, audit: Audit, *, dry_run: bool, internal_enabled: bool,
                  email_domains: list[str], employee_no_of: Callable[[str], str | None],
@@ -131,11 +134,9 @@ class ResetService:
                     denied = self.check_target_email(email, phone, ctx)   # re-checked at execution time
                     if denied:
                         return denied
-                else:
-                    email, problem = self._requester_email(ctx)
-                    if problem:
-                        self.audit.log(event="email_unresolved", detail=problem, **base)
-                        return Outcome(ESCALATE, "查不到你的邮箱，已转人工处理。", problem)
+                else:        # a card from before this rule, or a hand-made click: no mailbox typed = no reset
+                    self.audit.log(event="email_missing", **base)
+                    return Outcome(DENIED, RESET_NEED_EMAIL)
                 base["email"] = email
                 if dry_run:
                     self.audit.log(event="dry_run", **base)
