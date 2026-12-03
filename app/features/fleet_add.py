@@ -118,11 +118,16 @@ class FleetService:
             for w in (w for ws in lists for w in ws):
                 if len(w) >= 3:
                     near += [g.name for g in groups if _norm(w) in _norm(g.name)]
+                if "-" in w:                                      # TPA-TGD: nothing by that name, show TPA-* / *-TGD
+                    parts = [x for x in w.split("-") if len(x) >= 3]
+                    near += [g.name for g in groups if any(_norm(x) in _norm(g.name) for x in parts)][:6]
                 if len(w) >= 4:                                   # a typo: one or two letters off
                     close = difflib.get_close_matches(_norm(w), list(by_name), n=3, cutoff=0.8)
                     near = [by_name[c].name for c in close] + near
             hint = f" 你是不是想写：{'、'.join(dict.fromkeys(near[:6]))}？" if near else ""
-            return None, None, Outcome(NOTFOUND, f"没有找到组织/车队名（如 LDJ-M88）。{hint}")
+            code = next((w for ws in lists for w in ws if "-" in w), "")
+            what = f"组织/车队「{code}」" if code else "组织/车队名（如 LDJ-M88）"
+            return None, None, Outcome(NOTFOUND, f"没有找到{what}。{hint}")
         li, wi = pos[0]
         return hit(lists[li][wi]), (li, wi), None
 
