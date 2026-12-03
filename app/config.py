@@ -38,6 +38,8 @@ class Config:
     dms_auth_tag: str = "unauthorized"
     dms_token: str = ""
     dms_username: str = ""
+    token_plugin_config: str = ""     # login file of the dms-token-plugin; when set it provides the DMS token
+    token_plugin_target: str = ""
     dms_login_url: str = "https://dms.gofoexpress.com/login"
     dms_password: str = ""
     dms_keepalive_s: int = 600
@@ -77,6 +79,8 @@ class Config:
             dms_auth_tag=os.getenv("DMS_AUTH_TAG", cls.dms_auth_tag),
             dms_token=os.getenv("DMS_TOKEN", ""),
             dms_username=os.getenv("DMS_USERNAME", ""),
+            token_plugin_config=os.getenv("DMS_TOKEN_PLUGIN_CONFIG", ""),
+            token_plugin_target=os.getenv("DMS_TOKEN_PLUGIN_TARGET", ""),
             dms_login_url=os.getenv("DMS_LOGIN_URL", cls.dms_login_url),
             dms_password=os.getenv("DMS_PASSWORD", ""),
             dms_keepalive_s=int(os.getenv("DMS_KEEPALIVE_S", "600")),

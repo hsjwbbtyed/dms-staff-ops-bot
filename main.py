@@ -1,10 +1,11 @@
 import logging
+from pathlib import Path
 from datetime import datetime
 
 from app.bot import StaffOpsBot
 from app.config import Config
 from app.core.audit import Audit
-from app.core.dms import DmsClient, LoginTokenProvider, StaticTokenProvider
+from app.core.dms import DmsClient, LoginTokenProvider, PluginTokenProvider, StaticTokenProvider
 from app.timeutil import ET, UTC, fmt
 
 
@@ -45,6 +46,9 @@ def main() -> None:
     # a static DMS_TOKEN is used first; when it expires (and credentials exist) log in automatically
     tokens = StaticTokenProvider(cfg.dms_token, fallback=login) if cfg.dms_token else (
         login or LoginTokenProvider("", ""))
+    if cfg.token_plugin_config:                      # the token plugin keeps the token alive (preferred)
+        target = cfg.token_plugin_target or str(Path(cfg.token_plugin_config).with_name("bot-token.env"))
+        tokens = PluginTokenProvider(cfg.token_plugin_config, target)
     dms = DmsClient(cfg.dms_base_url, cfg.dms_auth_tag, tokens, rate_limit_wait_s=cfg.dms_rate_limit_wait_s)
     logging.info("starting: status(enabled=%s dry_run=%s) reset(enabled=%s dry_run=%s internal=%s) "
                  "grant(enabled=%s dry_run=%s) fleet(enabled=%s dry_run=%s) query(enabled=%s)",

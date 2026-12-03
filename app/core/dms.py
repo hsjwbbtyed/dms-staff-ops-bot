@@ -206,6 +206,41 @@ class LoginTokenProvider:
         return self._login(self.username, self.password, self.login_url, self._timeout)
 
 
+class PluginTokenProvider:
+    """Tokens from the dms-token-plugin (https://… zip, `pip install` its wheel): it logs in by API with a dedicated
+    account (credentials only in the plugin's own login file, never in the bot's env), checks the token against
+    /getInfo and writes it to `target_env`. get() reuses a valid token; refresh() (called on a 401) forces a new
+    login. Same account must not log in anywhere else, or the plugin and the other login kick each other off."""
+
+    def __init__(self, config: str, target_env: str, target_key: str = "DMS_TOKEN", ensure=None, timeout_s: float = 120):
+        self.config, self.target_env, self.target_key, self._timeout = config, target_env, target_key, timeout_s
+        self._ensure, self._token, self._lock = ensure, "", threading.Lock()
+
+    def _run(self, force: bool) -> str:
+        ensure = self._ensure
+        if ensure is None:
+            try:
+                from dms_token_plugin import ensure_token as ensure   # lazy: only when this provider is used
+            except ImportError as e:
+                raise LoginNeedsHuman(CODE_UNAUTHORIZED, "dms-token-plugin is not installed") from e
+        try:
+            return ensure(self.config, self.target_env, target_key=self.target_key, force=force,
+                          timeout=self._timeout, system="dms")
+        except (RuntimeError, ValueError, OSError) as e:
+            raise LoginNeedsHuman(CODE_UNAUTHORIZED, f"token plugin failed: {e}") from e
+
+    def get(self) -> str:
+        with self._lock:
+            if not self._token:
+                self._token = self._run(False)
+            return self._token
+
+    def refresh(self) -> str:
+        with self._lock:
+            self._token = self._run(True)
+            return self._token
+
+
 def digits(s: str) -> str:
     return "".join(c for c in s if c.isdigit())
 
