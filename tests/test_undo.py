@@ -103,3 +103,10 @@ def test_others_may_only_undo_their_own_step_the_privileged_may_undo_anyones(tmp
     assert card is None and "别人" in out.text
     assert undo.prepare("7725550001", other, privileged=True)[0].kind == CONFIRM
     assert undo.prepare("7725550001", CTX, privileged=False)[0].kind == CONFIRM
+
+
+def test_undo_word_may_come_after_the_number():
+    for t in ("@_user_1 7725550001 撤回", "@_user_1 772-555-0001 undo", "@_user_1 7725550001 撤销"):
+        r = route(t)
+        assert r.feature == UNDO and r.phone == "7725550001", t
+    assert route("@_user_1 添加 7725550001 LDJ-M88 撤销") is None or route("@_user_1 添加 7725550001 LDJ-M88 撤销").feature != UNDO

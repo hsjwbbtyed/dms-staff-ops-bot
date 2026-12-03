@@ -203,6 +203,9 @@ def route(text: str) -> Route | None:
     u = _UNDO_WORD.match(t)
     if u:                                   # "撤回 7725550001" / "撤回" (= my own last change); only at the start
         return Route(UNDO, extract_phone_digits(t[u.end():]))
+    tail = re.fullmatch(r"\s*(\+?[\d\-\s().]{7,}?)\s*(?:撤回|撤销|回滚|undo|rollback|revert)\s*", t, re.I)
+    if tail:                                # "7725550001 撤回": the word may also come last, but only after a bare number
+        return Route(UNDO, extract_phone_digits(tail.group(1)))
     dry = "试运行" in t or bool(re.search(r"\bdry\b", t, re.I))
     g = _GRANT_WORD.search(t)
     if g:
