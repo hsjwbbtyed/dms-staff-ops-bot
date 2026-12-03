@@ -355,6 +355,10 @@ class StaffOpsBot:
         except Exception:  # noqa: BLE001
             log.exception("unhandled error in handler")
             self.lark.dm_owner(f"⚠️ 机器人处理消息时出现未捕获错误，消息 ID：{ctx.message_id}，详见日志。")
+            try:
+                self.lark.reply(ctx.message_id, "机器人处理这条消息时出错了，已通知管理员，没有做任何修改。请稍后再试。")
+            except Exception:  # noqa: BLE001 - the user notice is best effort
+                log.exception("could not tell the requester about the error")
 
     def _reroute(self, r: Route, ctx: Ctx | None = None) -> Route:
         """`加权限 <手机号> <组织> <岗位>` means roles, not menus: with phone numbers and no menu system named,

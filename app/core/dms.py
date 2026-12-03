@@ -203,7 +203,15 @@ class LoginTokenProvider:
         if not (self.username and self.password):
             raise LoginNeedsHuman(CODE_UNAUTHORIZED, "DMS_USERNAME / DMS_PASSWORD not set")
         log.info("DMS auto login as %s", self.username[:2] + "***")
-        return self._login(self.username, self.password, self.login_url, self._timeout)
+        try:
+            return self._login(self.username, self.password, self.login_url, self._timeout)
+        except DmsError:
+            raise
+        except Exception as e:  # noqa: BLE001 - browser missing / crashed / page changed: never an "unhandled error"
+            hint = (" 服务器上没有可用的 Chromium：运行 `./venv/bin/playwright install chromium` 和 "
+                    "`sudo ./venv/bin/playwright install-deps chromium`，或改用令牌插件。"
+                    if "playwright install" in str(e) or "Executable doesn't exist" in str(e) else "")
+            raise LoginNeedsHuman(CODE_UNAUTHORIZED, f"auto login failed: {type(e).__name__}: {str(e)[:200]}.{hint}") from e
 
 
 class PluginTokenProvider:
@@ -226,8 +234,10 @@ class PluginTokenProvider:
         try:
             return ensure(self.config, self.target_env, target_key=self.target_key, force=force,
                           timeout=self._timeout, system="dms")
-        except (RuntimeError, ValueError, OSError) as e:
-            raise LoginNeedsHuman(CODE_UNAUTHORIZED, f"token plugin failed: {e}") from e
+        except DmsError:
+            raise
+        except Exception as e:  # noqa: BLE001 - whatever the plugin raises is a login problem, not a bot crash
+            raise LoginNeedsHuman(CODE_UNAUTHORIZED, f"token plugin failed: {type(e).__name__}: {str(e)[:200]}") from e
 
     def get(self) -> str:
         with self._lock:
