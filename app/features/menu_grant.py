@@ -116,10 +116,45 @@ class MenuGrantService:
         return None, Outcome(NOTFOUND, f"找不到站点（所属组织）「{site}」，请核对名称，如 DFW01。{hint}")
 
     def names_menu_system(self, rest: str) -> bool:
-        """True if the leading words of `rest` spell a menu system (站点PDA, Hub PDA, ...)."""
+        """True if some run of consecutive words in `rest` spells a menu system (站点PDA, Hub PDA, ...), anywhere."""
         words = rest.split()
         labels = {_norm(label) for _, label in self.dms.menu_systems()}
-        return any(_norm(" ".join(words[:k])) in labels for k in range(1, len(words) + 1))
+        return any(_norm(" ".join(words[i:j])) in labels
+                   for i in range(len(words)) for j in range(i + 1, len(words) + 1))
+
+    def _order_words(self, words: list[str], phones: tuple[str, ...]) -> tuple[str, str]:
+        """Site, system and menu words in any order -> (site, "<system> <menu>") as prepare() wants them.
+        The site is the word that names an organisation; the system is a run of words that spells a menu system
+        (it may contain a space: Hub PDA); whatever is left, in the order written, is the menu."""
+        words = list(words)
+        site = ""
+        if not phones:
+            names = {_norm(g.name) for g in self.dms.list_groups()}
+            idx = next((i for i, w in enumerate(words) if _norm(w) in names), None)
+            if idx is None:                       # no organisation by that name: first word, so the not-found hint shows
+                site, words = (words[0], words[1:]) if words else ("", [])
+            else:
+                site = words[idx]
+                del words[idx]
+        labels = {_norm(label) for _, label in self.dms.menu_systems()}
+        best = None                               # (start, end) of the longest run that spells a system
+        for i in range(len(words)):
+            for j in range(len(words), i, -1):
+                if _norm(" ".join(words[i:j])) in labels and (best is None or j - i > best[1] - best[0]):
+                    best = (i, j)
+                    break
+        if best:
+            i, j = best
+            words = words[i:j] + words[:i] + words[j:]
+        return site, " ".join(words)
+
+    def prepare_words(self, words: tuple[str, ...], ctx: Ctx, dry: bool = False,
+                      phones: tuple[str, ...] = ()) -> tuple[Outcome, Plan | None]:
+        try:
+            site, rest = self._order_words(list(words), phones)
+        except DmsError:                          # DMS hiccup while sorting: fall back to the written order
+            site, rest = ("", " ".join(words)) if phones else ((words[0] if words else ""), " ".join(words[1:]))
+        return self.prepare(site, rest, ctx, dry, phones)
 
     def _find_system(self, rest: str) -> tuple[tuple[int, str] | None, str, Outcome | None]:
         """Longest system label that the leading words of `rest` spell out -> (system, remaining text)."""

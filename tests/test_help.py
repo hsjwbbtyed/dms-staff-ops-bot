@@ -41,10 +41,11 @@ def test_help_lists_only_the_enabled_features_and_is_compact(tmp_path):
     b, lark = bot(tmp_path)                                    # status and change_phone are off
     b._handle(CTX, "@_user_1 帮助")
     t = lark.replies[0]
-    assert "查 <手机号>" in t and "添加 / 移除" in t and "加权限" in t and "重置" in t
+    assert "查 <手机号>" in t and "添加 / 移除" in t and "重置" in t
+    assert "加权限" not in t and "菜单" not in t                # hidden on purpose: the command works, its usage is not shown
     assert "离职" not in t and "改手机号" not in t            # switched off: not offered
-    assert t.count("\n") <= 6 and len(t) < 330                  # header + four lines + tail
-    assert len(HELP) < 520 and help_text({"query"}).count("·") == 1
+    assert t.count("\n") <= 5 and len(t) < 260                  # header + three lines + tail
+    assert "加权限" not in HELP and len(HELP) < 520 and help_text({"query"}).count("·") == 1
 
 
 def test_no_phone_or_bad_phone_gets_only_the_phone_problem(tmp_path):

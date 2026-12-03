@@ -140,10 +140,15 @@ def test_change_phone_duplicate_number_sends_card_not_sms(tmp_path):
     assert lark.replies == []
 
 
-def test_change_phone_missing_new_number(tmp_path):
-    b, lark = bot(tmp_path, FakeDms())
-    b._handle(CTX, "@_user_1 7725550001 改手机号")
-    assert "没有识别到新手机号" in lark.replies[0]
+def test_change_phone_with_a_single_number_is_an_error_asking_for_two(tmp_path):
+    fake = FakeDms()
+    b, lark = bot(tmp_path, fake)
+    for i, text in enumerate(("7725550001 改手机号", "改手机号 7725550001", "改手机号 7725550001 7725550001",
+                              "改手机号 772***0001 3015237486", "改手机号")):
+        b._handle(Ctx("ou_1", "oc_1", f"om_{i}"), "@_user_1 " + text)
+    assert len(lark.replies) == 5 and lark.sent == [] and fake.calls == 0                    # DMS is never touched
+    for r in lark.replies:
+        assert "旧号和新号两个不同的手机号" in r and "\n" not in r
 
 
 def test_change_phone_confirm_without_pending(tmp_path):

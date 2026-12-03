@@ -66,12 +66,13 @@ class Route:
 
 
 HELP_LINES = {          # one short line per feature; the bot lists only the features that are switched on
-    "query": "· 查 <手机号>：看这个人现在的站点、岗位、菜单权限",
+    "query": "· 查 <手机号>：看这个人现在的站点、岗位和权限",
     "fleet": "· 添加 / 移除 <手机号> <组织或车队> <岗位>：给司机加或去掉一个岗位（顺序不限）",
-    "grant": "· 加权限 <站点> <菜单系统> <菜单名>：给该站点的单站点临时工批量加菜单（末尾写手机号则只给这几个人）",
+    # Hidden on purpose (the command itself works; its usage is not advertised):
+    # "grant": "· 加权限 <站点> <菜单系统> <菜单名>：给该站点的单站点临时工批量加菜单（写手机号则只给这几个人），顺序不限",
     "reset": "· 重置 <手机号> [邮箱]：重置密码",
     "status": "· 离职 / 在职 <手机号>：改外部员工在职状态",
-    "change_phone": "· <旧号> 改手机号 <新号>：改司机手机号，之后回复 验证码 <码>",
+    "change_phone": "· 改手机号 <旧号> <新号>：改司机手机号（顺序不限，可用「旧」「新」标出），之后回复 验证码 <码>",
 }
 UNKNOWN = "没看懂这条指令。发「帮助」查看用法。"
 
@@ -89,6 +90,41 @@ def _trim_suffix(w: str) -> str:
         if w.endswith(suf) and len(w) > len(suf):
             return w[: -len(suf)]
     return w
+
+
+_OLD_MARK = {"旧", "原", "旧号", "原号", "旧手机号", "原手机号", "old", "from"}
+_NEW_MARK = {"新", "新号", "新手机号", "new", "to"}
+
+
+def _old_new(before: str, after: str) -> tuple[str | None, str | None]:
+    """The two numbers of a change-phone command in any order: a number right after 旧/原/old is the old one, after
+    新/new the new one; unmarked numbers are filled in the order written (old first), so "A 改手机号 B",
+    "改手机号 A B" and "A B 改手机号" all mean A -> B. A single unmarked number keeps its positional meaning:
+    before the keyword = old, after it = new."""
+    items = [(w.lower(), side) for side, part in (("b", before), ("a", after))
+             for w in re.sub(r"[,，、;；]", " ", part).split()]
+    old = new = None
+    unmarked: list[tuple[str, str]] = []
+    for i, (w, side) in enumerate(items):
+        d = _phone_word(w)
+        if not d:
+            continue
+        mark = items[i - 1][0] if i else ""
+        if mark in _OLD_MARK and old is None:
+            old = d
+        elif mark in _NEW_MARK and new is None:
+            new = d
+        else:
+            unmarked.append((d, side))
+    if old is None and new is None and len(unmarked) == 1:
+        d, side = unmarked[0]
+        return (d, None) if side == "b" else (None, d)
+    for d, _side in unmarked:
+        if old is None:
+            old = d
+        elif new is None:
+            new = d
+    return old, new
 
 
 def _squash(s: str) -> str:
@@ -110,10 +146,10 @@ def route(text: str) -> Route | None:
         words = re.sub(r"试运行|\bdry\b", " ", t[:g.start()] + " " + t[g.end():], flags=re.I).split()
         words = [w for w in re.sub(r"[,，、;；]", " ", " ".join(words)).split()]
         phones = tuple(dict.fromkeys(d for w in words if (d := _phone_word(w))))
+        plain = tuple(w for w in words if not _phone_word(w))      # site / system / menu words, any order (the service sorts them out)
         if phones:                                # "加权限 站点PDA 站点签入 7725550001 7725550002"
-            rest = " ".join(w for w in words if not _phone_word(w))
-            return Route(GRANT, None, dry=dry, rest=rest, phones=phones)
-        return Route(GRANT, None, dry=dry, site=words[0] if words else "", rest=" ".join(words[1:]))
+            return Route(GRANT, None, dry=dry, rest=" ".join(plain), phones=phones, words=plain)
+        return Route(GRANT, None, dry=dry, site=words[0] if words else "", rest=" ".join(words[1:]), words=plain)
     cap_m = _CAPTCHA_WORD.search(t)
     if cap_m:
         code_m = re.search(r"\d{3,8}", t)
@@ -121,7 +157,9 @@ def route(text: str) -> Route | None:
     cp_m = _CHANGE_PHONE_WORD.search(t)
     if cp_m:
         before, after = t[:cp_m.start()], t[cp_m.end():]
-        return Route(CHANGE_PHONE, extract_phone_digits(before), dry=dry, new_phone=extract_phone_digits(after))
+        old, new = _old_new(before, after)
+        return Route(CHANGE_PHONE, old or extract_phone_digits(before), dry=dry,
+                     new_phone=new or extract_phone_digits(after))
     rm = _REMOVE_WORD.search(t)
     if rm:                                        # "移出 <手机号> LDJ-M88 [driver]", any order
         ws = re.sub(r"试运行|\bdry\b", " ", t[:rm.start()] + " " + t[rm.end():], flags=re.I)

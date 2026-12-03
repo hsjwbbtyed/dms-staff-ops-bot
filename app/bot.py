@@ -191,10 +191,11 @@ class StaffOpsBot:
                 self.audit.log(feature=r.feature, event="denied", requester=ctx.requester,
                                chat_id=ctx.chat_id, message_id=ctx.message_id, detail=denied)
                 return self.lark.reply(ctx.message_id, denied)
+            if r.feature == CHANGE_PHONE and (not (r.phone and r.new_phone) or r.phone == r.new_phone):
+                return self.lark.reply(ctx.message_id, "改手机号需要同时写出旧号和新号两个不同的手机号"
+                                                       "（带 * 的脱敏号码不能用），如：改手机号 <旧号> <新号>。")
             if r.feature not in (GRANT, CHANGE_PHONE_CONFIRM) and not r.phone:
                 return self.lark.reply(ctx.message_id, "没有识别到手机号（带 * 的脱敏号码不能用，请发完整的 10 位号码）。")
-            if r.feature == CHANGE_PHONE and not r.new_phone:
-                return self.lark.reply(ctx.message_id, "没有识别到新手机号，请发完整的 10 位号码。")
             if not self.limiter.allow(ctx.requester):
                 self.audit.log(feature=r.feature, event="rate_limited", requester=ctx.requester,
                                chat_id=ctx.chat_id, message_id=ctx.message_id)
@@ -217,7 +218,7 @@ class StaffOpsBot:
                 else:
                     self._deliver(out, ctx, r, what="移除岗位" if r.feature == FLEET_REMOVE else "添加组织/岗位")
             elif r.feature == GRANT:
-                out, plan = self.grant.prepare(r.site, r.rest, ctx, r.dry, r.phones)
+                out, plan = self.grant.prepare_words(r.words, ctx, r.dry, r.phones)
                 if out.kind == CONFIRM and plan:
                     card = grant_card(plan, ctx, r.dry or self.cfg.grant.dry_run, uuid.uuid4().hex, r.phones)
                     self.lark.send(ctx.chat_id, "interactive", card)
