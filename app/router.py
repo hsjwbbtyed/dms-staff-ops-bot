@@ -96,7 +96,7 @@ UNKNOWN = "没看懂这条指令。发「帮助」查看用法。"
 def help_text(enabled=None, private: bool = False) -> str:
     lines = [v for k, v in HELP_LINES.items() if (enabled is None or k in enabled) and (private or k != "grant")]
     return "\n".join(["用法（@我 + 指令，中英文都行，手机号写完整 10 位）：", *lines,
-                      "· 帮助：帮助 / help / 用法", "后面加 dry / 试运行 只预览，不修改。"])
+                      "· 帮助：帮助 / help / 用法", "\n后面加 dry / 试运行 只预览，不修改。"])
 
 
 HELP = help_text()
