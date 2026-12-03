@@ -9,6 +9,7 @@ from .core.security import extract_phone_digits, strip_mentions
 
 HELP_CMD = "help"
 FLEET_MULTI = "fleet_multi"        # one message that adds and removes posts of the same person in the same group
+QUERY_ORG = "query_org"            # "does fleet X exist?" (read-only, same switch as 查询)
 STATUS, RESET, GRANT, FLEET, FLEET_REMOVE, QUERY = ("status", "reset_pwd", "menu_grant", "fleet_add", "fleet_remove",
                                                     "query")
 CHANGE_PHONE, CHANGE_PHONE_CONFIRM = "change_phone", "change_phone_confirm"
@@ -20,6 +21,8 @@ _EMAIL = re.compile(r"[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+")
 # what the user typed/sees, so only the visible text is ever parsed.
 _MAILTO = re.compile(r"\[([^\]]*)\]\(mailto:[^)]*\)")
 _GRANT_WORD = re.compile(r"加权限|开权限|添加权限|分配权限|开通权限|菜单权限")
+_ORG_WORD = re.compile(r"车队|组织|站点|\b(?:fleet|org|organi[sz]ation|station)\b", re.I)
+_EXIST_WORD = re.compile(r"是否存在|存不存在|存在吗|存在不|存在么|有没有|是否有|有吗|有没|\b(?:exists?|existing)\b", re.I)
 # read-only; only when nothing else matched. A lone 查 counts ("查 1121202600", "查1121202600") but not inside a
 # word (检查 / 排查): no CJK character right before or after it.
 _QUERY_WORD = re.compile(r"查询|查看|查一下|查找|查查|搜索|检索|看看|看下|(?<![\u4e00-\u9fff])[查搜](?![\u4e00-\u9fff])"
@@ -71,7 +74,7 @@ class Route:
 
 
 HELP_LINES = {          # one short line per feature; the bot lists only the features that are switched on
-    "query": "· 查 <手机号>：看这个人现在的站点、岗位和权限",
+    "query": "· 查 <手机号>：看这个人现在的站点、岗位和权限；查车队 <名称>：看这个组织/车队在不在 DMS",
     "fleet": "· 添加 / 移除 <手机号> <组织或车队> <岗位>：给司机加或去掉岗位（顺序不限；一条里可同时添加并移除，也可写「把A换成B」）",
     # Hidden on purpose (the command itself works; its usage is not advertised):
     # "grant": "· 加权限 <站点> <菜单系统> <菜单名>：给该站点的单站点临时工批量加菜单（写手机号则只给这几个人），顺序不限",
@@ -234,6 +237,15 @@ def route(text: str) -> Route | None:
         g = re.match(r"(\d{7,})(?=[a-z_])(.+)", email)
         if g:
             phone, email = g.group(1), g.group(2)
+    tq = re.sub(r"[查搜看](?=车队|组织|站点)", " 查 ", t)           # "查车队X": no space around the 查
+    tq = re.sub(r"这个|那个|一下", " ", tq)
+    if phone is None and not email and not (reset or left or active) and (
+            (_ORG_WORD.search(tq) and (_QUERY_WORD.search(tq) or _EXIST_WORD.search(tq))) or _EXIST_WORD.search(tq)):
+        names = _EXIST_WORD.sub(" ", _QUERY_WORD.sub(" ", _ORG_WORD.sub(" ", tq)))
+        words = tuple(w for w in re.sub(r"[,，、;；?？]", " ", names).split()
+                      if w.casefold() not in ("is", "there", "a", "the", "check"))
+        if words:
+            return Route(QUERY_ORG, None, words=words)
     if reset and not (left or active):
         hint = INTERNAL if "内部" in t else EXTERNAL if "外部" in t else None
         return Route(RESET, phone, dry=dry, kind_hint=hint, email=email)

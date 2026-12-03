@@ -31,13 +31,13 @@ from .features.query import QueryService
 from .features.menu_grant import confirm_card as grant_card
 from .features.status import StatusService
 from .features.status import confirm_card as status_card
-from .router import (CHANGE_PHONE, CHANGE_PHONE_CONFIRM, FLEET, FLEET_MULTI, FLEET_REMOVE, GRANT, HELP_CMD, QUERY, RESET, STATUS,
+from .router import (CHANGE_PHONE, CHANGE_PHONE_CONFIRM, FLEET, FLEET_MULTI, FLEET_REMOVE, GRANT, HELP_CMD, QUERY, QUERY_ORG, RESET, STATUS,
                      UNKNOWN, Route, help_text, route)
 
 log = logging.getLogger(__name__)
 
 # route.feature / card act -> the feature key used by BOT_OPEN_FEATURES and the help text
-_KEY = {STATUS: "status", RESET: "reset", GRANT: "grant", FLEET: "fleet", FLEET_REMOVE: "fleet", FLEET_MULTI: "fleet", QUERY: "query",
+_KEY = {STATUS: "status", RESET: "reset", GRANT: "grant", FLEET: "fleet", FLEET_REMOVE: "fleet", FLEET_MULTI: "fleet", QUERY: "query", QUERY_ORG: "query",
         CHANGE_PHONE: "change_phone", CHANGE_PHONE_CONFIRM: "change_phone"}
 _ACT_KEY = {"reset": "reset", "grant": "grant", "fleet": "fleet", "fleet_rm": "fleet", "fleet_multi": "fleet",
             "status": "status"}
@@ -75,7 +75,7 @@ class StaffOpsBot:
             return self.cfg.grant
         if feature in (FLEET, FLEET_REMOVE, FLEET_MULTI):
             return self.cfg.fleet
-        if feature == QUERY:
+        if feature in (QUERY, QUERY_ORG):
             return self.cfg.query
         if feature in (CHANGE_PHONE, CHANGE_PHONE_CONFIRM):
             return self.cfg.change_phone
@@ -227,6 +227,11 @@ class StaffOpsBot:
                                chat_id=ctx.chat_id, message_id=ctx.message_id)
                 return self.lark.reply(ctx.message_id, "操作过于频繁，请稍后再试。")
 
+            if r.feature == QUERY_ORG:
+                self.lark.react(ctx.message_id)
+                self.audit.log(feature=r.feature, event="ok", requester=ctx.requester, chat_id=ctx.chat_id,
+                               message_id=ctx.message_id, detail=" ".join(r.words)[:80])
+                return self.lark.reply(ctx.message_id, self.fleet.org_exists(r.words))
             if r.feature == QUERY:
                 out, card = self.query.run(r.phone, ctx)
                 if card:

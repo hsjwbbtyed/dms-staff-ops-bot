@@ -131,6 +131,22 @@ class FleetService:
         li, wi = pos[0]
         return hit(lists[li][wi]), (li, wi), None
 
+    def org_exists(self, words: tuple[str, ...]) -> str:
+        """Read-only: is each word an organisation / 车队 / 站点 in DMS? One line per word."""
+        groups = self.dms.list_groups()
+        by_name = {_norm(g.name): g for g in groups}
+        kind = {2: "车队", 3: "站点"}
+        lines = []
+        for w in words:
+            g = by_name.get(_norm(w)) or by_name.get(_org_key(w))
+            if g:
+                lines.append(f"✅ {g.name} 存在（{kind.get(g.type, '组织')}）")
+                continue
+            near = [x.name for x in groups if len(w) >= 3 and _norm(w) in _norm(x.name)]
+            near += [by_name[c].name for c in difflib.get_close_matches(_norm(w), list(by_name), n=3, cutoff=0.8)]
+            lines.append(f"❌ 没有「{w}」" + (f"。相近的：{'、'.join(dict.fromkeys(near[:6]))}" if near else ""))
+        return "\n".join(lines)
+
     def _group_and_post_text(self, words: tuple[str, ...]) -> tuple[Group | None, str, Outcome | None]:
         group, pos, bad = self._lookup_group([list(words)])
         if bad:
