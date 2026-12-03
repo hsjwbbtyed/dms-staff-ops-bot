@@ -1,0 +1,23 @@
+# systemd unit: keeps the bot running, restarts it within 10 s if it dies, starts it at boot.
+#   sudo cp deploy/dms-staff-ops-bot.service /etc/systemd/system/ && sudo systemctl daemon-reload
+#   sudo systemctl enable --now dms-staff-ops-bot
+[Unit]
+Description=DMS staff ops Lark bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dmsbot
+WorkingDirectory=/opt/dms-staff-ops-bot
+# secrets (LARK_APP_SECRET, DMS login / token plugin config) live ONLY in this file, mode 600, never in git
+EnvironmentFile=/etc/dms-staff-ops-bot/bot.env
+ExecStart=/opt/dms-staff-ops-bot/.venv/bin/python main.py
+Restart=always
+RestartSec=10
+# a bot that cannot start (bad config) should not loop forever silently
+StartLimitIntervalSec=300
+StartLimitBurst=20
+
+[Install]
+WantedBy=multi-user.target
