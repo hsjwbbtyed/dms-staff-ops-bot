@@ -73,6 +73,7 @@ class Route:
     words: tuple[str, ...] = ()   # fleet_add: the non-phone words (organisation name and post, any order)
     ops: tuple[tuple[str, tuple[str, ...]], ...] = ()   # fleet_multi: (("add"|"remove", post words), ...) in written order
     new_phone: str | None = None  # change_phone: raw digits of the new number
+    job: str = ""                 # reset: an internal employee's 员工工号 (no phone given)
     captcha: str = ""             # change_phone_confirm: the SMS code the requester typed back
 
 
@@ -254,6 +255,10 @@ def route(text: str) -> Route | None:
                       if w.casefold() not in ("is", "there", "a", "the", "check"))
         if words:
             return Route(QUERY_ORG, None, words=words)
+    if reset and not (left or active) and not email and (phone is None or len(re.sub(r"\D", "", phone)) not in (10, 11)):
+        job = next((w for w in re.split(r"[\s,，、;；]+", t) if re.fullmatch(r"(?:gl\d{4,9}|\d{6,9})", w, re.I)), "")
+        if job:                                                      # "reset 512951" / "重置 工号 GL700509"
+            return Route(RESET, None, dry=dry, kind_hint=INTERNAL, job=job.upper())
     if reset and not (left or active):
         hint = (INTERNAL if "内部" in t or re.search(r"\binternal\b", t, re.I) else
                 EXTERNAL if "外部" in t or re.search(r"\bexternal\b", t, re.I) else None)

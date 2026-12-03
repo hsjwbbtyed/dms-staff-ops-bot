@@ -145,3 +145,24 @@ def test_email_map_lookup_ignores_open_id_case(tmp_path):
     r = make(tmp_path, FakeDms())
     r.email_map = {"ou_abc": "ok@gofo.com"}
     assert r._requester_email(Ctx(requester="OU_ABC", chat_id="oc_x", message_id="om_x"))[0] == "ok@gofo.com"
+
+
+def test_reset_by_employee_number_finds_the_internal_employee_exactly(tmp_path):
+    fake = FakeDms(internal=[{"jobNumber": "512951", "userIdStr": "I1", "status": "0", "email": "x@gofo.com", "phone": "7725550009"},
+                             {"jobNumber": "5129511", "userIdStr": "I2", "status": "0", "email": "y@gofo.com", "phone": "7725550008"}])
+    s = make(tmp_path, fake, internal=True)
+    out, staff = s.prepare_job("512951", CTX)                  # the fuzzy box also returns 5129511: only the exact one counts
+    assert out.kind == CONFIRM and staff.user_id_str == "I1" and staff.kind == "internal" and staff.phone == "7725550009"
+    assert s.prepare_job("999999", CTX)[0].kind == NOTFOUND
+    assert make(tmp_path, fake, internal=False).prepare_job("512951", CTX)[0].kind == DENIED     # INTERNAL_ENABLED is off
+    gone = FakeDms(internal=[{"jobNumber": "700001", "userIdStr": "I3", "status": "1", "email": "z@gofo.com", "phone": "7725550007"}])
+    assert make(tmp_path, gone, internal=True).prepare_job("700001", CTX)[0].kind == DENIED       # not 在职
+
+
+def test_reset_by_employee_number_routing():
+    from app.router import RESET, route
+    for t in ("reset 512951", "重置 512951", "重置 工号 512951", "reset internal 512951", "512951 重置"):
+        r = route("@_user_1 " + t)
+        assert (r.feature, r.job, r.phone, r.kind_hint) == (RESET, "512951", None, "internal"), t
+    assert route("@_user_1 reset gl700509").job == "GL700509"
+    assert route("@_user_1 reset 7725550001").job == "" and route("@_user_1 reset 7725550001").phone == "7725550001"

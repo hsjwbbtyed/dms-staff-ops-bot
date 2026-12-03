@@ -346,6 +346,11 @@ class DmsClient:
     def search_internal_by_phone(self, phone: str) -> list[Staff]:
         return self._search_internal(phoneNumber=phone)
 
+    def search_internal_by_job_number(self, job: str) -> list[Staff]:
+        """内部员工管理 → 员工工号 box (the jobNumber filter; userNo is a fuzzy different field). Exact matches only."""
+        want = job.strip().upper()
+        return [c for c in self._search_internal(jobNumber=want) if c.job_number.strip().upper() == want]
+
     def reveal_worker(self, w: "TempWorker") -> "TempWorker":
         """The same worker with real name and phone from the detail record. Never raises on a DMS hiccup
         (the masked search values stay); an auth failure still propagates."""

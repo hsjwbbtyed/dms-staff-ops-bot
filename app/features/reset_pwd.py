@@ -82,6 +82,32 @@ class ResetService:
         except Exception as e:  # noqa: BLE001
             return self._error(e, base), None
 
+    def prepare_job(self, job: str, ctx: Ctx) -> tuple[Outcome, Staff | None]:
+        """`重置 <工号>`: find the INTERNAL employee by 员工工号 (exact) and ask for confirmation. Same checks as by phone."""
+        base = self._base(ctx)
+        if not self.internal_enabled:
+            self.audit.log(event="internal_disabled", **base)
+            return Outcome(DENIED, "内部员工密码重置暂未开通。"), None
+        try:
+            found = self.dms.search_internal_by_job_number(job)
+            if not found:
+                self.audit.log(event="not_found", detail=f"job {job}", **base)
+                return Outcome(NOTFOUND, f"内部员工里没有工号 {job}，请核对后重发。"), None
+            if len(found) > 1:
+                reason = f"工号 {job} 匹配到 {len(found)} 个账号"
+                self.audit.log(event="escalate", detail=reason, **base)
+                return Outcome(ESCALATE, f"{reason}，已转人工处理。", reason), None
+            staff = found[0]
+            if staff.status != ACTIVE:
+                self.audit.log(event="not_active", target_kind=staff.kind, target_user_no=staff.user_no, **base)
+                return Outcome(DENIED, f"工号 {job} 当前不是在职状态，不能重置密码。"), None
+            detail = self.dms.get_detail(staff.user_id_str)
+            self.audit.log(event="search", target_kind=staff.kind, target_user_no=staff.user_no, detail=f"job {job}", **base)
+            return Outcome(CONFIRM, ""), replace(staff, name=detail.get("userName") or "",
+                                                 phone=detail.get("phoneNumber") or "")
+        except Exception as e:  # noqa: BLE001
+            return self._error(e, base), None
+
     def check_target_email(self, email: str, phone: str, ctx: Ctx) -> Outcome | None:
         """Mailbox typed in the command: must be inside the allowed domains. None = fine."""
         if email_allowed(self.email_domains, email):

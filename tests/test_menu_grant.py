@@ -341,3 +341,14 @@ def test_dry_run_and_phone_mode_current_menus(tmp_path):
     assert out.kind == DRY and "目前的菜单权限" not in out.text
     out = svc(tmp_path, FakeMenuDms())[0].execute(None, 4, 16790, False, CTX, PHONES)
     assert "· 2001 李2001" in out.text and "站点PDA（2 项）入库、入库/站点签入" in out.text
+
+
+def test_a_bare_add_that_names_a_menu_system_runs_the_menu_feature(tmp_path):
+    from app.router import FLEET as FLEET_F, GRANT as GRANT_F, route as route_
+    b, lark = _bot(tmp_path, FakeMenuDms())
+    r = b._reroute(route_("@_user_1 add DFW01 站点PDA 站点签入"))
+    assert r.feature == GRANT_F and r.words == ("DFW01", "站点PDA", "站点签入") and not r.phones
+    r = b._reroute(route_("@_user_1 add 7725550001 7725550002 站点PDA 站点签入"))
+    assert r.feature == GRANT_F and r.phones == ("7725550001", "7725550002")
+    r = b._reroute(route_("@_user_1 添加 7725550001 LDJ-M88 driver"))                   # roles stay roles
+    assert r.feature == FLEET_F

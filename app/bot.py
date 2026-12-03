@@ -245,7 +245,7 @@ class StaffOpsBot:
                 return self.lark.reply(ctx.message_id, UNKNOWN)
             if r.feature == HELP_CMD:
                 return self.lark.reply(ctx.message_id, self._help(ctx.requester, ctx.private))
-            r = self._reroute(r)
+            r = self._reroute(r, ctx)
             fcfg = self._fcfg(r.feature)
             if not fcfg.enabled:
                 return self.lark.reply(ctx.message_id, "该功能暂未开通。")
@@ -257,7 +257,7 @@ class StaffOpsBot:
             if r.feature == CHANGE_PHONE and (not (r.phone and r.new_phone) or r.phone == r.new_phone):
                 return self.lark.reply(ctx.message_id, "改手机号需要同时写出旧号和新号两个不同的手机号，"
                                                        "如：改手机号 <旧号> <新号>。")
-            if r.feature not in (GRANT, CHANGE_PHONE_CONFIRM, UNDO) and not r.phone:
+            if r.feature not in (GRANT, CHANGE_PHONE_CONFIRM, UNDO) and not r.phone and not r.job:
                 return self.lark.reply(ctx.message_id, "没有识别到手机号，请发完整的 10 位号码。")
             if not self.limiter.allow(ctx.requester):
                 self.audit.log(feature=r.feature, event="rate_limited", requester=ctx.requester,
@@ -324,6 +324,13 @@ class StaffOpsBot:
             elif r.feature == CHANGE_PHONE_CONFIRM:
                 out = self.change_phone.confirm(r.captcha, ctx)
                 self._deliver(out, ctx, r, what="改手机号")
+            elif r.feature == RESET and r.job:
+                out, staff = self.reset.prepare_job(r.job, ctx)
+                if out.kind == CONFIRM and staff:
+                    self.lark.send(ctx.chat_id, "interactive",
+                                   confirm_card(staff, ctx, validate_phone(staff.phone)[0] or "", "", r.dry))
+                else:
+                    self._deliver(out, ctx, r)
             else:
                 if r.email:
                     bad = self.reset.check_target_email(r.email, r.phone, ctx)
@@ -339,9 +346,22 @@ class StaffOpsBot:
             log.exception("unhandled error in handler")
             self.lark.dm_owner(f"⚠️ 机器人处理消息时出现未捕获错误，消息 ID：{ctx.message_id}，详见日志。")
 
-    def _reroute(self, r: Route) -> Route:
+    def _reroute(self, r: Route, ctx: Ctx | None = None) -> Route:
         """`加权限 <手机号> <组织> <岗位>` means roles, not menus: with phone numbers and no menu system named,
         hand it to the organisation/post feature (that feature's own whitelist then applies)."""
+        if r.feature in (FLEET, GRANT) and ctx is not None and all(
+                self._access(self._fcfg(f), ctx.chat_id, ctx.requester, _KEY[f]) for f in (FLEET, GRANT)):
+            return r                       # allowed for neither: no DMS lookup, the access check below answers
+        if r.feature == FLEET and r.words:                         # a bare "add" that names a menu system is 加权限
+            try:
+                if self.grant.names_menu_system(" ".join(r.words)):
+                    phones = r.phones or ((r.phone,) if r.phone else ())
+                    if phones:
+                        return Route(GRANT, None, dry=r.dry, rest=" ".join(r.words), phones=phones, words=r.words)
+                    return Route(GRANT, None, dry=r.dry, site=r.words[0], rest=" ".join(r.words[1:]), words=r.words)
+            except Exception:  # noqa: BLE001 - DMS hiccup: stay with the organisation/post feature
+                log.exception("could not tell menu system from organisation")
+            return r
         if r.feature != GRANT or not r.phones:
             return r
         try:
