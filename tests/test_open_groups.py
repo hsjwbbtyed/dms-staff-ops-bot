@@ -88,8 +88,8 @@ def test_the_owner_keeps_everything_in_an_open_group_and_help_depends_on_who_ask
     say(b, "@_user_1 帮助", sender=OWNER, mid="om_1")
     say(b, "@_user_1 帮助", sender=STRANGER, mid="om_2")
     owner_help, other_help = lark.replies
-    assert "重置" in owner_help and "添加 / 移除" in owner_help and "查 <手机号>" in owner_help
-    assert "查 <手机号>" in other_help and "重置" not in other_help and "添加" not in other_help and "离职" not in other_help
+    assert "重置" in owner_help and "添加岗位" in owner_help and "查询" in owner_help
+    assert "查询" in other_help and "重置" not in other_help and "添加" not in other_help and "离职" not in other_help
     assert "加权限" not in owner_help and "加权限" not in other_help
 
 

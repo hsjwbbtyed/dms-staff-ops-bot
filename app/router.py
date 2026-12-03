@@ -77,14 +77,17 @@ class Route:
     captcha: str = ""             # change_phone_confirm: the SMS code the requester typed back
 
 
-HELP_LINES = {          # one short line per feature; the bot lists only the features that are switched on
-    "query": "· 查 <手机号>：看这个人现在的站点、岗位和权限；查车队 <名称>：看这个组织/车队在不在 DMS",
-    "fleet": "· 添加 / 移除 <手机号> <组织或车队> <岗位>：给司机加或去掉岗位（顺序不限；一条里可同时添加并移除，也可写「把A换成B」）",
+HELP_LINES = {          # the bot lists only the features that are switched on (and, for 加权限, only in a private chat)
+    "query": "· 查询：查 / 查询 / query / select / search / find / lookup <手机号>，看这个人的站点、岗位和权限\n"
+             "· 查车队：查车队 / check fleet <名称>（也可写 是否存在 / exists），看这个组织/车队在不在 DMS",
+    "fleet": "· 添加岗位：添加 / 新增 / 加入 / add / assign / append <手机号> <组织或车队> <岗位>\n"
+             "· 移除岗位：移除 / 移出 / 删除 / 去掉 / remove / delete / del / drop / revoke <手机号> <组织或车队> <岗位>\n"
+             "  顺序不限；一条里可同时添加并移除；换岗位写「把A换成B」/ replace / swap",
     # shown only in a private chat with an allowed person (help_text(private=True)); never in groups
-    "grant": "· 加权限 <站点> <菜单系统> <菜单名>：给该站点的单站点临时工批量加菜单（写手机号则只给这几个人），顺序不限",
-    "undo": "· 撤回 [<手机号>]：撤销机器人对这个人做的上一步修改（岗位、在职状态），可连续撤回两步以上",
-    "reset": "· 重置 <手机号> [邮箱]：重置密码（内部员工写「重置 内部 <手机号>」）",
-    "status": "· 离职 / 在职 <手机号>：改外部员工在职状态",
+    "grant": "· 加权限：加权限 / add permission / grant <站点> <菜单系统> <菜单名>，给该站点的单站点临时工批量加菜单（写手机号则只给这几个人），顺序不限",
+    "undo": "· 撤回：撤回 / 撤销 / 回滚 / undo / rollback / revert [<手机号>]，撤销机器人对这个人做的上一步修改，可连续撤回",
+    "reset": "· 重置密码：重置 / reset <手机号或工号> [邮箱]；内部员工写 内部 / internal，外部写 外部 / external",
+    "status": "· 在职状态：离职 / resign / terminate / inactive <手机号>；在职 / 复职 / activate / reactivate / active <手机号>",
     "change_phone": "· 改手机号 <旧号> <新号>：改司机手机号（顺序不限，可用「旧」「新」标出），之后回复 验证码 <码>",
 }
 UNKNOWN = "没看懂这条指令。发「帮助」查看用法。"
@@ -92,7 +95,8 @@ UNKNOWN = "没看懂这条指令。发「帮助」查看用法。"
 
 def help_text(enabled=None, private: bool = False) -> str:
     lines = [v for k, v in HELP_LINES.items() if (enabled is None or k in enabled) and (private or k != "grant")]
-    return "\n".join(["用法（@我 + 指令，手机号写完整 10 位）：", *lines, "后面加 dry 只预览，不修改。"])
+    return "\n".join(["用法（@我 + 指令，中英文都行，手机号写完整 10 位）：", *lines,
+                      "· 帮助：帮助 / help / 用法", "后面加 dry / 试运行 只预览，不修改。"])
 
 
 HELP = help_text()

@@ -24,11 +24,11 @@ def bot(tmp_path, **kw):
     return StaffOpsBot(cfg, FakeDms().client(), Audit(str(tmp_path / "a.db")), lark), lark
 
 
-def test_unknown_message_gets_one_short_line(tmp_path):
+def test_anything_that_is_not_a_command_gets_the_help(tmp_path):
     b, lark = bot(tmp_path)
-    for text in ("@_user_1 你好", "@_user_1 你怎么回事？", "@_user_1 asdf"):
+    for text in ("@_user_1 你好", "@_user_1 你怎么回事？", "@_user_1 asdf", "@_user_1 1"):
         b._handle(CTX, text)
-    assert lark.replies == [UNKNOWN] * 3 and "\n" not in UNKNOWN and "用法" in UNKNOWN and "帮助" in UNKNOWN
+    assert lark.replies == [b._help("ou_1")] * 4 and "没看懂" not in lark.replies[0] and "用法" in lark.replies[0]
 
 
 def test_help_command_words_and_only_whole_message():
@@ -38,15 +38,19 @@ def test_help_command_words_and_only_whole_message():
         assert route(t) is None or route(t).feature != HELP_CMD, t
 
 
-def test_help_lists_only_the_enabled_features_and_is_compact(tmp_path):
+def test_help_lists_every_chinese_and_english_command_word_of_the_enabled_features(tmp_path):
     b, lark = bot(tmp_path)                                    # status and change_phone are off
     b._handle(CTX, "@_user_1 帮助")
     t = lark.replies[0]
-    assert "查 <手机号>" in t and "添加 / 移除" in t and "重置" in t
-    assert "加权限" not in t and "菜单" not in t                # hidden on purpose: the command works, its usage is not shown
-    assert "离职" not in t and "改手机号" not in t            # switched off: not offered
-    assert t.count("\n") <= 5 and len(t) < 260                  # header + three lines + tail
-    assert "加权限" not in HELP and len(HELP) < 520 and help_text({"query"}).count("·") == 1
+    for w in ("查询", "query", "select", "search", "find", "lookup", "查车队", "check fleet", "exists",
+              "添加", "add", "assign", "append", "移除", "remove", "delete", "del", "drop", "revoke", "replace", "swap",
+              "撤回", "undo", "rollback", "revert", "重置", "reset", "internal", "external", "帮助", "help"):
+        assert w in t, w
+    assert "加权限" not in t and "grant" not in t                # hidden in groups on purpose
+    assert "离职" not in t and "改手机号" not in t              # switched off: not offered
+    assert "加权限" not in HELP
+    assert "加权限" in help_text(None, private=True) and "grant" in help_text(None, private=True)
+    assert "离职" in help_text(None) and "resign" in help_text(None) and "activate" in help_text(None)
 
 
 def test_no_phone_or_bad_phone_gets_only_the_phone_problem(tmp_path):

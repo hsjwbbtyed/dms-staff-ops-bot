@@ -242,7 +242,7 @@ class StaffOpsBot:
         try:
             r = route(text)
             if not r:
-                return self.lark.reply(ctx.message_id, UNKNOWN)
+                return self.lark.reply(ctx.message_id, self._help(ctx.requester, ctx.private))     # not a command -> the help
             if r.feature == HELP_CMD:
                 return self.lark.reply(ctx.message_id, self._help(ctx.requester, ctx.private))
             r = self._reroute(r, ctx)
@@ -306,7 +306,7 @@ class StaffOpsBot:
                     self.lark.send(ctx.chat_id, "interactive", card)
                 else:
                     if not ctx.private:                       # the usage line of 加权限 is shown in a private chat only
-                        out = dataclasses.replace(out, text=out.text.replace(grant_usage, "").strip() or UNKNOWN)
+                        out = dataclasses.replace(out, text=out.text.replace(grant_usage, "").strip() or self._help(ctx.requester, False))
                     self._deliver(out, ctx, r, what="加菜单权限")
             elif r.feature == STATUS:
                 out, plan = self.status.prepare(r.phone, r.status, ctx, r.dry, log_prepared=True)
