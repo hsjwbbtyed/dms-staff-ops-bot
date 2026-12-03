@@ -4,7 +4,7 @@ import time
 from types import SimpleNamespace as NS
 
 from app.core.outcome import Ctx
-from tests.helpers import FakeDms
+from tests.helpers import FakeDms, sent_text
 from tests.test_bot import bot
 
 CTX = Ctx("ou_1", "oc_1", "om_1")
@@ -49,7 +49,7 @@ def test_confirm_writes_once_cancel_blocks_and_result_names_the_person(tmp_path)
     assert "处理中" in b.on_card(click(confirm)).toast.content
     b._pool.shutdown(wait=True)
     assert fake.detail["status"] == "1" and len(fake.updates) == 1
-    text = lark.sent[-1][1]["text"]
+    text = sent_text(lark.sent[-1])
     assert "已由「在职」改为「离职」" in text and "A B" in text and "Driver" in text      # name, post, site: spot a wrong person
     assert "已处理过" in b.on_card(click(confirm)).toast.content and "无法取消" in b.on_card(click(cancel)).toast.content
 
@@ -79,7 +79,7 @@ def test_dry_run_card_previews_only(tmp_path):
     assert "试运行" in t
     b.on_card(click(card_of(lark)["elements"][1]["actions"][0]["value"]))
     b._pool.shutdown(wait=True)
-    assert fake.updates == [] and "[试运行]" in lark.sent[-1][1]["text"]
+    assert fake.updates == [] and "[试运行]" in sent_text(lark.sent[-1])
 
 
 def test_card_flow_audit_trail(tmp_path):

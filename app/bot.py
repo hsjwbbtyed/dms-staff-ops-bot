@@ -396,6 +396,8 @@ class StaffOpsBot:
         act = value.get("act")
         if act == CANCEL_ACT:
             return self._on_cancel(value, clicker, chat_id, card_msg, toast)
+        if act == "undo_open":
+            return self._on_undo_open(value, clicker, chat_id, card_msg, toast)
         if act not in ("reset", "grant", "fleet", "fleet_rm", "fleet_multi", "status", "undo"):
             return toast("error", "未知操作")
         if clicker != value.get("requester"):
@@ -420,6 +422,27 @@ class StaffOpsBot:
                "fleet_multi": self._do_fleet_multi, "status": self._do_status, "undo": self._do_undo}.get(act, self._do_reset)
         self._pool.submit(job, chat_id, card_msg, clicker, value)
         return toast("info", "处理中，结果稍后在群里通知。")
+
+    def _on_undo_open(self, value: dict, clicker: str, chat_id: str, card_msg: str, toast) -> P2CardActionTriggerResponse:
+        """The 撤回这一步 button of a success card. Opens the normal confirm card for the clicker; changes nothing.
+        Allowed: the person who made the change, the owner / BOT_ALLOWED_OPEN_IDS, the IT group."""
+        if not (clicker == value.get("requester") or self._sender_allowed(clicker) or self._it_member(clicker)):
+            return toast("error", "只有发起人、IT 组或管理员可以撤回。")
+        denied = self._access(self.cfg.fleet, chat_id, clicker, "fleet")
+        if denied or not self.cfg.fleet.enabled:
+            return toast("error", denied or "该功能暂未开通。")
+        issued = float(value.get("ts") or 0)
+        if self.cfg.card_ttl_s > 0 and time.time() - issued > self.cfg.card_ttl_s:
+            return toast("error", "这个按钮已过期，请直接发「撤回」。")
+        if not self.limiter.allow(clicker):
+            return toast("error", "操作过于频繁，请稍后再试。")
+        key = f"{card_msg}:open:{clicker}"
+        with self._lock:
+            if key in self._done:
+                return toast("info", "已经弹出过确认卡了。")
+            self._done.add(key)
+        self._pool.submit(self._open_undo, chat_id, card_msg, clicker, value)
+        return toast("info", "正在打开撤回确认卡…")
 
     _OF = {"reset": ("reset_pwd", "重置密码"), "grant": ("menu_grant", "批量加菜单权限"), "fleet": ("fleet_add", "添加组织/岗位"),
            "fleet_rm": ("fleet_add", "移除岗位"), "fleet_multi": ("fleet_add", "修改岗位"),
@@ -449,6 +472,42 @@ class StaffOpsBot:
         return P2CardActionTriggerResponse({"toast": {"type": "info", "content": "已取消，没有做任何修改。"},
                                             "card": {"type": "raw", "data": cancelled_card(f"**{name}**")}})
 
+    def _send_done(self, chat_id: str, requester: str, out: Outcome, uid: str = "") -> None:
+        """The result message. A finished change that can be undone comes as a card with a 撤回这一步 button; the
+        button only opens the usual confirm card (see `on_card`, act undo_open) and writes nothing."""
+        entry = None
+        if out.kind == DONE and uid:
+            steps = self.undo_store.steps(uid, 1)
+            entry = steps[0] if steps and steps[0].requester == requester else None
+        if not entry:
+            return self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> {out.text}'})
+        card = {"config": {"wide_screen_mode": True},
+                "header": {"title": {"tag": "plain_text", "content": "已完成"}, "template": "green"},
+                "elements": [
+                    {"tag": "div", "text": {"tag": "lark_md", "content": f"<at id={requester}></at> {out.text}"}},
+                    {"tag": "action", "actions": [{
+                        "tag": "button", "type": "default", "text": {"tag": "plain_text", "content": "撤回这一步"},
+                        "value": {"act": "undo_open", "requester": requester, "uid": uid, "eid": entry.id,
+                                  "ts": int(time.time())}}]},
+                    {"tag": "note", "elements": [{"tag": "plain_text", "content":
+                        "点「撤回这一步」只会弹出确认卡，不会直接修改。发起人、IT 组和管理员可点。"}]}]}
+        self.lark.send(chat_id, "interactive", card)
+
+    def _open_undo(self, chat_id: str, card_msg: str, clicker: str, value: dict) -> None:
+        ctx = Ctx(clicker, chat_id, card_msg)
+        try:
+            out, card = self.undo.prepare(None, ctx, self._sender_allowed(clicker) or self._it_member(clicker),
+                                          uid=str(value["uid"]), eid=int(value["eid"]))
+        except Exception:  # noqa: BLE001
+            log.exception("undo open failed")
+            out, card = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "undo prepare raised, see log"), None
+        if card:
+            self.lark.send(chat_id, "interactive", card)
+        else:
+            self.lark.send(chat_id, "text", {"text": f'<at user_id="{clicker}"></at> {out.text}'})
+            if out.kind == ESCALATE:
+                self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：撤回操作\n{self.lark.who(clicker, chat_id)}")
+
     def _do_fleet_multi(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
         ctx = Ctx(requester, chat_id, card_msg)
         try:
@@ -458,7 +517,7 @@ class StaffOpsBot:
         except Exception:  # noqa: BLE001
             log.exception("multi post change failed")
             out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "fleet execute_multi raised, see log")
-        self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> {out.text}'})
+        self._send_done(chat_id, requester, out, value.get("uid", ""))
         if out.kind == ESCALATE:
             self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：修改岗位\n"
                                f"{self.lark.who(requester, chat_id)}")
@@ -482,7 +541,7 @@ class StaffOpsBot:
         except Exception:  # noqa: BLE001
             log.exception("status change failed")
             out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "status execute raised, see log")
-        self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> {out.text}'})
+        self._send_done(chat_id, requester, out, value.get("uid", ""))
         if out.kind == ESCALATE:
             self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：改在职状态\n"
                                f"{self.lark.who(requester, chat_id)}")
@@ -496,7 +555,7 @@ class StaffOpsBot:
         except Exception:  # noqa: BLE001
             log.exception("fleet add failed")
             out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "fleet execute raised, see log")
-        self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> {out.text}'})
+        self._send_done(chat_id, requester, out, value.get("uid", ""))
         if out.kind == ESCALATE:
             self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：添加组织/岗位\n"
                                f"{self.lark.who(requester, chat_id)}")

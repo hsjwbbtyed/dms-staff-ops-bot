@@ -1,3 +1,4 @@
+from tests.helpers import sent_text
 """Removal is matched against what the person HAS: 'manager' means the one manager he holds, no retyping."""
 from types import SimpleNamespace as NS
 
@@ -108,7 +109,7 @@ def test_bot_choice_card_removes_only_the_button_that_was_pressed(tmp_path):
     assert "无法取消" in b.on_card(click(actions[2]["value"])).toast.content
     b._pool.shutdown(wait=True)
     assert fake.vos == [{"groupId": 2, "postList": [115, 112]}]                          # DSP Manager is still there
-    assert "已从 车队 TEST-DSP 里移除岗位「DSP Financial Manager」" in lark.sent[-1][1]["text"]
+    assert "已从 车队 TEST-DSP 里移除岗位「DSP Financial Manager」" in sent_text(lark.sent[-1])
 
 
 def test_bot_choice_card_cancel_and_stranger(tmp_path):

@@ -48,12 +48,18 @@ class UndoService:
         return "\n".join(lines)
 
     # ------------------------------------------------------------------ step 1
-    def prepare(self, raw_phone: str | None, ctx: Ctx, privileged: bool = True) -> tuple[Outcome, dict | None]:
+    def prepare(self, raw_phone: str | None, ctx: Ctx, privileged: bool = True,
+                uid: str | None = None, eid: int | None = None) -> tuple[Outcome, dict | None]:
         """(CONFIRM, card) or (final outcome, None). `privileged` (owner / IT group) may undo other people's steps;
-        everybody else only their own."""
+        everybody else only their own. `uid`/`eid` (the 撤回 button of a success card) name the employee and the step
+        directly; the step must still be that employee's newest one."""
         base = self._base(ctx)
         try:
-            if raw_phone:
+            if uid:
+                phone = ""
+                if not self.store.steps(uid, 1) or (eid is not None and self.store.steps(uid, 1)[0].id != eid):
+                    return Outcome(NOOP, "这一步已经撤回，或这位员工之后又有新的操作；请重新发「撤回」。"), None
+            elif raw_phone:
                 phone, err = validate_phone(raw_phone)
                 if not phone:
                     return Outcome(INVALID, err), None

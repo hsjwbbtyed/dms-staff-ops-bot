@@ -111,3 +111,9 @@ class FakeLark:
     def employee_no(self, open_id): return self._eno
     def profile_email(self, open_id): return None
     def who(self, open_id, chat_id): return f"发起人：{open_id}\n来自：{chat_id}"
+
+
+def sent_text(msg) -> str:
+    """Text of a message the bot sent: a plain text, or the body of a result card (the 撤回 button card)."""
+    content = msg[1]
+    return content["text"] if "text" in content else content["elements"][0]["text"]["content"]

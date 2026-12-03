@@ -5,7 +5,7 @@ from app.bot import StaffOpsBot
 from app.config import Config, FeatureCfg
 from app.core.audit import Audit
 from app.core.outcome import Ctx
-from tests.helpers import FakeDms, FakeLark
+from tests.helpers import FakeDms, FakeLark, sent_text
 
 CTX = Ctx("ou_1", "oc_1", "om_1")
 
@@ -29,7 +29,7 @@ def test_status_sends_a_card_first_and_writes_only_after_confirm(tmp_path):
     value = card["elements"][1]["actions"][0]["value"]
     assert (value["act"], value["to"]) == ("status", "1")
     b._do_status("oc_1", "card1", "ou_1", value)
-    assert fake.detail["status"] == "1" and "已由「在职」改为「离职」" in lark.sent[-1][1]["text"] and lark.owner == []
+    assert fake.detail["status"] == "1" and "已由「在职」改为「离职」" in sent_text(lark.sent[-1]) and lark.owner == []
 
 
 def test_not_found_replies_without_bothering_owner(tmp_path):
@@ -64,7 +64,7 @@ def test_reset_flow_card_then_confirm(tmp_path):
     value = card["elements"][1]["actions"][0]["value"]
     b._do_reset("oc_1", "card1", "ou_1", value)
     assert fake.sends == [{"email": "me@gofo.com", "userId": "E0"}]
-    assert "已发送到 me@gofo.com" in lark.sent[-1][1]["text"]
+    assert "已发送到 me@gofo.com" in sent_text(lark.sent[-1])
 
 
 def test_help_and_missing_phone(tmp_path):
@@ -105,7 +105,7 @@ def test_dry_keyword_on_reset_previews_and_never_writes_even_with_dry_run_off(tm
     assert value["dry"] is True and "试运行" in json.dumps(card, ensure_ascii=False)
     b._do_reset("oc_1", "om_card", "ou_1", value)
     assert fake.resets == [] and fake.sends == []
-    assert "试运行" in lark.sent[-1][1]["text"]
+    assert "试运行" in sent_text(lark.sent[-1])
 
 
 def test_reset_without_dry_keyword_still_really_resets_when_dry_run_off(tmp_path):

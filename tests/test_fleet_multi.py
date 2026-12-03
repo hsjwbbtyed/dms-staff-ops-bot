@@ -5,6 +5,7 @@ import pytest
 
 from app.core.outcome import CONFIRM, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, Ctx
 from app.router import FLEET, FLEET_MULTI, FLEET_REMOVE, route
+from tests.helpers import sent_text
 from tests.test_fleet_add import FakeFleetDms, events, svc
 from tests.test_fleet_add import _bot as fleet_bot
 
@@ -164,7 +165,7 @@ def test_bot_flow_one_card_one_save_and_cancel(tmp_path):
     assert "处理中" in b.on_card(click(value, card="cardM2")).toast.content
     b._pool.shutdown(wait=True)
     assert len(fake.updates) == 1 and fake.vos == [{"groupId": 158, "postList": [151]}, {"groupId": 118, "postList": [259]}]
-    assert "追加岗位「DSP Driver Lead」，并移除岗位「Driver」" in lark.sent[-1][1]["text"]
+    assert "追加岗位「DSP Driver Lead」，并移除岗位「Driver」" in sent_text(lark.sent[-1])
 
 
 def test_bot_multi_card_expires_and_checks_the_clicker(tmp_path, monkeypatch):

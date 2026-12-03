@@ -11,7 +11,7 @@ from app.core.dms import DmsClient, StaticTokenProvider
 from app.core.outcome import CONFIRM, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, Ctx
 from app.features.fleet_add import FleetService
 from app.router import FLEET, GRANT, route
-from tests.helpers import FakeLark
+from tests.helpers import FakeLark, sent_text
 
 CTX = Ctx("ou_1", "oc_1", "om_1")
 GROUPS = [{"groupId": 118, "groupName": "LDJ01", "type": 3}, {"groupId": 158, "groupName": "LDJ-M88", "type": 2},
@@ -186,7 +186,7 @@ def test_bot_flow_card_click_once_and_wrong_person(tmp_path):
     assert b.on_card(_click(value, who="ou_evil")).toast.content.startswith("只有发起人")
     assert "处理中" in b.on_card(_click(value)).toast.content
     b._pool.shutdown(wait=True)
-    assert len(fake.updates) == 1 and "已加入 车队 LDJ-M88" in lark.sent[-1][1]["text"]
+    assert len(fake.updates) == 1 and "已加入 车队 LDJ-M88" in sent_text(lark.sent[-1])
     assert "已处理过" in b.on_card(_click(value)).toast.content and len(fake.updates) == 1
 
 
@@ -356,8 +356,8 @@ def test_bot_remove_card_confirm_and_cancel(tmp_path):
     assert "处理中" in b.on_card(_click(value, card="cardR2")).toast.content
     b._pool.shutdown(wait=True)
     assert fake.vos == [{"groupId": 158, "postList": [115]}, {"groupId": 118, "postList": [259]}]
-    assert "已从 车队 LDJ-M88 里移除岗位「DSP Driver Lead」" in lark.sent[-1][1]["text"]
-    assert "该员工目前的组织/岗位" in lark.sent[-1][1]["text"]
+    assert "已从 车队 LDJ-M88 里移除岗位「DSP Driver Lead」" in sent_text(lark.sent[-1])
+    assert "该员工目前的组织/岗位" in sent_text(lark.sent[-1])
 
 
 def test_remove_goes_through_the_allowlists(tmp_path):
