@@ -132,7 +132,11 @@ class StaffOpsBot:
         return self.cfg.auto_open_groups and self.chats.is_open(chat_id)
 
     def _access(self, fcfg, chat_id: str, open_id: str, key: str = "") -> str | None:
-        if self._sender_allowed(open_id):                          # the owner / BOT_ALLOWED_OPEN_IDS: unchanged rules
+        if self._sender_allowed(open_id):                          # the owner / BOT_ALLOWED_OPEN_IDS
+            if self._chat_open(chat_id):                           # a group the bot was pulled into: whitelisted for them
+                if fcfg.allowed_open_ids and open_id not in fcfg.allowed_open_ids:
+                    return "你没有使用该功能的权限。"
+                return None
             return check_access(fcfg, chat_id, open_id, self.cfg.bot_allowed_open_ids, self.cfg.trusted_any_chat)
         if self._chat_open(chat_id):                               # anyone else, in a group the bot is in
             return None if key in self.cfg.open_features else ADMIN_ONLY

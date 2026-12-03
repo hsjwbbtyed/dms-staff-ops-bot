@@ -152,3 +152,15 @@ def test_missing_phone_hint_no_longer_mentions_masked_numbers(tmp_path):
     from app.core.outcome import Ctx
     b._handle(Ctx(OWNER, "oc_dm", "om_9"), "@_user_1 查")
     assert lark.replies == ["没有识别到手机号，请发完整的 10 位号码。"]
+
+
+def test_the_owner_needs_no_per_feature_chat_list_in_a_group_the_bot_was_pulled_into(tmp_path):
+    b, _ = make(tmp_path)
+    fl = FeatureCfg(True, False, [], [OWNER])                      # enabled, but no chat configured at all
+    assert b._access(fl, "oc_new", OWNER, "fleet") != None         # noqa: E711  (group not opened yet: refused)
+    b.on_chat_added(added("oc_new"))
+    assert b._access(fl, "oc_new", OWNER, "fleet") is None         # pulled in: allowed for the owner
+    assert b._access(fl, "oc_new", STRANGER, "fleet") == ADMIN_ONLY
+    assert b._access(fl, "oc_other", OWNER, "fleet") is not None   # a group it is not in: still the old rules
+    only = FeatureCfg(True, False, [], ["ou_someone_else"])        # the feature's own open-id list still applies
+    assert b._access(only, "oc_new", OWNER, "fleet") is not None
