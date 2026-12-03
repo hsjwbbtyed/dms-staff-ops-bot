@@ -78,7 +78,7 @@ HELP_LINES = {          # one short line per feature; the bot lists only the fea
     "fleet": "· 添加 / 移除 <手机号> <组织或车队> <岗位>：给司机加或去掉岗位（顺序不限；一条里可同时添加并移除，也可写「把A换成B」）",
     # shown only in a private chat with an allowed person (help_text(private=True)); never in groups
     "grant": "· 加权限 <站点> <菜单系统> <菜单名>：给该站点的单站点临时工批量加菜单（写手机号则只给这几个人），顺序不限",
-    "reset": "· 重置 <手机号> [邮箱]：重置密码",
+    "reset": "· 重置 <手机号> [邮箱]：重置密码（内部员工写「重置 内部 <手机号>」）",
     "status": "· 离职 / 在职 <手机号>：改外部员工在职状态",
     "change_phone": "· 改手机号 <旧号> <新号>：改司机手机号（顺序不限，可用「旧」「新」标出），之后回复 验证码 <码>",
 }
