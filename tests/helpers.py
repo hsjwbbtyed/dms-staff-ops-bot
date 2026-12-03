@@ -103,6 +103,11 @@ class FakeLark:
     def dm_owner(self, text): self.owner.append(text)
     def bot_open_id(self): return "ou_bot"
     def group_chats(self): return dict(getattr(self, "_groups", {}))
+    def chat_member_ids(self, chat_id):
+        got = getattr(self, "_members", {}).get(chat_id)
+        if got is None:
+            raise RuntimeError("no access")
+        return set(got)
     def employee_no(self, open_id): return self._eno
     def profile_email(self, open_id): return None
     def who(self, open_id, chat_id): return f"发起人：{open_id}\n来自：{chat_id}"

@@ -14,10 +14,11 @@ from tests.test_query import FakeQueryDms
 OWNER, STRANGER = "ou_me", "ou_stranger"
 
 
-def make(tmp_path, fake=None, *, auto=True, open_features=("query",), groups=None):
+def make(tmp_path, fake=None, *, auto=True, open_features=("query",), groups=None, it_chats=(), it_ids=()):
     allow = lambda: FeatureCfg(True, False, ["oc_dm"], [OWNER])  # noqa: E731   (whitelisted only for the owner's DM)
     cfg = Config(bot_allowed_open_ids=[OWNER], owner_open_id=OWNER, auto_open_groups=auto,
-                 open_features=list(open_features), query=allow(), reset=allow(), fleet=allow(), grant=allow(),
+                 open_features=list(open_features), reset_it_chat_ids=list(it_chats), reset_it_open_ids=list(it_ids),
+                 query=allow(), reset=allow(), fleet=allow(), grant=allow(),
                  status=allow(), audit_db_path=str(tmp_path / "a.db"))
     lark = FakeLark()
     lark.bot_open_id = lambda: BOT
@@ -177,3 +178,38 @@ def test_undo_is_admin_only_in_open_groups_and_its_card_click_is_checked(tmp_pat
                                                      "nonce": "n", "ts": 1}),
                                     operator=NS(open_id=who), context=NS(open_chat_id="oc_x", open_message_id="cardU")))
     assert "只有发起人" in b.on_card(click(STRANGER)).toast.content
+
+
+def test_it_team_may_reset_passwords_and_nothing_else(tmp_path):
+    fake = FakeDms()
+    b, lark = make(tmp_path, fake, it_chats=["oc_it"])
+    lark._members = {"oc_it": ["ou_it1", "ou_it2"]}
+    b.on_chat_added(added())
+    say(b, "@_user_1 重置 7725550001", sender="ou_it1", mid="om_a")               # IT member: gets the confirm card
+    assert len(lark.sent) == 1 and lark.replies == []
+    say(b, "@_user_1 离职 7725550001", sender="ou_it1", mid="om_b")                # but not the other write features
+    say(b, "@_user_1 添加 7725550001 LDJ-M88 driver", sender="ou_it1", mid="om_c")
+    say(b, "@_user_1 重置 7725550001", sender=STRANGER, mid="om_d")                # somebody outside the IT group
+    assert lark.replies == [ADMIN_ONLY] * 3 and len(lark.sent) == 1
+    assert "重置" in b._help("ou_it1") and "重置" not in b._help(STRANGER)
+
+
+def test_it_membership_fails_closed_and_explicit_ids_work(tmp_path):
+    b, lark = make(tmp_path, FakeDms(), it_chats=["oc_it"])   # Lark cannot list it -> nobody is IT
+    assert not b._it_member("ou_it1")
+    b3, _ = make(tmp_path, FakeDms(), it_ids=["ou_it1"])
+    assert b3._it_member("ou_it1") and not b3._it_member(STRANGER)
+    b2, _ = make(tmp_path, FakeDms())                                              # nothing configured -> nobody
+    assert not b2._it_member("ou_it1")
+
+
+def test_it_member_card_click_is_checked_too(tmp_path):
+    fake = FakeDms()
+    b, lark = make(tmp_path, fake, it_ids=["ou_it1"])
+    b.on_chat_added(added())
+    say(b, "@_user_1 重置 7725550001", sender="ou_it1")
+    value = lark.sent[0][1]["elements"][1]["actions"][0]["value"]
+    click = lambda who: NS(event=NS(action=NS(value=value), operator=NS(open_id=who),  # noqa: E731
+                                    context=NS(open_chat_id="oc_x", open_message_id="cardIT")))
+    assert "只有发起人" in b.on_card(click("ou_other")).toast.content
+    assert "处理中" in b.on_card(click("ou_it1")).toast.content

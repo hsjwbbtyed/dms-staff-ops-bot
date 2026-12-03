@@ -131,8 +131,35 @@ class StaffOpsBot:
         on = {k for k, f in (("query", c.query), ("fleet", c.fleet), ("undo", c.fleet), ("grant", c.grant), ("reset", c.reset),
                              ("status", c.status), ("change_phone", c.change_phone)) if f.enabled}
         if open_id and not self._sender_allowed(open_id):          # everyone else sees only what is open to them
-            on &= set(c.open_features)
+            on &= set(c.open_features) | ({"reset"} if self._it_member(open_id) else set())
         return help_text(on, private=private and self._sender_allowed(open_id))
+
+    _IT_TTL_S = 600
+
+    def _it_member(self, open_id: str) -> bool:
+        """IT team for 重置密码: listed in RESET_IT_OPEN_IDS or a member of a RESET_IT_CHAT_IDS group (read from Lark,
+        cached 10 min). Fails closed: a Lark error means "not a member"."""
+        c = self.cfg
+        if open_id and open_id in c.reset_it_open_ids:
+            return True
+        if not (open_id and c.reset_it_chat_ids):
+            return False
+        now = time.time()
+        with self._lock:
+            hit = getattr(self, "_it_cache", None)
+            if hit and now - hit[0] < self._IT_TTL_S:
+                return open_id in hit[1]
+        members: set[str] = set()
+        ok = True
+        for cid in c.reset_it_chat_ids:
+            try:
+                members |= self.lark.chat_member_ids(cid)
+            except Exception:  # noqa: BLE001
+                log.exception("could not read the members of IT group %s", cid)
+                ok = False
+        with self._lock:
+            self._it_cache = (now if ok else now - self._IT_TTL_S + 30, members)     # a failure is retried after 30 s
+        return open_id in members
 
     def _chat_open(self, chat_id: str) -> bool:
         """A group the bot is in, when AUTO_WHITELIST_GROUPS is on."""
@@ -146,6 +173,8 @@ class StaffOpsBot:
                 return None
             return check_access(fcfg, chat_id, open_id, self.cfg.bot_allowed_open_ids, self.cfg.trusted_any_chat)
         if self._chat_open(chat_id):                               # anyone else, in a group the bot is in
+            if key == "reset" and self._it_member(open_id):         # the IT team may reset passwords, nothing else
+                return None
             return None if key in self.cfg.open_features else ADMIN_ONLY
         return check_access(fcfg, chat_id, open_id, self.cfg.bot_allowed_open_ids, self.cfg.trusted_any_chat)
 

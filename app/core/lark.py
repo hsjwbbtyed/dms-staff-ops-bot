@@ -41,6 +41,24 @@ class Lark:
                 break
         return out
 
+    def chat_member_ids(self, chat_id: str) -> set[str]:
+        """open_ids of everyone in a group (the bot must be in it). Raises RuntimeError if Lark refuses."""
+        from lark_oapi.api.im.v1 import GetChatMembersRequest
+        out: set[str] = set()
+        token = None
+        for _ in range(50):
+            b = GetChatMembersRequest.builder().chat_id(chat_id).member_id_type("open_id").page_size(100)
+            if token:
+                b = b.page_token(token)
+            r = self.client.im.v1.chat_members.get(b.build())
+            if not r.success():
+                raise RuntimeError(f"chat members failed: {r.code} {(r.msg or '')[:120]}")
+            out |= {m.member_id for m in r.data.items or [] if m.member_id}
+            token = r.data.page_token
+            if not r.data.has_more:
+                break
+        return out
+
     def bot_open_id(self) -> str | None:
         """The bot's own open_id (GET /open-apis/bot/v3/info), cached once known. None if it cannot be read."""
         if getattr(self, "_bot_open_id", None):
