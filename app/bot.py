@@ -46,6 +46,7 @@ _KEY = {STATUS: "status", RESET: "reset", GRANT: "grant", FLEET: "fleet", FLEET_
 _ACT_KEY = {"undo": "fleet", "reset": "reset", "grant": "grant", "fleet": "fleet", "fleet_rm": "fleet", "fleet_multi": "fleet",
             "status": "status"}
 ADMIN_ONLY = "这个功能需要管理员权限。"
+IT_ONLY = frozenset({"reset", "status"})      # only the owner and the IT group (RESET_IT_*), whatever BOT_OPEN_FEATURES says
 
 
 class StaffOpsBot:
@@ -131,7 +132,7 @@ class StaffOpsBot:
         on = {k for k, f in (("query", c.query), ("fleet", c.fleet), ("undo", c.fleet), ("grant", c.grant), ("reset", c.reset),
                              ("status", c.status), ("change_phone", c.change_phone)) if f.enabled}
         if open_id and not self._sender_allowed(open_id):          # everyone else sees only what is open to them
-            on &= set(c.open_features) | ({"reset"} if self._it_member(open_id) else set())
+            on &= (set(c.open_features) - IT_ONLY) | (IT_ONLY if self._it_member(open_id) else set())
         return help_text(on, private=private and self._sender_allowed(open_id))
 
     _IT_TTL_S = 600
@@ -173,8 +174,8 @@ class StaffOpsBot:
                 return None
             return check_access(fcfg, chat_id, open_id, self.cfg.bot_allowed_open_ids, self.cfg.trusted_any_chat)
         if self._chat_open(chat_id):                               # anyone else, in a group the bot is in
-            if key == "reset" and self._it_member(open_id):         # the IT team may reset passwords, nothing else
-                return None
+            if key in IT_ONLY:                                      # 重置密码 / 在职状态: the IT group only
+                return None if self._it_member(open_id) else ADMIN_ONLY
             return None if key in self.cfg.open_features else ADMIN_ONLY
         return check_access(fcfg, chat_id, open_id, self.cfg.bot_allowed_open_ids, self.cfg.trusted_any_chat)
 
@@ -264,7 +265,7 @@ class StaffOpsBot:
                 return self.lark.reply(ctx.message_id, "操作过于频繁，请稍后再试。")
 
             if r.feature == UNDO:
-                out, card = self.undo.prepare(r.phone, ctx)
+                out, card = self.undo.prepare(r.phone, ctx, self._sender_allowed(ctx.requester) or self._it_member(ctx.requester))
                 if card:
                     self.lark.send(ctx.chat_id, "interactive", card)
                 else:

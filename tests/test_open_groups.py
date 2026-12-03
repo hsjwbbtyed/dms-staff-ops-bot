@@ -107,17 +107,19 @@ def test_strangers_are_still_ignored_in_dms_other_groups_and_when_not_addressed(
 
 def test_widening_the_open_features_is_one_setting(tmp_path):
     fake = FakeDms()
-    b, lark = make(tmp_path, fake, open_features=("query", "reset"))
+    b, lark = make(tmp_path, fake, open_features=("query", "fleet", "reset", "status"))
     b.on_chat_added(added())
-    say(b, "@_user_1 重置 7725550001", sender=STRANGER)
-    assert [k for k, _ in lark.sent] == ["interactive"] and lark.replies == []                # reset is open now
-    say(b, "@_user_1 离职 7725550001", sender=STRANGER, mid="om_2")
-    assert lark.replies == [ADMIN_ONLY]                                                          # status still is not
+    say(b, "@_user_1 添加 7725550001 LDJ-M88 driver", sender=STRANGER)
+    assert lark.replies != [ADMIN_ONLY]                                                          # fleet is open to everyone now
+    lark.replies.clear()
+    say(b, "@_user_1 重置 7725550001", sender=STRANGER, mid="om_2")                              # reset / status stay IT-only
+    say(b, "@_user_1 离职 7725550001", sender=STRANGER, mid="om_3")                              # even if listed as open
+    assert lark.replies == [ADMIN_ONLY] * 2
 
 
 def test_a_card_click_by_somebody_else_still_does_nothing(tmp_path):
     fake = FakeDms()
-    b, lark = make(tmp_path, fake, open_features=("query", "reset"))
+    b, lark = make(tmp_path, fake, it_ids=[STRANGER])
     b.on_chat_added(added())
     say(b, "@_user_1 重置 7725550001", sender=STRANGER)
     value = lark.sent[0][1]["elements"][1]["actions"][0]["value"]
@@ -187,10 +189,12 @@ def test_it_team_may_reset_passwords_and_nothing_else(tmp_path):
     b.on_chat_added(added())
     say(b, "@_user_1 重置 7725550001", sender="ou_it1", mid="om_a")               # IT member: gets the confirm card
     assert len(lark.sent) == 1 and lark.replies == []
-    say(b, "@_user_1 离职 7725550001", sender="ou_it1", mid="om_b")                # but not the other write features
-    say(b, "@_user_1 添加 7725550001 LDJ-M88 driver", sender="ou_it1", mid="om_c")
+    say(b, "@_user_1 离职 7725550001", sender="ou_it1", mid="om_b")                # 在职状态 too
+    assert len(lark.sent) == 2 and lark.replies == []
+    say(b, "@_user_1 添加 7725550001 LDJ-M88 driver", sender="ou_it1", mid="om_c")  # fleet is not open by default here
     say(b, "@_user_1 重置 7725550001", sender=STRANGER, mid="om_d")                # somebody outside the IT group
-    assert lark.replies == [ADMIN_ONLY] * 3 and len(lark.sent) == 1
+    say(b, "@_user_1 离职 7725550001", sender=STRANGER, mid="om_e")
+    assert lark.replies == [ADMIN_ONLY] * 3 and len(lark.sent) == 2
     assert "重置" in b._help("ou_it1") and "重置" not in b._help(STRANGER)
 
 

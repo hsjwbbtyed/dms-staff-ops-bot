@@ -21,7 +21,8 @@ _EMAIL = re.compile(r"[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+")
 # Lark turns "phone email" into a markdown link [visible](mailto:hidden). The hidden target can differ from
 # what the user typed/sees, so only the visible text is ever parsed.
 _MAILTO = re.compile(r"\[([^\]]*)\]\(mailto:[^)]*\)")
-_GRANT_WORD = re.compile(r"加权限|开权限|添加权限|分配权限|开通权限|菜单权限")
+_GRANT_WORD = re.compile(r"加权限|开权限|添加权限|分配权限|开通权限|菜单权限|add\s*权限|grant\s*权限"
+                         r"|\b(?:add|assign|give)\s+(?:menu\s+)?(?:permissions?|perms?|access|menus?)\b|\bgrant(?:\s+(?:menu\s+)?(?:permissions?|perms?|access|menus?))?\b", re.I)
 _UNDO_WORD = re.compile(r"^\s*(?:撤回|撤销|回滚|恢复上一步|(?:undo|rollback|revert)\b)", re.I)
 _ORG_WORD = re.compile(r"车队|组织|站点|\b(?:fleet|org|organi[sz]ation|station)\b", re.I)
 _EXIST_WORD = re.compile(r"是否存在|存不存在|存在吗|存在不|存在么|有没有|是否有|有吗|有没|\b(?:exists?|existing)\b", re.I)
@@ -234,8 +235,9 @@ def route(text: str) -> Route | None:
         return Route(FLEET, phones[0] if phones else None, dry=dry, phones=phones,
                      words=tuple(_trim_suffix(w) for w in ws if not _phone_word(w) and w not in _FILLER))
     reset = bool(_RESET_WORD.search(t))
-    left = "离职" in t
-    active = any(k in t for k in ("在职", "复职", "恢复"))
+    left = "离职" in t or bool(re.search(r"\b(?:resign(?:ed)?|terminate[d]?|deactivate[d]?|inactive|offboard|quit)\b", t, re.I))
+    active = any(k in t for k in ("在职", "复职", "恢复")) or bool(
+        re.search(r"\b(?:reactivate[d]?|activate[d]?|active|reinstate[d]?|rehire[d]?)\b", t, re.I))
     phone = extract_phone_digits(t)                # t: mentions stripped first, then spaced numbers squashed
     if phone is None and email:
         # "1121202600shijie@gofo.com" (no space): the mailbox regex swallowed the phone. Only peel the
@@ -253,7 +255,8 @@ def route(text: str) -> Route | None:
         if words:
             return Route(QUERY_ORG, None, words=words)
     if reset and not (left or active):
-        hint = INTERNAL if "内部" in t else EXTERNAL if "外部" in t else None
+        hint = (INTERNAL if "内部" in t or re.search(r"\binternal\b", t, re.I) else
+                EXTERNAL if "外部" in t or re.search(r"\bexternal\b", t, re.I) else None)
         return Route(RESET, phone, dry=dry, kind_hint=hint, email=email)
     if not reset and left != active:
         return Route(STATUS, phone, status=LEFT if left else ACTIVE, dry=dry)

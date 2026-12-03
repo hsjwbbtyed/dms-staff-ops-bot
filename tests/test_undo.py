@@ -93,3 +93,13 @@ def test_old_snapshots_are_pruned_per_person(tmp_path):
         fake.vos = [{"groupId": 118, "postList": [259]}]
         add(fleet, 115)
     assert len(store.steps("E1", 20)) == 3
+
+
+def test_others_may_only_undo_their_own_step_the_privileged_may_undo_anyones(tmp_path):
+    fake, fleet, status, undo, store = rig(tmp_path)
+    add(fleet, 115)                                                       # made by CTX.requester (ou_1)
+    other = type(CTX)("ou_2", "oc_1", "om_9")
+    out, card = undo.prepare("7725550001", other, privileged=False)
+    assert card is None and "别人" in out.text
+    assert undo.prepare("7725550001", other, privileged=True)[0].kind == CONFIRM
+    assert undo.prepare("7725550001", CTX, privileged=False)[0].kind == CONFIRM

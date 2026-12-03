@@ -88,3 +88,18 @@ def test_the_grant_command_is_hidden_from_help_but_still_works(tmp_path):
     b._handle(CTX, "@_user_1 帮助")
     assert "加权限" not in lark.replies[0] and "菜单" not in lark.replies[0]
     assert "加权限" not in help_text() and route("@_user_1 加权限 DFW01 站点PDA 站点签入").feature == GRANT
+
+
+def test_english_commands_for_reset_internal_permissions_and_status():
+    from app.router import route
+    r = route("@_user_1 reset internal 7725550001")
+    assert (r.feature, r.kind_hint) == ("reset_pwd", "internal")
+    assert route("@_user_1 reset external 7725550001").kind_hint == "external"
+    for t in ("add permission DFW01 站点PDA 站点签入", "grant permission DFW01 站点PDA 站点签入", "add 权限 DFW01 站点PDA 站点签入",
+              "grant DFW01 站点PDA 站点签入", "give access DFW01 站点PDA 站点签入"):
+        r = route("@_user_1 " + t)
+        assert r.feature == "menu_grant" and r.words == ("DFW01", "站点PDA", "站点签入"), (t, r)
+    assert route("@_user_1 add 7725550001 LDJ-M88 driver").feature == "fleet_add"       # roles are not permissions
+    for t, st in (("resign", "1"), ("terminate", "1"), ("inactive", "1"), ("activate", "0"), ("reactivate", "0")):
+        r = route(f"@_user_1 {t} 7725550001")
+        assert (r.feature, r.status) == ("status", st), t

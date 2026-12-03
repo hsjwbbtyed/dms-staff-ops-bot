@@ -48,8 +48,9 @@ class UndoService:
         return "\n".join(lines)
 
     # ------------------------------------------------------------------ step 1
-    def prepare(self, raw_phone: str | None, ctx: Ctx) -> tuple[Outcome, dict | None]:
-        """(CONFIRM, card) or (final outcome, None)."""
+    def prepare(self, raw_phone: str | None, ctx: Ctx, privileged: bool = True) -> tuple[Outcome, dict | None]:
+        """(CONFIRM, card) or (final outcome, None). `privileged` (owner / IT group) may undo other people's steps;
+        everybody else only their own."""
         base = self._base(ctx)
         try:
             if raw_phone:
@@ -73,6 +74,9 @@ class UndoService:
             if phone and not same_phone(detail.get("phoneNumber", ""), phone):
                 return Outcome(ESCALATE, "详情中的手机号与查询手机号不一致，已转人工处理。", "undo: phone mismatch"), None
             head = steps[0]
+            if not privileged and head.requester != ctx.requester:
+                self.audit.log(event="denied", detail=f"step {head.id} was made by someone else", **base)
+                return Outcome(DENIED, "最近这一步是别人做的，只有 IT 组或管理员能撤回别人的操作。"), None
             now_state = state_of(detail)
             drift = not same_state(now_state, head.after)
             name, real_phone, no = detail.get("userName") or "", detail.get("phoneNumber") or phone, detail.get("userNo", "")
