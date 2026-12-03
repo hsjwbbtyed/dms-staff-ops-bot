@@ -100,11 +100,11 @@ def test_join_new_fleet_builds_the_har_shaped_list(tmp_path):
     assert events(db) == ["prepared", "attempt", "ok"]
 
 
-def test_second_fleet_is_refused_before_calling_dms(tmp_path):
+def test_second_fleet_is_not_refused_up_front_dms_decides(tmp_path):
     fake = FakeFleetDms(groups=[{"groupId": 2, "postList": [115]}])             # already in TEST-DSP (车队)
     s, _ = svc(tmp_path, fake)
     out, plan = s.prepare("7725550001", ("LDJ-M88", "Driver"), CTX)
-    assert out.kind == INVALID and plan is None and "只能属于一个车队" in out.text and "TEST-DSP" in out.text
+    assert out.kind == CONFIRM and plan.kind == "add_group"                       # people hold many (*-TGD)
     assert fake.updates == []
     out, plan = s.prepare("7725550001", ("LDJ01", "站点路区集包"), CTX)          # a 站点 is fine next to a fleet
     assert out.kind == CONFIRM and plan.dtos[-1] == {"groupId": 118, "postList": [259]}

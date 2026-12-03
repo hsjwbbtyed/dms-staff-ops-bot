@@ -125,11 +125,11 @@ def test_an_ambiguous_or_unknown_part_stops_the_whole_command(tmp_path):
     assert fake.updates == []
 
 
-def test_joining_a_second_fleet_is_still_refused_in_a_compound(tmp_path):
+def test_joining_a_second_fleet_is_not_refused_up_front_in_a_compound(tmp_path):
     fake = FakeFleetDms(groups=[{"groupId": 2, "postList": [115]}])                  # already in TEST-DSP (a 车队)
     s, _ = svc(tmp_path, fake)
     out, _ = s.prepare_multi(P, ("LDJ-M88",), (("add", ("Driver",)),), CTX)
-    assert out.kind == INVALID and "只能属于一个车队" in out.text
+    assert out.kind == CONFIRM
 
 
 def test_dry_run_unverified_save_and_assignable_posts(tmp_path):

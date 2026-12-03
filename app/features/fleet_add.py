@@ -7,7 +7,7 @@ Command: `添加 <手机号> <组织名> <岗位名>`, the three in any order, e
 Effect = what the 修改 dialog sends (HAR): the person's baseUserGroupsDTOList plus this assignment.
   * not in the group yet  -> group joins the list with [post]
   * already in the group  -> post is appended to that group's postList (already there = no-op)
-DMS allows only ONE 车队 (type 2) per person ("所属组织不能有多个供应商", HAR): refused up front, nothing is sent.
+A second 车队 (type 2) is NOT refused up front (people hold many); if DMS refuses ("所属组织不能有多个供应商") its message is relayed.
 `移除 <手机号> <组织名> <岗位>` (also 移出 / 去掉 / 删除 / remove: all the same) is the reverse, ONE post at a time
 (HAR-verified: the dialog sends the group's postList without that post, `groups` untouched). Taking out the last
 post of a group is refused: no HAR shows how DMS treats an empty postList.
@@ -180,14 +180,8 @@ class FleetService:
         return None, None, Outcome(NOOP, f"{who} 在 {group.name} 里没有名字含「{text}」的岗位，无需移除。现有岗位：{held}。")
 
     def _fleet_conflict(self, dtos: list[dict], group: Group, who: str) -> Outcome | None:
-        """DMS: only one 车队 per person (HAR: 所属组织不能有多个供应商). None = fine."""
-        if group.type != 2:
-            return None
-        by_id = {g.group_id: g for g in self.dms.list_groups()}
-        have = [by_id[int(d["groupId"])].name for d in dtos if int(d["groupId"]) in by_id and by_id[int(d["groupId"])].type == 2]
-        if have:
-            return Outcome(INVALID, f"{who} 已属于车队 {'、'.join(have)}，一个人只能属于一个车队，"
-                                    f"不能再加 {group.name}。如需换车队，请先在 DMS 里移出原车队。")
+        """No up-front refusal for a second 车队: real staff hold a dozen of them (*-TGD), so DMS decides. If it does
+        refuse ("所属组织不能有多个供应商") execute() relays its own message and nothing has been written."""
         return None
 
     def _plan(self, detail: dict, staff: Staff, group: Group, post: tuple[int, str], phone: str
