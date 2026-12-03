@@ -83,3 +83,12 @@ def test_done_emoji_goes_on_the_original_question_only_when_the_change_went_thro
     b.on_card(_click(value, card="cardX"))
     b._pool.shutdown(wait=True)
     assert lark.reactions == [CTX.message_id]                              # a write that did not stick: no emoji
+
+
+def test_trusted_any_chat_works_with_only_the_owner_set(tmp_path):
+    """Server .env had OWNER_OPEN_ID and TRUSTED_ANY_CHAT=true but no BOT_ALLOWED_OPEN_IDS: the owner's DM was refused."""
+    cfg = Config(owner_open_id="ou_Owner", trusted_any_chat=True, query=FeatureCfg(True, False, [], []),
+                 audit_db_path=str(tmp_path / "o.db"))
+    b = StaffOpsBot(cfg, FakeFleetDms().client(), Audit(cfg.audit_db_path), FakeLark())
+    assert b._access(cfg.query, "oc_dm", "ou_Owner", "query") is None
+    assert b._access(cfg.query, "oc_dm", "ou_other", "query") is not None      # nobody else, DM or not

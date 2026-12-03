@@ -127,6 +127,14 @@ class StaffOpsBot:
         allowed = allowed or ([self.cfg.owner_open_id.lower()] if self.cfg.owner_open_id else [])
         return open_id.lower() in allowed
 
+    def _allow_list(self) -> list[str]:
+        """BOT_ALLOWED_OPEN_IDS, or just the owner when that list is empty (the same rule as `_sender_allowed`), so
+        TRUSTED_ANY_CHAT also works when only OWNER_OPEN_ID is set."""
+        c = self.cfg
+        if c.bot_allowed_open_ids or c.open_to_all or not c.owner_open_id:
+            return list(c.bot_allowed_open_ids)
+        return [c.owner_open_id.lower()]
+
     def _help(self, open_id: str = "", private: bool = False) -> str:
         c = self.cfg
         on = {k for k, f in (("query", c.query), ("fleet", c.fleet), ("undo", c.fleet), ("grant", c.grant), ("reset", c.reset),
@@ -172,12 +180,12 @@ class StaffOpsBot:
                 if fcfg.allowed_open_ids and open_id not in fcfg.allowed_open_ids:
                     return "你没有使用该功能的权限。"
                 return None
-            return check_access(fcfg, chat_id, open_id, self.cfg.bot_allowed_open_ids, self.cfg.trusted_any_chat)
+            return check_access(fcfg, chat_id, open_id, self._allow_list(), self.cfg.trusted_any_chat)
         if self._chat_open(chat_id):                               # anyone else, in a group the bot is in
             if key in IT_ONLY:                                      # 重置密码 / 在职状态: the IT group only
                 return None if self._it_member(open_id) else ADMIN_ONLY
             return None if key in self.cfg.open_features else ADMIN_ONLY
-        return check_access(fcfg, chat_id, open_id, self.cfg.bot_allowed_open_ids, self.cfg.trusted_any_chat)
+        return check_access(fcfg, chat_id, open_id, self._allow_list(), self.cfg.trusted_any_chat)
 
     def _stale(self, data, age_s: float) -> None:
         """A message older than MAX_EVENT_AGE_S (Lark redelivers a backlog after a reconnect) is never executed.
