@@ -9,6 +9,7 @@ from .core.security import extract_phone_digits, strip_mentions
 
 HELP_CMD = "help"
 FLEET_MULTI = "fleet_multi"        # one message that adds and removes posts of the same person in the same group
+UNDO = "undo"                      # put an employee back to the state before the bot's last change
 QUERY_ORG = "query_org"            # "does fleet X exist?" (read-only, same switch as 查询)
 STATUS, RESET, GRANT, FLEET, FLEET_REMOVE, QUERY = ("status", "reset_pwd", "menu_grant", "fleet_add", "fleet_remove",
                                                     "query")
@@ -21,6 +22,7 @@ _EMAIL = re.compile(r"[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+")
 # what the user typed/sees, so only the visible text is ever parsed.
 _MAILTO = re.compile(r"\[([^\]]*)\]\(mailto:[^)]*\)")
 _GRANT_WORD = re.compile(r"加权限|开权限|添加权限|分配权限|开通权限|菜单权限")
+_UNDO_WORD = re.compile(r"^\s*(?:撤回|撤销|回滚|恢复上一步|(?:undo|rollback|revert)\b)", re.I)
 _ORG_WORD = re.compile(r"车队|组织|站点|\b(?:fleet|org|organi[sz]ation|station)\b", re.I)
 _EXIST_WORD = re.compile(r"是否存在|存不存在|存在吗|存在不|存在么|有没有|是否有|有吗|有没|\b(?:exists?|existing)\b", re.I)
 # read-only; only when nothing else matched. A lone 查 counts ("查 1121202600", "查1121202600") but not inside a
@@ -78,6 +80,7 @@ HELP_LINES = {          # one short line per feature; the bot lists only the fea
     "fleet": "· 添加 / 移除 <手机号> <组织或车队> <岗位>：给司机加或去掉岗位（顺序不限；一条里可同时添加并移除，也可写「把A换成B」）",
     # shown only in a private chat with an allowed person (help_text(private=True)); never in groups
     "grant": "· 加权限 <站点> <菜单系统> <菜单名>：给该站点的单站点临时工批量加菜单（写手机号则只给这几个人），顺序不限",
+    "undo": "· 撤回 [<手机号>]：撤销机器人对这个人做的上一步修改（岗位、在职状态），可连续撤回两步以上",
     "reset": "· 重置 <手机号> [邮箱]：重置密码（内部员工写「重置 内部 <手机号>」）",
     "status": "· 离职 / 在职 <手机号>：改外部员工在职状态",
     "change_phone": "· 改手机号 <旧号> <新号>：改司机手机号（顺序不限，可用「旧」「新」标出），之后回复 验证码 <码>",
@@ -191,6 +194,9 @@ def route(text: str) -> Route | None:
     t = _squash(strip_mentions(text))
     if _HELP_WORD.match(t):
         return Route(HELP_CMD, None)
+    u = _UNDO_WORD.match(t)
+    if u:                                   # "撤回 7725550001" / "撤回" (= my own last change); only at the start
+        return Route(UNDO, extract_phone_digits(t[u.end():]))
     dry = "试运行" in t or bool(re.search(r"\bdry\b", t, re.I))
     g = _GRANT_WORD.search(t)
     if g:

@@ -164,3 +164,16 @@ def test_the_owner_needs_no_per_feature_chat_list_in_a_group_the_bot_was_pulled_
     assert b._access(fl, "oc_other", OWNER, "fleet") is not None   # a group it is not in: still the old rules
     only = FeatureCfg(True, False, [], ["ou_someone_else"])        # the feature's own open-id list still applies
     assert b._access(only, "oc_new", OWNER, "fleet") is not None
+
+
+def test_undo_is_admin_only_in_open_groups_and_its_card_click_is_checked(tmp_path):
+    fake = FakeDms()
+    b, lark = make(tmp_path, fake)
+    b.on_chat_added(added())
+    say(b, "@_user_1 撤回 7725550001", sender=STRANGER, mid="om_u1")
+    say(b, "@_user_1 撤回", sender=STRANGER, mid="om_u2")
+    assert lark.replies == [ADMIN_ONLY] * 2 and lark.sent == [] and fake.calls == 0
+    click = lambda who: NS(event=NS(action=NS(value={"act": "undo", "requester": OWNER, "uid": "E1", "eid": 1,  # noqa: E731
+                                                     "nonce": "n", "ts": 1}),
+                                    operator=NS(open_id=who), context=NS(open_chat_id="oc_x", open_message_id="cardU")))
+    assert "只有发起人" in b.on_card(click(STRANGER)).toast.content

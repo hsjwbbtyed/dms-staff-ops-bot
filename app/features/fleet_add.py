@@ -95,6 +95,21 @@ def _dtos(detail: dict) -> list[dict]:
 class FleetService:
     def __init__(self, dms: DmsClient, audit: Audit, dry_run: bool):
         self.dms, self.audit, self.dry_run = dms, audit, dry_run
+        self.undo = None                      # UndoStore, set by the bot: a snapshot is taken before every write
+
+    def _save(self, ctx: Ctx, user_id_str: str, detail: dict, what: str, write) -> dict:
+        """Snapshot, write, read back. A snapshot that cannot be stored stops the write; a failed write marks it failed."""
+        sid = self.undo.snapshot(FEATURE, ctx.requester, user_id_str, detail, what) if self.undo else None
+        try:
+            write()
+        except Exception:
+            if sid:
+                self.undo.failed(sid)
+            raise
+        after = self.dms.get_detail(user_id_str)
+        if sid:
+            self.undo.applied(sid, after)         # stored even if verification fails: what DMS holds now can be undone
+        return after
 
     def _base(self, ctx: Ctx, dry: bool, **kw) -> dict:
         return dict(feature=FEATURE, requester=ctx.requester, chat_id=ctx.chat_id, message_id=ctx.message_id,
@@ -461,8 +476,8 @@ class FleetService:
                 self.audit.log(event="dry_run", target_user_no=user_no, detail=what, **base)
                 return Outcome(DRY, f"[试运行] 工号 {user_no} 将在 {group.name} 里{_describe_multi(plan)}，未写入 DMS。")
             self.audit.log(event="attempt", target_user_no=user_no, detail=what, **base)        # log BEFORE writing
-            self.dms.update_external_groups(detail, list(plan.dtos))
-            after = self.dms.get_detail(user_id_str)
+            after = self._save(ctx, user_id_str, detail, what,
+                               lambda: self.dms.update_external_groups(detail, list(plan.dtos)))
             mine = next((g for g in after.get("baseUserGroupsInfoVOS") or [] if int(g["groupId"]) == group_id), None)
             got = set(mine.get("postList") or []) if mine else set()
             if not (mine and {p for p, _ in plan.adds} <= got and not ({p for p, _ in plan.removes} & got)):
@@ -535,8 +550,8 @@ class FleetService:
                 self.audit.log(event="dry_run", target_user_no=user_no, detail=what, **base)
                 return Outcome(DRY, f"[试运行] 工号 {user_no} 将{_describe(plan)}，未写入 DMS。")
             self.audit.log(event="attempt", target_user_no=user_no, detail=what, **base)   # log BEFORE writing
-            self.dms.update_external_groups(detail, list(plan.dtos))
-            after = self.dms.get_detail(user_id_str)
+            after = self._save(ctx, user_id_str, detail, what,
+                               lambda: self.dms.update_external_groups(detail, list(plan.dtos)))
             mine = next((g for g in after.get("baseUserGroupsInfoVOS") or [] if int(g["groupId"]) == group_id), None)
             ok = {"add_group": mine is not None and post_id in (mine.get("postList") or []),
                   "add_post": mine is not None and post_id in (mine.get("postList") or []),

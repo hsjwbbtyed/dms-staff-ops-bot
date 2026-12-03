@@ -34,6 +34,7 @@ class Plan:
 class StatusService:
     def __init__(self, dms: DmsClient, audit: Audit, global_dry_run: bool):
         self.dms, self.audit, self.global_dry_run = dms, audit, global_dry_run
+        self.undo = None                      # UndoStore, set by the bot: a snapshot is taken before every write
 
     def _base(self, ctx: Ctx, status: str, dry: bool) -> dict:
         return dict(feature=FEATURE, requester=ctx.requester, chat_id=ctx.chat_id,
@@ -110,8 +111,17 @@ class StatusService:
 
             # Log BEFORE writing: if the audit store is broken we refuse to change DMS.
             self.audit.log(event="attempt", target_user_no=user_no, **base)
-            self.dms.update_external(detail, status)
-            after = str(self.dms.get_detail(user_id_str).get("status", ""))
+            sid = self.undo.snapshot(FEATURE, ctx.requester, user_id_str, detail, f"{frm} → {target}") if self.undo else None
+            try:
+                self.dms.update_external(detail, status)
+            except Exception:
+                if sid:
+                    self.undo.failed(sid)
+                raise
+            after_detail = self.dms.get_detail(user_id_str)
+            if sid:
+                self.undo.applied(sid, after_detail)
+            after = str(after_detail.get("status", ""))
             if after != status:
                 reason = f"保存后状态仍为 {after}，与预期 {status} 不符"
                 self.audit.log(event="verify_failed", target_user_no=user_no, detail=reason, **base)

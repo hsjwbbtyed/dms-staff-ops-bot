@@ -59,6 +59,7 @@ class FakeFleetDms:
                 return httpx.Response(200, json={"code": 500, "msg": "所属组织不能有多个供应商", "data": None})
             if self.update_works:
                 self.vos = [dict(d) for d in dtos]
+                self.status = body.get("status", self.status)
             return ok(True)
         return httpx.Response(404)
 

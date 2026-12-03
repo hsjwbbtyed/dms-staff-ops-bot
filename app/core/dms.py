@@ -385,6 +385,13 @@ class DmsClient:
         if body.get("data") is not True:
             raise DmsError(body.get("code"), f"update returned data={body.get('data')!r}")
 
+    def update_external_state(self, detail: dict, status: str, group_dtos: list[dict]) -> None:
+        """Save an external employee with exactly this status and organisation/post list (撤回 restores a snapshot)."""
+        body = self._call("POST", "/bas-baseapi/pc/user-info/externalStaffUserUpdate",
+                          json=build_update_payload(detail, status, group_dtos), retry_limited=1)
+        if body.get("data") is not True:
+            raise DmsError(body.get("code"), f"update returned data={body.get('data')!r}")
+
     def reset_external_and_send(self, user_id_str: str, email: str) -> None:
         self._call("GET", f"/bas-baseapi/pc/user-info/resetPwd/{user_id_str}", retry_limited=1)
         self._call("POST", "/bas-baseapi/pc/user-info/sendUserPwd",
