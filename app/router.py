@@ -76,8 +76,8 @@ class Route:
 HELP_LINES = {          # one short line per feature; the bot lists only the features that are switched on
     "query": "· 查 <手机号>：看这个人现在的站点、岗位和权限；查车队 <名称>：看这个组织/车队在不在 DMS",
     "fleet": "· 添加 / 移除 <手机号> <组织或车队> <岗位>：给司机加或去掉岗位（顺序不限；一条里可同时添加并移除，也可写「把A换成B」）",
-    # Hidden on purpose (the command itself works; its usage is not advertised):
-    # "grant": "· 加权限 <站点> <菜单系统> <菜单名>：给该站点的单站点临时工批量加菜单（写手机号则只给这几个人），顺序不限",
+    # shown only in a private chat with an allowed person (help_text(private=True)); never in groups
+    "grant": "· 加权限 <站点> <菜单系统> <菜单名>：给该站点的单站点临时工批量加菜单（写手机号则只给这几个人），顺序不限",
     "reset": "· 重置 <手机号> [邮箱]：重置密码",
     "status": "· 离职 / 在职 <手机号>：改外部员工在职状态",
     "change_phone": "· 改手机号 <旧号> <新号>：改司机手机号（顺序不限，可用「旧」「新」标出），之后回复 验证码 <码>",
@@ -85,8 +85,8 @@ HELP_LINES = {          # one short line per feature; the bot lists only the fea
 UNKNOWN = "没看懂这条指令。发「帮助」查看用法。"
 
 
-def help_text(enabled=None) -> str:
-    lines = [v for k, v in HELP_LINES.items() if enabled is None or k in enabled]
+def help_text(enabled=None, private: bool = False) -> str:
+    lines = [v for k, v in HELP_LINES.items() if (enabled is None or k in enabled) and (private or k != "grant")]
     return "\n".join(["用法（@我 + 指令，手机号写完整 10 位）：", *lines, "后面加 dry 只预览，不修改。"])
 
 

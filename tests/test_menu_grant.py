@@ -208,7 +208,9 @@ def test_bot_grant_whitelist_and_help(tmp_path):
     b._handle(CTX, "@_user_1 加权限 DFW01 站点PDA 站点签入")
     assert "未开通" in lark.replies[0] and lark.sent == []
     b.cfg.grant.allowed_chat_ids[:] = ["oc_1"]
-    b._handle(Ctx("ou_1", "oc_1", "om_2"), "@_user_1 加权限")
+    b._handle(Ctx("ou_1", "oc_1", "om_2"), "@_user_1 加权限")                                  # in a group: usage hidden
+    assert "格式" not in lark.replies[-1] and "加权限" not in lark.replies[-1]
+    b._handle(Ctx("ou_1", "oc_1", "om_2b", private=True), "@_user_1 加权限")                   # in a DM: the usage line
     assert "格式：加权限" in lark.replies[-1] and lark.replies[-1].count("\n") == 0          # one line, not the whole help
 
 

@@ -1,6 +1,7 @@
 """Lark wiring: events -> router -> features; confirm-card callback; owner escalation."""
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import re
@@ -26,6 +27,7 @@ from .features.reset_pwd import ResetService, confirm_card
 from .features.fleet_add import FleetService
 from .features.fleet_add import confirm_card as fleet_card
 from .features.fleet_add import confirm_card_multi as fleet_multi_card
+from .features.menu_grant import USAGE as grant_usage
 from .features.menu_grant import MenuGrantService
 from .features.query import QueryService
 from .features.menu_grant import confirm_card as grant_card
@@ -101,7 +103,7 @@ class StaffOpsBot:
                 return
             self._seen.add(msg.message_id)
         self._pool.submit(self._handle, Ctx(data.event.sender.sender_id.open_id, msg.chat_id,
-                                            msg.message_id), json.loads(msg.content).get("text", ""))
+                                            msg.message_id, private=msg.chat_type != "group"), json.loads(msg.content).get("text", ""))
 
     @staticmethod
     def _age_s(msg) -> float | None:
@@ -119,13 +121,13 @@ class StaffOpsBot:
         allowed = allowed or ([self.cfg.owner_open_id.lower()] if self.cfg.owner_open_id else [])
         return open_id.lower() in allowed
 
-    def _help(self, open_id: str = "") -> str:
+    def _help(self, open_id: str = "", private: bool = False) -> str:
         c = self.cfg
         on = {k for k, f in (("query", c.query), ("fleet", c.fleet), ("grant", c.grant), ("reset", c.reset),
                              ("status", c.status), ("change_phone", c.change_phone)) if f.enabled}
         if open_id and not self._sender_allowed(open_id):          # everyone else sees only what is open to them
             on &= set(c.open_features)
-        return help_text(on)
+        return help_text(on, private=private and self._sender_allowed(open_id))
 
     def _chat_open(self, chat_id: str) -> bool:
         """A group the bot is in, when AUTO_WHITELIST_GROUPS is on."""
@@ -207,7 +209,7 @@ class StaffOpsBot:
             if not r:
                 return self.lark.reply(ctx.message_id, UNKNOWN)
             if r.feature == HELP_CMD:
-                return self.lark.reply(ctx.message_id, self._help(ctx.requester))
+                return self.lark.reply(ctx.message_id, self._help(ctx.requester, ctx.private))
             r = self._reroute(r)
             fcfg = self._fcfg(r.feature)
             if not fcfg.enabled:
@@ -261,6 +263,8 @@ class StaffOpsBot:
                     card = grant_card(plan, ctx, r.dry or self.cfg.grant.dry_run, uuid.uuid4().hex, r.phones)
                     self.lark.send(ctx.chat_id, "interactive", card)
                 else:
+                    if not ctx.private:                       # the usage line of 加权限 is shown in a private chat only
+                        out = dataclasses.replace(out, text=out.text.replace(grant_usage, "").strip() or UNKNOWN)
                     self._deliver(out, ctx, r, what="加菜单权限")
             elif r.feature == STATUS:
                 out, plan = self.status.prepare(r.phone, r.status, ctx, r.dry, log_prepared=True)

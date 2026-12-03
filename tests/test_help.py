@@ -71,3 +71,9 @@ def test_person_or_organisation_not_found_is_one_plain_line(tmp_path):
     b, lark = query_bot(tmp_path, FakeQueryDms())
     b._handle(CTX, "@_user_1 查 7725550009")
     assert lark.replies == ["7725550009 不存在（外部和内部员工里都查不到），请核对手机号后重发。"]
+
+
+def test_grant_line_only_in_a_private_chat_with_an_allowed_person():
+    from app.router import help_text
+    assert "加权限" in help_text(None, private=True) and "加权限" not in help_text(None)
+    assert "加权限" not in help_text({"query"}, private=True)          # switched off -> not listed even in a DM

@@ -21,6 +21,7 @@ class Ctx:
     requester: str     # Lark open_id
     chat_id: str
     message_id: str
+    private: bool = False   # sent in a private chat (DM) with the bot
 
 
 TOKEN_HELP = (
