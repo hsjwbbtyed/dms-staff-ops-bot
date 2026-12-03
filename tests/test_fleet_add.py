@@ -405,3 +405,22 @@ def test_more_words_for_add_and_remove_and_filler_words():
     assert route("@_user_1 加权限 站点PDA 站点签入 7725550001").feature == GRANT
     assert route("@_user_1 加班 7725550001") is None or route("@_user_1 加班 7725550001").feature != FLEET
     assert route("@_user_1 查 7725550001").feature == "query" and route("@_user_1 重置 7725550001").feature == "reset_pwd"
+
+
+def test_a_mistyped_organisation_gets_a_did_you_mean_hint(tmp_path):
+    s, _ = svc(tmp_path, FakeFleetDms())
+    out, plan = s.prepare("7725550001", ("LDJ-M89", "driver"), CTX)                  # one letter off LDJ-M88
+    assert out.kind == NOTFOUND and plan is None and "你是不是想写：" in out.text and "LDJ-M88" in out.text
+    assert "\n" not in out.text                                                      # still one plain line
+    out, _ = s.prepare("7725550001", ("ZZZZ-QQQ", "driver"), CTX)                    # nothing close: no hint, no noise
+    assert out.kind == NOTFOUND and "你是不是想写" not in out.text
+
+
+def test_glued_filler_suffix_is_dropped_from_words():
+    r = route("@_user_1 3135559998 添加 PNS-KLA manager权限")
+    assert (r.feature, r.phone, r.words) == (FLEET, "3135559998", ("PNS-KLA", "manager"))
+    r = route("@_user_1 移除 3135559998 LDJ-M88 driver角色")
+    assert r.feature == FLEET_REMOVE and r.words == ("LDJ-M88", "driver")
+    r = route("@_user_1 添加 3135559998 LDJ-M88 DSP Driver Lead")                     # real post words stay untouched
+    assert r.words == ("LDJ-M88", "DSP", "Driver", "Lead")
+    assert route("@_user_1 添加 3135559998 LDJ-M88 权限").words == ("LDJ-M88",)         # a lone 权限 was already dropped

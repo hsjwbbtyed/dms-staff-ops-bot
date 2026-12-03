@@ -15,6 +15,7 @@ Two steps like reset: prepare() -> confirm card -> execute() (re-reads everythin
 """
 from __future__ import annotations
 
+import difflib
 import logging
 import re
 from dataclasses import dataclass, replace
@@ -85,7 +86,10 @@ class FleetService:
             for w in words:
                 if len(w) >= 3:
                     near += [g.name for g in groups if _norm(w) in _norm(g.name)]
-            hint = f" 相近的有：{'、'.join(dict.fromkeys(near[:8]))}。" if near else ""
+                if len(w) >= 4:                                   # a typo: one or two letters off
+                    close = difflib.get_close_matches(_norm(w), list(by_name), n=3, cutoff=0.8)
+                    near = [by_name[c].name for c in close] + near
+            hint = f" 你是不是想写：{'、'.join(dict.fromkeys(near[:6]))}？" if near else ""
             return None, "", Outcome(NOTFOUND, f"没有找到组织/车队名（如 LDJ-M88）。{hint}")
         group = hit(words[idx[0]])
         rest = " ".join(w for i, w in enumerate(words) if i != idx[0])
