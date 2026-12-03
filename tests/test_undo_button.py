@@ -65,3 +65,21 @@ def test_stale_or_expired_button_is_refused(tmp_path):
     assert len(lark.sent) == sent + 1
     b._pool = type(b._pool)(max_workers=4)
     assert "已经弹出" in b.on_card(_click(btn, card="c4")).toast.content   # no second card from a double click
+
+
+def test_done_emoji_goes_on_the_original_question_only_when_the_change_went_through(tmp_path):
+    fake, b, lark = _rig(tmp_path)
+    b._handle(CTX, "@_user_1 添加 7725550001, LDJ-M88, driver")
+    value = lark.sent[-1][1]["elements"][1]["actions"][0]["value"]
+    assert value["qid"] == CTX.message_id and lark.reactions == []        # asking is not done yet
+    b.on_card(_click(value))
+    b._pool.shutdown(wait=True)
+    assert lark.reactions == [CTX.message_id]                              # done -> emoji on the question, not the card
+
+    b._pool = type(b._pool)(max_workers=4)
+    fake.update_works = False
+    b._handle(CTX.__class__("ou_1", "oc_1", "om_2"), "@_user_1 添加 7725550001, LDJ-M88, DSP Driver Lead")
+    value = lark.sent[-1][1]["elements"][1]["actions"][0]["value"]
+    b.on_card(_click(value, card="cardX"))
+    b._pool.shutdown(wait=True)
+    assert lark.reactions == [CTX.message_id]                              # a write that did not stick: no emoji

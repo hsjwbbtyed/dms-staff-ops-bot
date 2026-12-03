@@ -267,7 +267,7 @@ class StaffOpsBot:
             if r.feature == UNDO:
                 out, card = self.undo.prepare(r.phone, ctx, self._sender_allowed(ctx.requester) or self._it_member(ctx.requester))
                 if card:
-                    self.lark.send(ctx.chat_id, "interactive", card)
+                    self._send_card(ctx, card)
                 else:
                     self._deliver(out, ctx, r, what="撤回")
                 return
@@ -279,7 +279,7 @@ class StaffOpsBot:
             if r.feature == QUERY:
                 out, card = self.query.run(r.phone, ctx)
                 if card:
-                    self.lark.send(ctx.chat_id, "interactive", card)
+                    self._send_card(ctx, card)
                 else:
                     self._deliver(out, ctx, r, what="查询")
                 return
@@ -288,14 +288,14 @@ class StaffOpsBot:
             if r.feature == FLEET_MULTI:
                 out, plan = self.fleet.prepare_multi(r.phone, r.words, r.ops, ctx, r.dry)
                 if out.kind == CONFIRM and plan:
-                    self.lark.send(ctx.chat_id, "interactive",
+                    self._send_card(ctx,
                                    fleet_multi_card(plan, ctx, r.dry or self.cfg.fleet.dry_run, uuid.uuid4().hex))
                 else:
                     self._deliver(out, ctx, r, what="修改岗位")
             elif r.feature in (FLEET, FLEET_REMOVE):
                 out, plan = self.fleet.prepare(r.phone, r.words, ctx, r.dry, remove=r.feature == FLEET_REMOVE)
                 if out.kind == CONFIRM and plan:
-                    self.lark.send(ctx.chat_id, "interactive",
+                    self._send_card(ctx,
                                    fleet_card(plan, ctx, r.dry or self.cfg.fleet.dry_run, uuid.uuid4().hex))
                 else:
                     self._deliver(out, ctx, r, what="移除岗位" if r.feature == FLEET_REMOVE else "添加组织/岗位")
@@ -303,7 +303,7 @@ class StaffOpsBot:
                 out, plan = self.grant.prepare_words(r.words, ctx, r.dry, r.phones)
                 if out.kind == CONFIRM and plan:
                     card = grant_card(plan, ctx, r.dry or self.cfg.grant.dry_run, uuid.uuid4().hex, r.phones)
-                    self.lark.send(ctx.chat_id, "interactive", card)
+                    self._send_card(ctx, card)
                 else:
                     if not ctx.private:                       # the usage line of 加权限 is shown in a private chat only
                         out = dataclasses.replace(out, text=out.text.replace(grant_usage, "").strip() or self._help(ctx.requester, False))
@@ -311,14 +311,14 @@ class StaffOpsBot:
             elif r.feature == STATUS:
                 out, plan = self.status.prepare(r.phone, r.status, ctx, r.dry, log_prepared=True)
                 if out.kind == CONFIRM and plan:
-                    self.lark.send(ctx.chat_id, "interactive",
+                    self._send_card(ctx,
                                    status_card(plan, ctx, r.dry or self.cfg.status.dry_run, uuid.uuid4().hex))
                 else:
                     self._deliver(out, ctx, r)
             elif r.feature == CHANGE_PHONE:
                 out, card = self.change_phone.start(r.phone, r.new_phone, ctx)
                 if card:
-                    self.lark.send(ctx.chat_id, "interactive", card)
+                    self._send_card(ctx, card)
                 else:
                     self._deliver(out, ctx, r, what="改手机号")
             elif r.feature == CHANGE_PHONE_CONFIRM:
@@ -327,7 +327,7 @@ class StaffOpsBot:
             elif r.feature == RESET and r.job:
                 out, staff = self.reset.prepare_job(r.job, ctx)
                 if out.kind == CONFIRM and staff:
-                    self.lark.send(ctx.chat_id, "interactive",
+                    self._send_card(ctx,
                                    confirm_card(staff, ctx, validate_phone(staff.phone)[0] or "", "", r.dry))
                 else:
                     self._deliver(out, ctx, r)
@@ -339,7 +339,7 @@ class StaffOpsBot:
                 out, staff = self.reset.prepare(r.phone, r.kind_hint, ctx)
                 if out.kind == CONFIRM and staff:
                     phone = validate_phone(r.phone)[0] or r.phone
-                    self.lark.send(ctx.chat_id, "interactive", confirm_card(staff, ctx, phone, r.email, r.dry))
+                    self._send_card(ctx, confirm_card(staff, ctx, phone, r.email, r.dry))
                 else:
                     self._deliver(out, ctx, r)
         except Exception:  # noqa: BLE001
@@ -472,6 +472,24 @@ class StaffOpsBot:
         return P2CardActionTriggerResponse({"toast": {"type": "info", "content": "已取消，没有做任何修改。"},
                                             "card": {"type": "raw", "data": cancelled_card(f"**{name}**")}})
 
+    def _send_card(self, ctx: Ctx, card: dict) -> None:
+        """Send a confirm card. Every button carries the id of the message that asked for it (`qid`), so that when the
+        change is done the bot can put the 完成 emoji on the ORIGINAL question."""
+        for el in card.get("elements") or []:
+            if el.get("tag") == "action":
+                for btn in el.get("actions") or []:
+                    if isinstance(btn.get("value"), dict):
+                        btn["value"]["qid"] = ctx.message_id
+        self.lark.send(ctx.chat_id, "interactive", card)
+
+    def _ack(self, out: Outcome, value: dict) -> None:
+        """A change that went through: react with the 完成 emoji on the message that asked for it."""
+        if out.kind == DONE and value.get("qid"):
+            try:
+                self.lark.react(str(value["qid"]))
+            except Exception:  # noqa: BLE001 - the emoji is a courtesy, never fail the job over it
+                log.exception("could not react on %s", value.get("qid"))
+
     def _send_done(self, chat_id: str, requester: str, out: Outcome, uid: str = "") -> None:
         """The result message. A finished change that can be undone comes as a card with a 撤回这一步 button; the
         button only opens the usual confirm card (see `on_card`, act undo_open) and writes nothing."""
@@ -518,6 +536,7 @@ class StaffOpsBot:
             log.exception("multi post change failed")
             out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "fleet execute_multi raised, see log")
         self._send_done(chat_id, requester, out, value.get("uid", ""))
+        self._ack(out, value)
         if out.kind == ESCALATE:
             self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：修改岗位\n"
                                f"{self.lark.who(requester, chat_id)}")
@@ -530,6 +549,7 @@ class StaffOpsBot:
             log.exception("undo failed")
             out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "undo execute raised, see log")
         self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> {out.text}'})
+        self._ack(out, value)
         if out.kind == ESCALATE:
             self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：撤回操作\n"
                                f"{self.lark.who(requester, chat_id)}")
@@ -542,6 +562,7 @@ class StaffOpsBot:
             log.exception("status change failed")
             out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "status execute raised, see log")
         self._send_done(chat_id, requester, out, value.get("uid", ""))
+        self._ack(out, value)
         if out.kind == ESCALATE:
             self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：改在职状态\n"
                                f"{self.lark.who(requester, chat_id)}")
@@ -556,6 +577,7 @@ class StaffOpsBot:
             log.exception("fleet add failed")
             out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "fleet execute raised, see log")
         self._send_done(chat_id, requester, out, value.get("uid", ""))
+        self._ack(out, value)
         if out.kind == ESCALATE:
             self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：添加组织/岗位\n"
                                f"{self.lark.who(requester, chat_id)}")
@@ -569,6 +591,7 @@ class StaffOpsBot:
             log.exception("grant failed")
             out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "grant execute raised, see log")
         self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> {out.text}'})
+        self._ack(out, value)
         if out.kind == ESCALATE:
             self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：批量加菜单权限\n"
                                f"{self.lark.who(requester, chat_id)}")
@@ -579,6 +602,7 @@ class StaffOpsBot:
                                  value.get("email", ""), bool(value.get("dry")))
         mention = f'<at user_id="{requester}"></at>'
         self.lark.send(chat_id, "text", {"text": f"{mention} {out.text}"})
+        self._ack(out, value)
         if out.kind == ESCALATE:
             self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：重置密码 工号 {value.get('no', '')} "
                                f"手机 {mask_phone(value.get('phone', ''))}\n{self.lark.who(requester, chat_id)}")
