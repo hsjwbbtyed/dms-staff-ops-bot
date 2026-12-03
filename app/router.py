@@ -8,6 +8,7 @@ from .core.dms import ACTIVE, EXTERNAL, INTERNAL, LEFT
 from .core.security import extract_phone_digits, strip_mentions
 
 HELP_CMD = "help"
+FLEET_MULTI = "fleet_multi"        # one message that adds and removes posts of the same person in the same group
 STATUS, RESET, GRANT, FLEET, FLEET_REMOVE, QUERY = ("status", "reset_pwd", "menu_grant", "fleet_add", "fleet_remove",
                                                     "query")
 CHANGE_PHONE, CHANGE_PHONE_CONFIRM = "change_phone", "change_phone_confirm"
@@ -29,11 +30,14 @@ _SPACED_PHONE = re.compile(r"(?<![\d*])(?:\+?1[\s\-.]*)?\(?(\d{3})\)?[\s\-.]*(\d
 _HELP_WORD = re.compile(r"^\W*(?:帮助|help|用法|怎么用|\?|？)\W*$", re.I)     # the whole message is just "帮助"
 _MASKED = re.compile(r"\d[\d\-]*\*{2,}[\d\-]*\d")      # "112***2600": a number copied from a masked display
 _CJK_NO = r"(?<![\u4e00-\u9fff]){}(?![\u4e00-\u9fff])"                 # a lone character, not inside a word
-_REMOVE_WORD = re.compile(r"移出|移除|去掉|删除|删掉|移走|撤掉|" + _CJK_NO.format("删") + r"|\b(?:remove|delete)\b",
-                          re.I)                                          # reverse of 添加; checked first
+_REMOVE_WORD = re.compile(r"移出|移除|去掉|删除|删掉|移走|撤掉|" + _CJK_NO.format("删")
+                          + r"|\b(?:remove|delete|del|drop|revoke)\b", re.I)   # reverse of 添加; checked first
+_REPLACE_WORD = re.compile(r"替换成|替换为|替换|换成|换为|\b(?:replace|swap)\b", re.I)   # "X 换成 Y" = remove X + add Y
+_LINK_WORDS = {"并", "并且", "同时", "然后", "再", "以及", "和", "与", "把", "将", "在", "从", "对", "and", "then", "also", "&", "+"}
 _FILLER_SUFFIX = ("权限", "角色", "岗位")        # "manager权限" -> "manager" (only when glued to another word)
 _FILLER = {"权限", "角色", "岗位", "职位", "站点", "车队", "组织", "一个", "的", "给", "把", "为"}   # words people add around a command
-_ADD_WORD = re.compile(r"添加|加入|新增|增加|新加|追加|加角色|加岗位|分配角色|分配岗位|" + _CJK_NO.format("加"))        # after _GRANT_WORD: "添加权限 …" is the menu feature
+_ADD_WORD = re.compile(r"添加|加入|新增|增加|新加|追加|加角色|加岗位|分配角色|分配岗位|" + _CJK_NO.format("加")
+                       + r"|\b(?:add|assign|append)\b", re.I)        # after _GRANT_WORD: "添加权限 …" is the menu feature
 _RESET_WORD = re.compile(r"重置|重设|\breset(?:\s*(?:password|pwd))?\b|\bresetpwd\b", re.I)
 _CHANGE_PHONE_WORD = re.compile(r"改手机号")
 _CAPTCHA_WORD = re.compile(r"验证码|captcha", re.I)
@@ -61,13 +65,14 @@ class Route:
     rest: str = ""               # grant: "<菜单系统> <菜单名>", resolved by the feature against DMS
     phones: tuple[str, ...] = ()  # grant: phone numbers given instead of a site (raw digits, in order, de-duplicated)
     words: tuple[str, ...] = ()   # fleet_add: the non-phone words (organisation name and post, any order)
+    ops: tuple[tuple[str, tuple[str, ...]], ...] = ()   # fleet_multi: (("add"|"remove", post words), ...) in written order
     new_phone: str | None = None  # change_phone: raw digits of the new number
     captcha: str = ""             # change_phone_confirm: the SMS code the requester typed back
 
 
 HELP_LINES = {          # one short line per feature; the bot lists only the features that are switched on
     "query": "· 查 <手机号>：看这个人现在的站点、岗位和权限",
-    "fleet": "· 添加 / 移除 <手机号> <组织或车队> <岗位>：给司机加或去掉一个岗位（顺序不限）",
+    "fleet": "· 添加 / 移除 <手机号> <组织或车队> <岗位>：给司机加或去掉岗位（顺序不限；一条里可同时添加并移除，也可写「把A换成B」）",
     # Hidden on purpose (the command itself works; its usage is not advertised):
     # "grant": "· 加权限 <站点> <菜单系统> <菜单名>：给该站点的单站点临时工批量加菜单（写手机号则只给这几个人），顺序不限",
     "reset": "· 重置 <手机号> [邮箱]：重置密码",
@@ -127,6 +132,49 @@ def _old_new(before: str, after: str) -> tuple[str | None, str | None]:
     return old, new
 
 
+def _compound(t: str, dry: bool) -> "Route":
+    """`添加 A 并删除 B`, `<号码> LDJ-M88 添加 A 移除 B`, `把 B 换成 A`, `replace B with A`: several post changes for the
+    same person in the same organisation. Each action word owns the words up to the next action word; the organisation
+    word is found later by name (it may sit anywhere); `换成` / `replace…with` mean remove the old + add the new."""
+    text = re.sub(r"试运行|\bdry\b", " ", t, flags=re.I)
+
+    def toks(seg: str) -> list[str]:
+        return re.sub(r"[,，、;；]", " ", seg).split()
+
+    def keep(words) -> tuple[str, ...]:
+        return tuple(_trim_suffix(w) for w in words if not _phone_word(w) and w not in _FILLER and w.lower() not in _LINK_WORDS)
+
+    phones = tuple(dict.fromkeys(d for w in toks(text) if (d := _phone_word(w))))
+    found = sorted((m.start(), m.end(), kind) for kind, rx in (("add", _ADD_WORD), ("remove", _REMOVE_WORD),
+                                                                ("replace", _REPLACE_WORD)) for m in rx.finditer(text))
+    marks: list[tuple[int, int, str]] = []
+    for s, e, kind in found:                      # overlapping hits (替换成 contains 替换): keep the first
+        if not marks or s >= marks[-1][1]:
+            marks.append((s, e, kind))
+    rep = next((m for m in marks if m[2] == "replace"), None)
+    if rep:
+        s, e, _ = rep
+        marker = text[s:e].lower()
+        before, after = toks(text[:s]), toks(text[e:])
+        shared: list[str] = []
+        if marker in ("replace", "swap", "替换"):             # "replace X with Y" / "替换 X 为 Y"
+            sep = next((i for i, w in enumerate(after) if w.lower() in ("with", "为", "成", "by", "to")), None)
+            if sep is not None:
+                shared, old, new = before, after[:sep], after[sep + 1:]
+            else:
+                old, new = before, after
+        else:                                                  # "X 换成 Y"
+            old, new = before, after
+        return Route(FLEET_MULTI, phones[0] if phones else None, dry=dry, phones=phones, words=keep(shared),
+                     ops=(("remove", keep(old)), ("add", keep(new))))
+    ops = []
+    for i, (s, e, kind) in enumerate(marks):
+        end = marks[i + 1][0] if i + 1 < len(marks) else len(text)
+        ops.append((kind, keep(toks(text[e:end]))))
+    return Route(FLEET_MULTI, phones[0] if phones else None, dry=dry, phones=phones,
+                 words=keep(toks(text[:marks[0][0]])), ops=tuple(ops))
+
+
 def _squash(s: str) -> str:
     return _SPACED_PHONE.sub(lambda m: m.group(1) + m.group(2) + m.group(3), s)
 
@@ -160,6 +208,8 @@ def route(text: str) -> Route | None:
         old, new = _old_new(before, after)
         return Route(CHANGE_PHONE, old or extract_phone_digits(before), dry=dry,
                      new_phone=new or extract_phone_digits(after))
+    if _REPLACE_WORD.search(t) or (_REMOVE_WORD.search(t) and _ADD_WORD.search(t)):
+        return _compound(t, dry)                  # several post changes in one message
     rm = _REMOVE_WORD.search(t)
     if rm:                                        # "移出 <手机号> LDJ-M88 [driver]", any order
         ws = re.sub(r"试运行|\bdry\b", " ", t[:rm.start()] + " " + t[rm.end():], flags=re.I)

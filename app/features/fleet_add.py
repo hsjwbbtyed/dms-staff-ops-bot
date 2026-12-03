@@ -18,6 +18,7 @@ from __future__ import annotations
 import difflib
 import logging
 import re
+import time
 from dataclasses import dataclass, replace
 
 from ..core.audit import Audit
@@ -56,6 +57,36 @@ class Plan:
     remove: bool = False
 
 
+@dataclass(frozen=True)
+class RemoveChoice:
+    """Several of his posts fit the words: the card offers one button per post."""
+    staff: Staff
+    group: Group
+    candidates: tuple[tuple[int, str], ...]
+    phone: str
+    text: str
+
+
+@dataclass(frozen=True)
+class MultiPlan:
+    staff: Staff
+    group: Group
+    adds: tuple[tuple[int, str], ...]       # posts that will be added (already-held ones are in `notes`)
+    removes: tuple[tuple[int, str], ...]
+    notes: tuple[str, ...]                  # parts that need no change
+    dtos: tuple[dict, ...]                  # the full baseUserGroupsDTOList to save
+    phone: str
+
+
+def _describe_multi(plan: MultiPlan) -> str:
+    parts = []
+    if plan.adds:
+        parts.append("追加岗位「" + "」「".join(n for _, n in plan.adds) + "」")
+    if plan.removes:
+        parts.append("移除岗位「" + "」「".join(n for _, n in plan.removes) + "」")
+    return "，并".join(parts)
+
+
 def _dtos(detail: dict) -> list[dict]:
     return [{"groupId": g["groupId"], "postList": list(g.get("postList") or [])}
             for g in detail.get("baseUserGroupsInfoVOS") or []]
@@ -70,30 +101,36 @@ class FleetService:
                     target_kind="external", dry_run=dry, **kw)
 
     # ------------------------------------------------------------------ resolving
-    def _group_and_post_text(self, words: tuple[str, ...]) -> tuple[Group | None, str, Outcome | None]:
+    def _lookup_group(self, lists: list[list[str]]) -> tuple[Group | None, tuple[int, int] | None, Outcome | None]:
+        """The one word, in any of the given word lists, that names an organisation -> (group, (list, word) position)."""
         groups = self.dms.list_groups()
         by_name = {_norm(g.name): g for g in groups}
 
         def hit(w: str) -> Group | None:
             return by_name.get(_norm(w)) or (by_name.get(_org_key(w)) if _org_key(w) != _norm(w) else None)
 
-        idx = [i for i, w in enumerate(words) if hit(w)]
-        if len(idx) > 1:
-            names = "、".join(words[i] for i in idx)
-            return None, "", Outcome(INVALID, f"同时匹配到多个组织（{names}），请只写一个组织名。")
-        if not idx:
+        pos = [(li, wi) for li, ws in enumerate(lists) for wi, w in enumerate(ws) if hit(w)]
+        if len(pos) > 1:
+            names = "、".join(lists[li][wi] for li, wi in pos)
+            return None, None, Outcome(INVALID, f"同时匹配到多个组织（{names}），请只写一个组织名。")
+        if not pos:
             near = []
-            for w in words:
+            for w in (w for ws in lists for w in ws):
                 if len(w) >= 3:
                     near += [g.name for g in groups if _norm(w) in _norm(g.name)]
                 if len(w) >= 4:                                   # a typo: one or two letters off
                     close = difflib.get_close_matches(_norm(w), list(by_name), n=3, cutoff=0.8)
                     near = [by_name[c].name for c in close] + near
             hint = f" 你是不是想写：{'、'.join(dict.fromkeys(near[:6]))}？" if near else ""
-            return None, "", Outcome(NOTFOUND, f"没有找到组织/车队名（如 LDJ-M88）。{hint}")
-        group = hit(words[idx[0]])
-        rest = " ".join(w for i, w in enumerate(words) if i != idx[0])
-        return group, rest, None
+            return None, None, Outcome(NOTFOUND, f"没有找到组织/车队名（如 LDJ-M88）。{hint}")
+        li, wi = pos[0]
+        return hit(lists[li][wi]), (li, wi), None
+
+    def _group_and_post_text(self, words: tuple[str, ...]) -> tuple[Group | None, str, Outcome | None]:
+        group, pos, bad = self._lookup_group([list(words)])
+        if bad:
+            return None, "", bad
+        return group, " ".join(w for i, w in enumerate(words) if i != pos[1]), None
 
     def _find_post(self, group: Group, text: str) -> tuple[tuple[int, str] | None, Outcome | None]:
         if not text.strip():
@@ -114,6 +151,40 @@ class FleetService:
         names = "、".join(n for _, n, _c in posts[:15]) or "（无）"
         return None, Outcome(NOTFOUND, f"在 {group.name} 下找不到你可分配的岗位「{text}」。可选：{names}")
 
+    def _find_held_post(self, group: Group, text: str, have: set[int], who: str
+                        ) -> tuple[tuple[int, str] | None, list[tuple[int, str]] | None, Outcome | None]:
+        """Removal: match the words against the posts the person actually HAS in this organisation.
+        -> (the post, None, None) when exactly one held post fits; (None, candidates, None) when several held posts fit
+        (the card then lets the requester pick); (None, None, outcome) otherwise. Words that fit no post of the
+        organisation at all (a typo) get the usual 'not found, here is what exists' answer."""
+        if not text.strip():
+            return None, None, Outcome(INVALID, f"没有写岗位。{USAGE_REMOVE}")
+        posts = self.dms.group_posts(group.group_id)
+        key = _norm(text)
+        exact = [(pid, name) for pid, name, code in posts if key in (_norm(name), _norm(code))]
+        loose = [(pid, name) for pid, name, _c in posts if key in _norm(name)]
+        if not exact and not loose:
+            names = "、".join(n for _, n, _c in posts[:15]) or "（无）"
+            return None, None, Outcome(NOTFOUND, f"在 {group.name} 下找不到你可分配的岗位「{text}」。可选：{names}")
+        pick = [c for c in exact if c[0] in have] or [c for c in loose if c[0] in have]
+        if len(pick) == 1:
+            return pick[0], None, None
+        if len(pick) > 1:
+            return None, pick, None
+        held = "、".join(n for p, n, _c in posts if p in have) or "无"
+        return None, None, Outcome(NOOP, f"{who} 在 {group.name} 里没有名字含「{text}」的岗位，无需移除。现有岗位：{held}。")
+
+    def _fleet_conflict(self, dtos: list[dict], group: Group, who: str) -> Outcome | None:
+        """DMS: only one 车队 per person (HAR: 所属组织不能有多个供应商). None = fine."""
+        if group.type != 2:
+            return None
+        by_id = {g.group_id: g for g in self.dms.list_groups()}
+        have = [by_id[int(d["groupId"])].name for d in dtos if int(d["groupId"]) in by_id and by_id[int(d["groupId"])].type == 2]
+        if have:
+            return Outcome(INVALID, f"{who} 已属于车队 {'、'.join(have)}，一个人只能属于一个车队，"
+                                    f"不能再加 {group.name}。如需换车队，请先在 DMS 里移出原车队。")
+        return None
+
     def _plan(self, detail: dict, staff: Staff, group: Group, post: tuple[int, str], phone: str
               ) -> tuple[Plan | None, Outcome | None]:
         dtos = _dtos(detail)
@@ -125,13 +196,9 @@ class FleetService:
             mine["postList"].append(post[0])
             kind = "add_post"
         else:
-            if group.type == 2:                          # DMS: only one 车队 per person
-                by_id = {g.group_id: g for g in self.dms.list_groups()}
-                have = [by_id[int(d["groupId"])].name for d in dtos
-                        if int(d["groupId"]) in by_id and by_id[int(d["groupId"])].type == 2]
-                if have:
-                    return None, Outcome(INVALID, f"{who} 已属于车队 {'、'.join(have)}，一个人只能属于一个车队，"
-                                                  f"不能再加 {group.name}。如需换车队，请先在 DMS 里移出原车队。")
+            bad = self._fleet_conflict(dtos, group, who)
+            if bad:
+                return None, bad
             dtos.append({"groupId": group.group_id, "postList": [post[0]]})
             kind = "add_group"
         return Plan(staff, group, post[0], post[1], kind, tuple(dtos), phone), None
@@ -191,14 +258,34 @@ class FleetService:
                 return bad, None
             if remove and not post_text.strip():
                 return Outcome(INVALID, f"请写要移除的岗位（一次移除一个）。{USAGE_REMOVE}"), None
-            post, bad = self._find_post(group, post_text)
-            if bad:
-                self.audit.log(event="not_found", detail=f"post={post_text[:40]}", **base)
-                return bad, None
-            loaded, bad = self._load_staff(raw_phone, base)
-            if bad:
-                return bad, None
-            staff, detail, phone = loaded
+            if remove:
+                loaded, bad = self._load_staff(raw_phone, base)
+                if bad:
+                    return bad, None
+                staff, detail, phone = loaded
+                who = f"工号 {staff.user_no}（{staff.name or staff.name_masked}）"
+                mine = next((d for d in _dtos(detail) if int(d["groupId"]) == group.group_id), None)
+                if mine is None:
+                    self.audit.log(event="noop", target_user_no=staff.user_no, detail=f"{group.name} not a member", **base)
+                    return Outcome(NOOP, f"{who} 不在 {group.name} 里，无需移除。"), None
+                post, cands, bad = self._find_held_post(group, post_text, set(mine["postList"]), who)
+                if bad:
+                    self.audit.log(event="noop" if bad.kind == NOOP else "not_found", target_user_no=staff.user_no,
+                                   detail=f"post={post_text[:40]}", **base)
+                    return bad, None
+                if cands:                                       # several of his posts fit: let the requester pick
+                    self.audit.log(event="prepared", target_user_no=staff.user_no,
+                                   detail=f"{group.name} choose among {[n for _, n in cands]}", **base)
+                    return Outcome(CONFIRM, f"{group.name} · 请选择"), RemoveChoice(staff, group, tuple(cands), phone, post_text)
+            else:
+                post, bad = self._find_post(group, post_text)
+                if bad:
+                    self.audit.log(event="not_found", detail=f"post={post_text[:40]}", **base)
+                    return bad, None
+                loaded, bad = self._load_staff(raw_phone, base)
+                if bad:
+                    return bad, None
+                staff, detail, phone = loaded
             plan, bad = (self._plan_remove if remove else self._plan)(detail, staff, group, post, phone)
             if bad:
                 self.audit.log(event="noop" if bad.kind == NOOP else "refused", target_user_no=staff.user_no,
@@ -217,6 +304,172 @@ class FleetService:
     def _auth(self, e: Exception, base: dict) -> Outcome:
         self.audit.log(event="auth_error", detail=str(e), **base)
         return Outcome(ESCALATE, "DMS 登录已失效，已通知管理员，请稍后再试。", f"DMS token 失效/无权限：{e}\n{TOKEN_HELP}")
+
+    # ------------------------------------------------------------------ several changes in one go
+    def _apply_ops(self, detail: dict, staff: Staff, group: Group, adds: list[tuple[int, str]],
+                   removes: list[tuple[int, str]], phone: str, skipped: list[str] | None = None
+                   ) -> tuple["MultiPlan | None", Outcome | None]:
+        """Work out the final post list of one organisation after all adds and removes, in memory, and refuse anything
+        that would leave it in a state we have not seen DMS accept (no posts left, a second 车队)."""
+        dtos = _dtos(detail)
+        mine = next((d for d in dtos if int(d["groupId"]) == group.group_id), None)
+        who = f"工号 {staff.user_no}（{staff.name or staff.name_masked}）"
+        clash = {p for p, _ in adds} & {p for p, _ in removes}
+        if clash:
+            names = "、".join(n for p, n in adds if p in clash)
+            return None, Outcome(INVALID, f"岗位「{names}」同时被添加和移除，请检查。")
+        if removes and mine is None:
+            return None, Outcome(INVALID, f"{who} 不在 {group.name} 里，没有岗位可以移除。")
+        have = list(mine["postList"]) if mine else []
+        notes, do_add, do_rm = list(skipped or []), [], []
+        for pid, name in adds:
+            (notes.append(f"已有岗位「{name}」，跳过添加") if pid in have else do_add.append((pid, name)))
+        for pid, name in removes:
+            (notes.append(f"没有岗位「{name}」，跳过移除") if pid not in have else do_rm.append((pid, name)))
+        if not do_add and not do_rm:
+            return None, Outcome(NOOP, f"{who} 在 {group.name} 里无需修改：{'；'.join(notes)}。")
+        final = [p for p in have if p not in {p for p, _ in do_rm}] + [p for p, _ in do_add]
+        if not final:
+            return None, Outcome(INVALID, f"{who} 在 {group.name} 里移除这些岗位后就没有任何岗位了，这种情况没有验证过，机器人不处理。"
+                                          "请在同一条指令里同时写上要添加的新岗位。")
+        if mine is None:                                       # joining a new organisation
+            bad = self._fleet_conflict(dtos, group, who)
+            if bad:
+                return None, bad
+            mine = {"groupId": group.group_id, "postList": []}
+            dtos.append(mine)
+        mine["postList"] = final
+        return MultiPlan(staff, group, tuple(do_add), tuple(do_rm), tuple(notes), tuple(dtos), phone), None
+
+    def _split_ops(self, shared: tuple[str, ...], ops: tuple[tuple[str, tuple[str, ...]], ...]
+                   ) -> tuple[Group | None, list[list[str]], Outcome | None]:
+        """The organisation (found anywhere in the words) and each operation's remaining words."""
+        lists = [list(shared)] + [list(w) for _, w in ops]
+        group, pos, bad = self._lookup_group(lists)
+        if bad:
+            return None, [], bad
+        del lists[pos[0]][pos[1]]                              # the organisation word is not part of any post name
+        if lists[0]:                                           # words before the first action word that are not the organisation
+            return None, [], Outcome(INVALID, f"没看懂「{' '.join(lists[0])}」，岗位名请写在「添加」或「移除」后面。")
+        return group, lists[1:], None
+
+    def _resolve_posts(self, group: Group, ops: tuple[tuple[str, tuple[str, ...]], ...], words: list[list[str]],
+                       have: set[int], who: str
+                       ) -> tuple[list[tuple[int, str]], list[tuple[int, str]], list[str], Outcome | None]:
+        """Adds are matched against the organisation's posts; removals against the posts he already has. A removal he
+        has nothing to match is skipped with a note (the other changes still go ahead); anything else stops the command."""
+        adds: list[tuple[int, str]] = []
+        removes: list[tuple[int, str]] = []
+        notes: list[str] = []
+        for (kind, _), ws in zip(ops, words):
+            text = " ".join(ws)
+            if kind == "add":
+                post, bad = self._find_post(group, text)
+            else:
+                post, cands, bad = self._find_held_post(group, text, have, who)
+                if cands:
+                    bad = Outcome(INVALID, f"{who} 在 {group.name} 里有多个含「{text}」的岗位：{'、'.join(n for _, n in cands)}，"
+                                           "一条里同时改多个岗位时请写完整名称。")
+            if bad and kind == "remove" and bad.kind == NOOP:
+                notes.append(f"没有名字含「{text}」的岗位，跳过移除")
+                continue
+            if bad:
+                return [], [], [], bad
+            (adds if kind == "add" else removes).append(post)
+        return adds, removes, notes, None
+
+    def prepare_multi(self, raw_phone: str, shared: tuple[str, ...], ops: tuple[tuple[str, tuple[str, ...]], ...],
+                      ctx: Ctx, dry: bool = False) -> tuple[Outcome, "MultiPlan | None"]:
+        dry = dry or self.dry_run
+        base = self._base(ctx, dry)
+        if not ops:
+            return Outcome(INVALID, USAGE), None
+        try:
+            group, op_words, bad = self._split_ops(shared, ops)
+            if bad:
+                self.audit.log(event="not_found", detail=f"multi words={' '.join(shared + tuple(w for _, ws in ops for w in ws))[:60]}", **base)
+                return bad, None
+            loaded, bad = self._load_staff(raw_phone, base)
+            if bad:
+                return bad, None
+            staff, detail, phone = loaded
+            who = f"工号 {staff.user_no}（{staff.name or staff.name_masked}）"
+            mine = next((d for d in _dtos(detail) if int(d["groupId"]) == group.group_id), None)
+            if mine is None and any(k == "remove" for k, _ in ops):
+                return Outcome(INVALID, f"{who} 不在 {group.name} 里，没有岗位可以移除。"), None
+            adds, removes, skipped, bad = self._resolve_posts(group, ops, op_words,
+                                                              set(mine["postList"]) if mine else set(), who)
+            if bad:
+                self.audit.log(event="noop" if bad.kind == NOOP else "not_found", target_user_no=staff.user_no,
+                               detail=f"multi {group.name}", **base)
+                return bad, None
+            plan, bad = self._apply_ops(detail, staff, group, adds, removes, phone, skipped)
+            if bad:
+                self.audit.log(event="noop" if bad.kind == NOOP else "refused", target_user_no=staff.user_no,
+                               detail=f"{group.name} multi", **base)
+                return bad, None
+        except DmsAuthError as e:
+            return self._auth(e, base), None
+        except DmsError as e:
+            log.exception("DMS error")
+            self.audit.log(event="dms_error", detail=str(e), **base)
+            return Outcome(ESCALATE, "DMS 调用失败，已转人工处理。", str(e)), None
+        self.audit.log(event="prepared", target_user_no=staff.user_no,
+                       detail=f"{group.name} +{[n for _, n in plan.adds]} -{[n for _, n in plan.removes]}", **base)
+        return Outcome(CONFIRM, f"{group.name} · {_describe_multi(plan)}"), plan
+
+    def execute_multi(self, user_id_str: str, group_id: int, add_ids: list[int], rm_ids: list[int], phone: str,
+                      dry: bool, ctx: Ctx) -> Outcome:
+        dry = dry or self.dry_run
+        base = self._base(ctx, dry, phone=phone)
+        user_no = ""
+        try:
+            group = next((g for g in self.dms.list_groups() if g.group_id == group_id), None)
+            names = {p: n for p, n, _c in self.dms.group_posts(group_id)} if group else {}
+            if not group or any(p not in names for p in add_ids + rm_ids):
+                return Outcome(NOTFOUND, "组织或岗位已不存在，或你无权分配其中某个岗位，请重新发起。")
+            detail = self.dms.get_detail(user_id_str)
+            user_no = str(detail.get("userNo", ""))
+            if not same_phone(detail.get("phoneNumber", ""), phone) or str(detail.get("status", "")) != ACTIVE:
+                self.audit.log(event="escalate", target_user_no=user_no, detail="detail changed since card", **base)
+                return Outcome(ESCALATE, "员工信息与确认时不一致（手机号或在职状态变了），已转人工处理。",
+                               f"工号 {user_no}：确认后员工详情的手机号或状态变化")
+            staff = Staff("external", user_id_str, user_no, detail.get("userName") or "", "", "", "", str(detail.get("status", "")))
+            plan, bad = self._apply_ops(detail, staff, group, [(p, names[p]) for p in add_ids],
+                                        [(p, names[p]) for p in rm_ids], phone)
+            if bad:
+                self.audit.log(event="noop" if bad.kind == NOOP else "refused", target_user_no=user_no,
+                               detail=f"{group.name} multi", **base)
+                return bad
+            what = f"{group.name} +{[n for _, n in plan.adds]} -{[n for _, n in plan.removes]}"
+            if dry:
+                self.audit.log(event="dry_run", target_user_no=user_no, detail=what, **base)
+                return Outcome(DRY, f"[试运行] 工号 {user_no} 将在 {group.name} 里{_describe_multi(plan)}，未写入 DMS。")
+            self.audit.log(event="attempt", target_user_no=user_no, detail=what, **base)        # log BEFORE writing
+            self.dms.update_external_groups(detail, list(plan.dtos))
+            after = self.dms.get_detail(user_id_str)
+            mine = next((g for g in after.get("baseUserGroupsInfoVOS") or [] if int(g["groupId"]) == group_id), None)
+            got = set(mine.get("postList") or []) if mine else set()
+            if not (mine and {p for p, _ in plan.adds} <= got and not ({p for p, _ in plan.removes} & got)):
+                reason = "保存后员工详情里的岗位与预期不符"
+                self.audit.log(event="verify_failed", target_user_no=user_no, detail=reason, **base)
+                return Outcome(ESCALATE, f"工号 {user_no} 修改未生效，已转人工处理。", reason)
+            self.audit.log(event="ok", target_user_no=user_no, detail=what, **base)
+            skipped = f"\n（{'；'.join(plan.notes)}）" if plan.notes else ""
+            return Outcome(DONE, f"工号 {user_no}（{plan.staff.name or plan.staff.name_masked}）已在 {group.name} 里{_describe_multi(plan)}。"
+                                 f"{skipped}\n\n该员工目前的组织/岗位：\n{self._current(after)}")
+        except DmsAuthError as e:
+            return self._auth(e, base)
+        except DmsError as e:
+            self.audit.log(event="dms_error", target_user_no=user_no, detail=str(e), **base)
+            return Outcome(ESCALATE, "DMS 调用失败，已转人工处理。", str(e))
+        except Exception as e:  # noqa: BLE001 - must reach the owner
+            log.exception("unhandled error")
+            try:
+                self.audit.log(event="error", target_user_no=user_no, detail=repr(e), **base)
+            except Exception:  # noqa: BLE001
+                log.exception("audit also failed")
+            return Outcome(ESCALATE, "机器人内部错误，已转人工处理。", repr(e))
 
     def _current(self, detail: dict) -> str:
         """What the person belongs to right now: one line per organisation with its post names.
@@ -328,5 +581,53 @@ def _confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
                               "phone": plan.phone, "dry": dry, "nonce": nonce, "rm": plan.remove}}]}]}
 
 
-def confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
+def _choice_card(plan: RemoveChoice, ctx: Ctx, dry: bool, nonce: str) -> dict:
+    s, now = plan.staff, int(time.time())
+    body = (f"**员工**：{s.name or s.name_masked}（工号 {s.user_no}，外部员工）\n**手机**：{s.phone or plan.phone}\n"
+            f"**{KIND.get(plan.group.type, '组织')} {plan.group.name}** 里有多个含「{plan.text}」的岗位，请选择要移除哪一个：")
+    if dry:
+        body += "\n**【试运行】点按钮只预览，不会写入 DMS。**"
+    buttons = [{"tag": "button", "type": "danger", "text": {"tag": "plain_text", "content": f"移除 {name}"},
+                "value": {"act": "fleet_rm", "requester": ctx.requester, "uid": s.user_id_str, "gid": plan.group.group_id,
+                          "pid": pid, "phone": plan.phone, "dry": dry, "nonce": nonce, "rm": True, "ts": now}}
+               for pid, name in plan.candidates]
+    card = {"config": {"wide_screen_mode": True},
+            "header": {"title": {"tag": "plain_text", "content": "移除岗位：请选择"}, "template": "red"},
+            "elements": [{"tag": "div", "text": {"tag": "lark_md", "content": body}},
+                         {"tag": "action", "actions": buttons}]}
+    return with_cancel(card, ctx.requester, "fleet_rm", nonce)
+
+
+def confirm_card(plan: "Plan | RemoveChoice", ctx: Ctx, dry: bool, nonce: str) -> dict:
+    if isinstance(plan, RemoveChoice):
+        return _choice_card(plan, ctx, dry, nonce)
     return with_cancel(_confirm_card(plan, ctx, dry, nonce), ctx.requester, "fleet_rm" if plan.remove else "fleet", nonce)
+
+
+def _confirm_card_multi(plan: MultiPlan, ctx: Ctx, dry: bool, nonce: str) -> dict:
+    s = plan.staff
+    lines = [f"**员工**：{s.name or s.name_masked}（工号 {s.user_no}，外部员工）", f"**手机**：{s.phone or plan.phone}",
+             f"**现有组织**：{s.group_names or '-'}", f"**现有岗位**：{s.post_name or '-'}", "",
+             f"**组织**：{KIND.get(plan.group.type, '组织')} {plan.group.name}"]
+    if plan.adds:
+        lines.append("**将追加岗位**：" + "、".join(n for _, n in plan.adds))
+    if plan.removes:
+        lines.append("**将移除岗位**：" + "、".join(n for _, n in plan.removes))
+    if plan.notes:
+        lines.append("（" + "；".join(plan.notes) + "）")
+    tail = "两项改动一次保存，要么都成功要么都不改。确认后写入 DMS。"
+    if dry:
+        tail = "**【试运行】点确认只预览，不会写入 DMS。**\n" + tail
+    card = {"config": {"wide_screen_mode": True},
+            "header": {"title": {"tag": "plain_text", "content": "修改岗位"}, "template": "orange"},
+            "elements": [
+                {"tag": "div", "text": {"tag": "lark_md", "content": "\n".join(lines) + "\n\n" + tail}},
+                {"tag": "action", "actions": [{
+                    "tag": "button", "type": "danger", "text": {"tag": "plain_text", "content": "确认修改"},
+                    "value": {"act": "fleet_multi", "requester": ctx.requester, "uid": s.user_id_str,
+                              "gid": plan.group.group_id, "adds": [p for p, _ in plan.adds],
+                              "rms": [p for p, _ in plan.removes], "phone": plan.phone, "dry": dry, "nonce": nonce}}]}]}
+    return with_cancel(card, ctx.requester, "fleet_multi", nonce)
+
+
+confirm_card_multi = _confirm_card_multi
