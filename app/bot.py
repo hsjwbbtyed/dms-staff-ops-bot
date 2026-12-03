@@ -18,12 +18,12 @@ from .config import Config, FeatureCfg
 from .core.audit import Audit
 from .core.card import CANCEL_ACT, cancelled_card
 from .core.chats import ChatRegistry
-from .core.dms import STATUS_NAME, DmsClient
+from .core.dms import INTERNAL, STATUS_NAME, DmsClient
 from .core.lark import Lark
-from .core.outcome import CONFIRM, DONE, ESCALATE, NOOP, TOKEN_HELP, Ctx, Outcome
+from .core.outcome import CONFIRM, DONE, ESCALATE, INVALID, NOOP, TOKEN_HELP, Ctx, Outcome
 from .core.security import RateLimiter, check_access, mask_phone, validate_phone
 from .features.change_phone import ChangePhoneService
-from .features.reset_pwd import ResetService, confirm_card
+from .features.reset_pwd import RESET_NEED_EMAIL, ResetService, confirm_card
 from .features.fleet_add import FleetService
 from .features.fleet_add import confirm_card as fleet_card
 from .features.fleet_add import confirm_card_multi as fleet_multi_card
@@ -340,6 +340,8 @@ class StaffOpsBot:
                 else:
                     self._deliver(out, ctx, r)
             else:
+                if not r.email and r.kind_hint != INTERNAL:     # the mailbox must be typed: never fall back to the requester's
+                    return self._deliver(Outcome(INVALID, RESET_NEED_EMAIL), ctx, r)
                 if r.email:
                     bad = self.reset.check_target_email(r.email, r.phone, ctx)
                     if bad:

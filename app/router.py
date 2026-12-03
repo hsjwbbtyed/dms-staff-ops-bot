@@ -17,7 +17,8 @@ CHANGE_PHONE, CHANGE_PHONE_CONFIRM = "change_phone", "change_phone_confirm"
 
 # Taken from the raw text BEFORE mentions are stripped (strip_mentions would eat "@domain").
 _EMAIL = re.compile(r"[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+")
-# Any of these means "reset a password": 重置 / 重置密码 / 密码重置 / 重设 / 重设密码 / reset / reset password / reset pwd / resetpwd
+# Any of these means "reset a password": 重置 / 重置密码 / 密码重置 / 重设 / 重新设置 / 改密码 / 修改密码 / 找回密码 / 忘记密码 / 初始化密码 /
+# reset / reset password / reset pwd / resetpwd / change password / forgot password
 # Lark turns "phone email" into a markdown link [visible](mailto:hidden). The hidden target can differ from
 # what the user typed/sees, so only the visible text is ever parsed.
 _MAILTO = re.compile(r"\[([^\]]*)\]\(mailto:[^)]*\)")
@@ -44,7 +45,8 @@ _FILLER_SUFFIX = ("权限", "角色", "岗位")        # "manager权限" -> "man
 _FILLER = {"权限", "角色", "岗位", "职位", "站点", "车队", "组织", "一个", "的", "给", "把", "为"}   # words people add around a command
 _ADD_WORD = re.compile(r"添加|加入|新增|增加|新加|追加|加角色|加岗位|分配角色|分配岗位|" + _CJK_NO.format("加")
                        + r"|\b(?:add|assign|append)\b", re.I)        # after _GRANT_WORD: "添加权限 …" is the menu feature
-_RESET_WORD = re.compile(r"重置|重设|\breset(?:\s*(?:password|pwd))?\b|\bresetpwd\b", re.I)
+_RESET_WORD = re.compile(r"重置|重设|重新设置|重新设定|初始化密码|改密码|改密|修改密码|更改密码|找回密码|忘记密码|忘了密码|重发密码|发送密码|发新密码"
+                         r"|\b(?:reset|change|forgot(?:ten)?|forget)[\s_-]*(?:password|pwd|pw)\b|\breset\b|\bresetpwd\b", re.I)
 _CHANGE_PHONE_WORD = re.compile(r"改手机号")
 _CAPTCHA_WORD = re.compile(r"验证码|captcha", re.I)
 
@@ -86,7 +88,7 @@ HELP_LINES = {          # the bot lists only the features that are switched on (
     # shown only in a private chat with an allowed person (help_text(private=True)); never in groups
     "grant": "· 加权限：加权限 / add permission / grant <站点> <菜单系统> <菜单名>，给该站点的单站点临时工批量加菜单（写手机号则只给这几个人），顺序不限",
     "undo": "· 撤回：撤回 / 撤销 / 回滚 / undo / rollback / revert [<手机号>]，撤销机器人对这个人做的上一步修改，可连续撤回",
-    "reset": "· 重置密码：重置 / reset <手机号或工号> [邮箱]；内部员工写 内部 / internal，外部写 外部 / external",
+    "reset": "· 重置密码：重置 / 改密码 / reset <手机号> <邮箱>（邮箱必填，顺序不限，新密码发到该邮箱）；内部员工写「重置 内部 / internal <手机号>」；外部 external",
     "status": "· 在职状态：离职 / resign / terminate / inactive <手机号>；在职 / 复职 / activate / reactivate / active <手机号>",
     "change_phone": "· 改手机号 <旧号> <新号>：改司机手机号（顺序不限，可用「旧」「新」标出），之后回复 验证码 <码>",
 }

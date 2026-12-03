@@ -75,7 +75,7 @@ def test_others_get_only_the_open_features_and_one_line_for_the_rest(tmp_path):
     fake = FakeDms()
     b, lark = make(tmp_path, fake)
     b.on_chat_added(added())
-    for i, text in enumerate(("重置 7725550001", "离职 7725550001", "添加 7725550001 LDJ-M88 driver",
+    for i, text in enumerate(("重置 7725550001 me@gofo.com", "离职 7725550001", "添加 7725550001 LDJ-M88 driver",
                               "移除 7725550001 LDJ-M88 driver", "加权限 DFW01 站点PDA 站点签入")):
         say(b, "@_user_1 " + text, sender=STRANGER, mid=f"om_{i}")
     assert lark.replies == [ADMIN_ONLY] * 5 and lark.sent == [] and fake.calls == 0         # DMS never touched
@@ -112,7 +112,7 @@ def test_widening_the_open_features_is_one_setting(tmp_path):
     say(b, "@_user_1 添加 7725550001 LDJ-M88 driver", sender=STRANGER)
     assert lark.replies != [ADMIN_ONLY]                                                          # fleet is open to everyone now
     lark.replies.clear()
-    say(b, "@_user_1 重置 7725550001", sender=STRANGER, mid="om_2")                              # reset / status stay IT-only
+    say(b, "@_user_1 重置 7725550001 me@gofo.com", sender=STRANGER, mid="om_2")                              # reset / status stay IT-only
     say(b, "@_user_1 离职 7725550001", sender=STRANGER, mid="om_3")                              # even if listed as open
     assert lark.replies == [ADMIN_ONLY] * 2
 
@@ -121,7 +121,7 @@ def test_a_card_click_by_somebody_else_still_does_nothing(tmp_path):
     fake = FakeDms()
     b, lark = make(tmp_path, fake, it_ids=[STRANGER])
     b.on_chat_added(added())
-    say(b, "@_user_1 重置 7725550001", sender=STRANGER)
+    say(b, "@_user_1 重置 7725550001 me@gofo.com", sender=STRANGER)
     value = lark.sent[0][1]["elements"][1]["actions"][0]["value"]
     click = lambda who: NS(event=NS(action=NS(value=value), operator=NS(open_id=who),  # noqa: E731
                                     context=NS(open_chat_id="oc_x", open_message_id="cardZ")))
@@ -187,12 +187,12 @@ def test_it_team_may_reset_passwords_and_nothing_else(tmp_path):
     b, lark = make(tmp_path, fake, it_chats=["oc_it"])
     lark._members = {"oc_it": ["ou_it1", "ou_it2"]}
     b.on_chat_added(added())
-    say(b, "@_user_1 重置 7725550001", sender="ou_it1", mid="om_a")               # IT member: gets the confirm card
+    say(b, "@_user_1 重置 7725550001 me@gofo.com", sender="ou_it1", mid="om_a")               # IT member: gets the confirm card
     assert len(lark.sent) == 1 and lark.replies == []
     say(b, "@_user_1 离职 7725550001", sender="ou_it1", mid="om_b")                # 在职状态 too
     assert len(lark.sent) == 2 and lark.replies == []
     say(b, "@_user_1 添加 7725550001 LDJ-M88 driver", sender="ou_it1", mid="om_c")  # fleet is not open by default here
-    say(b, "@_user_1 重置 7725550001", sender=STRANGER, mid="om_d")                # somebody outside the IT group
+    say(b, "@_user_1 重置 7725550001 me@gofo.com", sender=STRANGER, mid="om_d")                # somebody outside the IT group
     say(b, "@_user_1 离职 7725550001", sender=STRANGER, mid="om_e")
     assert lark.replies == [ADMIN_ONLY] * 3 and len(lark.sent) == 2
     assert "重置" in b._help("ou_it1") and "重置" not in b._help(STRANGER)
@@ -211,7 +211,7 @@ def test_it_member_card_click_is_checked_too(tmp_path):
     fake = FakeDms()
     b, lark = make(tmp_path, fake, it_ids=["ou_it1"])
     b.on_chat_added(added())
-    say(b, "@_user_1 重置 7725550001", sender="ou_it1")
+    say(b, "@_user_1 重置 7725550001 me@gofo.com", sender="ou_it1")
     value = lark.sent[0][1]["elements"][1]["actions"][0]["value"]
     click = lambda who: NS(event=NS(action=NS(value=value), operator=NS(open_id=who),  # noqa: E731
                                     context=NS(open_chat_id="oc_x", open_message_id="cardIT")))
