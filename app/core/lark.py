@@ -7,7 +7,7 @@ import time
 
 import lark_oapi as lark
 from lark_oapi.api.contact.v3 import GetUserRequest
-from lark_oapi.api.im.v1 import (CreateMessageReactionRequest, CreateMessageReactionRequestBody,
+from lark_oapi.api.im.v1 import (ListChatRequest, CreateMessageReactionRequest, CreateMessageReactionRequestBody,
                                  CreateMessageRequest, CreateMessageRequestBody, Emoji,
                                  ReplyMessageRequest, ReplyMessageRequestBody)
 
@@ -22,6 +22,24 @@ class Lark:
         self.domain = lark.FEISHU_DOMAIN if cfg.lark_domain == "feishu" else lark.LARK_DOMAIN
         self.client = (lark.Client.builder().app_id(cfg.lark_app_id)
                        .app_secret(cfg.lark_app_secret).domain(self.domain).build())
+
+    def group_chats(self) -> dict[str, str]:
+        """{chat_id: name} of every group the bot is in. Raises RuntimeError if Lark refuses (never returns a partial list)."""
+        out: dict[str, str] = {}
+        token = None
+        for _ in range(20):
+            b = ListChatRequest.builder().page_size(100)
+            if token:
+                b = b.page_token(token)
+            r = self.client.im.v1.chat.list(b.build())
+            if not r.success():
+                raise RuntimeError(f"chat list failed: {r.code} {(r.msg or '')[:120]}")
+            for c in r.data.items or []:
+                out[c.chat_id] = c.name or ""
+            token = r.data.page_token
+            if not r.data.has_more:
+                break
+        return out
 
     def bot_open_id(self) -> str | None:
         """The bot's own open_id (GET /open-apis/bot/v3/info), cached once known. None if it cannot be read."""

@@ -47,6 +47,8 @@ class Config:
     rate_limit_count: int = 30
     rate_limit_window_s: int = 3600
     audit_db_path: str = "audit.db"
+    auto_open_groups: bool = False  # True: every group the bot is in is open to anyone for the open_features
+    open_features: list[str] = field(default_factory=lambda: ["query"])   # what others may use there
     trusted_any_chat: bool = False  # True: people in BOT_ALLOWED_OPEN_IDS skip the per-feature chat whitelists
     open_to_all: bool = False       # False (fail-closed): only BOT_ALLOWED_OPEN_IDS, or OWNER_OPEN_ID when that list is empty
     card_ttl_s: int = 600           # a confirm card older than this cannot be clicked (restarts forget what was clicked)
@@ -87,6 +89,8 @@ class Config:
             max_event_age_s=int(os.getenv("MAX_EVENT_AGE_S", "120")),
             open_to_all=_bool("BOT_OPEN_TO_ALL", False),
             trusted_any_chat=_bool("TRUSTED_ANY_CHAT", False),
+            auto_open_groups=_bool("AUTO_WHITELIST_GROUPS", False),
+            open_features=[f.lower() for f in _csv("BOT_OPEN_FEATURES")] or ["query"],
             card_ttl_s=int(os.getenv("CARD_TTL_S", "600")),
             status=FeatureCfg.from_env("STATUS"),
             reset=FeatureCfg.from_env("RESET"),

@@ -18,7 +18,8 @@ def bot(tmp_path, **kw):
     allow = lambda on: FeatureCfg(on, True, ["oc_1"], [])  # noqa: E731
     cfg = Config(status=allow(kw.get("status", False)), reset=allow(kw.get("reset", True)),
                  grant=allow(kw.get("grant", True)), fleet=allow(kw.get("fleet", True)),
-                 query=allow(kw.get("query", True)), change_phone=allow(kw.get("change_phone", False)))
+                 query=allow(kw.get("query", True)), change_phone=allow(kw.get("change_phone", False)),
+                 owner_open_id="ou_1")
     lark = FakeLark()
     return StaffOpsBot(cfg, FakeDms().client(), Audit(str(tmp_path / "a.db")), lark), lark
 

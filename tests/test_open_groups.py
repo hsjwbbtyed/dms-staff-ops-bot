@@ -1,0 +1,154 @@
+"""Auto-whitelist: a group the bot is added to is open to anyone for the open features (query), and closed again when the
+bot leaves. Everything else, and everyone else elsewhere, stays silent / admin-only."""
+import sqlite3
+from types import SimpleNamespace as NS
+
+from app.bot import ADMIN_ONLY, StaffOpsBot
+from app.config import Config, FeatureCfg
+from app.core.audit import Audit
+from app.core.chats import ChatRegistry
+from tests.helpers import FakeDms, FakeLark
+from tests.test_event_gate import BOT, event
+from tests.test_query import FakeQueryDms
+
+OWNER, STRANGER = "ou_me", "ou_stranger"
+
+
+def make(tmp_path, fake=None, *, auto=True, open_features=("query",), groups=None):
+    allow = lambda: FeatureCfg(True, False, ["oc_dm"], [OWNER])  # noqa: E731   (whitelisted only for the owner's DM)
+    cfg = Config(bot_allowed_open_ids=[OWNER], owner_open_id=OWNER, auto_open_groups=auto,
+                 open_features=list(open_features), query=allow(), reset=allow(), fleet=allow(), grant=allow(),
+                 status=allow(), audit_db_path=str(tmp_path / "a.db"))
+    lark = FakeLark()
+    lark.bot_open_id = lambda: BOT
+    lark._groups = groups or {}
+    dms = fake or FakeQueryDms()
+    return StaffOpsBot(cfg, dms.client(), Audit(cfg.audit_db_path), lark), lark
+
+
+def added(chat_id="oc_x", name="测试群", who=OWNER):
+    return NS(event=NS(chat_id=chat_id, name=name, operator_id=NS(open_id=who)))
+
+
+def say(b, text, *, sender, chat_type="group", mentions=(BOT,), mid="om_1"):
+    b.on_message(event(chat_type=chat_type, mentions=list(mentions), sender=sender, text=text, mid=mid))
+    b._pool.shutdown(wait=True)
+    b._pool = type(b._pool)(max_workers=4)
+
+
+def test_registry_add_remove_persist_and_reconcile(tmp_path):
+    db = str(tmp_path / "r.db")
+    r = ChatRegistry(db)
+    assert r.add("oc_a", "A") and not r.add("oc_a", "A") and r.is_open("oc_a") and not r.is_open("oc_b")
+    assert ChatRegistry(db).is_open("oc_a")                                      # survives a restart
+    assert r.remove("oc_a") and not r.remove("oc_a") and not r.is_open("oc_a")
+    assert r.add("oc_a", "A2") and r.is_open("oc_a")                             # joined again
+    r.add("oc_stale", "gone while offline")
+    added_, removed = r.reconcile({"oc_a": "A", "oc_new": "N"})
+    assert added_ == {"oc_new"} and removed == {"oc_stale"} and r.active_ids() == {"oc_a", "oc_new"}
+    assert not r.add("", "x") and not r.is_open("")
+
+
+def test_joining_opens_the_group_leaving_closes_it_and_the_owner_is_told(tmp_path):
+    b, lark = make(tmp_path)
+    say(b, "@_user_1 查 7725550001", sender=STRANGER)
+    assert lark.sent == [] and lark.replies == []                                # not a known group yet: silence
+    b.on_chat_added(added())
+    assert b.chats.is_open("oc_x") and "已自动开放" in lark.owner[-1] and "oc_x" in lark.owner[-1]
+    say(b, "@_user_1 查 7725550001", sender=STRANGER, mid="om_2")
+    assert [k for k, _ in lark.sent] == ["interactive"]                          # now anyone may query there
+    b.on_chat_removed(added())
+    assert not b.chats.is_open("oc_x") and "已被移出" in lark.owner[-1]
+    n = len(lark.sent)
+    say(b, "@_user_1 查 7725550001", sender=STRANGER, mid="om_3")
+    assert len(lark.sent) == n and lark.replies == []                            # closed again: silence
+    b.on_chat_added(added())
+    b.on_chat_disbanded(added())                                                 # a dissolved group closes too
+    assert not b.chats.is_open("oc_x") and "已解散" in lark.owner[-1]
+    ev = [r[0] for r in sqlite3.connect(str(tmp_path / "a.db")).execute(
+        "select event from audit where feature='chat_whitelist' order by id")]
+    assert ev == ["added", "removed", "added", "removed"]
+
+
+def test_others_get_only_the_open_features_and_one_line_for_the_rest(tmp_path):
+    fake = FakeDms()
+    b, lark = make(tmp_path, fake)
+    b.on_chat_added(added())
+    for i, text in enumerate(("重置 7725550001", "离职 7725550001", "添加 7725550001 LDJ-M88 driver",
+                              "移除 7725550001 LDJ-M88 driver", "加权限 DFW01 站点PDA 站点签入")):
+        say(b, "@_user_1 " + text, sender=STRANGER, mid=f"om_{i}")
+    assert lark.replies == [ADMIN_ONLY] * 5 and lark.sent == [] and fake.calls == 0         # DMS never touched
+    assert "\n" not in ADMIN_ONLY
+
+
+def test_the_owner_keeps_everything_in_an_open_group_and_help_depends_on_who_asks(tmp_path):
+    b, lark = make(tmp_path)
+    b.on_chat_added(added())
+    say(b, "@_user_1 帮助", sender=OWNER, mid="om_1")
+    say(b, "@_user_1 帮助", sender=STRANGER, mid="om_2")
+    owner_help, other_help = lark.replies
+    assert "重置" in owner_help and "添加 / 移除" in owner_help and "查 <手机号>" in owner_help
+    assert "查 <手机号>" in other_help and "重置" not in other_help and "添加" not in other_help and "离职" not in other_help
+    assert "加权限" not in owner_help and "加权限" not in other_help
+
+
+def test_strangers_are_still_ignored_in_dms_other_groups_and_when_not_addressed(tmp_path):
+    b, lark = make(tmp_path)
+    b.on_chat_added(added("oc_x"))
+    say(b, "查 7725550001", sender=STRANGER, chat_type="p2p", mentions=())                    # DM: never
+    say(b, "@_user_1 查 7725550001", sender=STRANGER, mid="om_g")                             # open group + @bot: yes
+    n_sent = len(lark.sent)
+    b.on_message(event(mentions=["ou_colleague"], sender=STRANGER, text="@_user_2 hi", mid="om_h"))   # @ someone else
+    b.on_message(event(mentions=[], sender=STRANGER, text="plain chatter", mid="om_i"))              # nobody
+    b._pool.shutdown(wait=True)
+    assert n_sent == 1 and len(lark.sent) == 1 and lark.replies == []
+
+
+def test_widening_the_open_features_is_one_setting(tmp_path):
+    fake = FakeDms()
+    b, lark = make(tmp_path, fake, open_features=("query", "reset"))
+    b.on_chat_added(added())
+    say(b, "@_user_1 重置 7725550001", sender=STRANGER)
+    assert [k for k, _ in lark.sent] == ["interactive"] and lark.replies == []                # reset is open now
+    say(b, "@_user_1 离职 7725550001", sender=STRANGER, mid="om_2")
+    assert lark.replies == [ADMIN_ONLY]                                                          # status still is not
+
+
+def test_a_card_click_by_somebody_else_still_does_nothing(tmp_path):
+    fake = FakeDms()
+    b, lark = make(tmp_path, fake, open_features=("query", "reset"))
+    b.on_chat_added(added())
+    say(b, "@_user_1 重置 7725550001", sender=STRANGER)
+    value = lark.sent[0][1]["elements"][1]["actions"][0]["value"]
+    click = lambda who: NS(event=NS(action=NS(value=value), operator=NS(open_id=who),  # noqa: E731
+                                    context=NS(open_chat_id="oc_x", open_message_id="cardZ")))
+    assert "只有发起人" in b.on_card(click("ou_third")).toast.content and fake.resets == []
+    assert "只有发起人" in b.on_card(click(OWNER)).toast.content                              # not even the owner clicks it for them
+
+
+def test_the_switch_is_off_by_default(tmp_path):
+    b, lark = make(tmp_path, auto=False)
+    b.on_chat_added(added())
+    assert not b.chats.is_open("oc_x") and lark.owner == []
+    say(b, "@_user_1 查 7725550001", sender=STRANGER)
+    assert lark.sent == [] and lark.replies == []
+
+
+def test_startup_reconcile_matches_the_groups_the_bot_is_really_in(tmp_path):
+    b, lark = make(tmp_path, groups={"oc_a": "群A", "oc_b": "群B"})
+    b.chats.add("oc_gone", "removed while offline")
+    b.reconcile_chats()
+    assert b.chats.active_ids() == {"oc_a", "oc_b"} and "新开放 2 个" in lark.owner[-1] and "移除 1 个" in lark.owner[-1]
+    lark.owner.clear()
+    b.reconcile_chats()                                                                       # nothing changed: no message
+    assert lark.owner == []
+    lark.group_chats = lambda: (_ for _ in ()).throw(RuntimeError("lark down"))
+    b.reconcile_chats()                                                                       # failure keeps the last list
+    assert b.chats.active_ids() == {"oc_a", "oc_b"}
+
+
+def test_missing_phone_hint_no_longer_mentions_masked_numbers(tmp_path):
+    b, lark = make(tmp_path)
+    from app.core.outcome import Ctx
+    b._handle(Ctx(OWNER, "oc_dm", "om_9"), "@_user_1 查")
+    assert lark.replies == ["没有识别到手机号，请发完整的 10 位号码。"]

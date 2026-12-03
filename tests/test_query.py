@@ -186,7 +186,7 @@ def test_masked_number_is_not_taken_as_a_phone(tmp_path):
     assert r.feature == QUERY and r.phone is None                                        # not '2600'
     b, lark = _bot(tmp_path, FakeQueryDms())
     b._handle(CTX, "@_user_1 查112***2600")
-    assert "带 * 的脱敏号码不能用" in lark.replies[-1] and lark.sent == []
+    assert "没有识别到手机号" in lark.replies[-1] and "脱敏" not in lark.replies[-1] and lark.sent == []
 
 
 def test_more_query_words():

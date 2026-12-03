@@ -16,6 +16,7 @@ from lark_oapi.event.callback.model.p2_card_action_trigger import (
 from .config import Config, FeatureCfg
 from .core.audit import Audit
 from .core.card import CANCEL_ACT, cancelled_card
+from .core.chats import ChatRegistry
 from .core.dms import STATUS_NAME, DmsClient
 from .core.lark import Lark
 from .core.outcome import CONFIRM, DONE, ESCALATE, NOOP, TOKEN_HELP, Ctx, Outcome
@@ -29,10 +30,16 @@ from .features.query import QueryService
 from .features.menu_grant import confirm_card as grant_card
 from .features.status import StatusService
 from .features.status import confirm_card as status_card
-from .router import (CHANGE_PHONE, CHANGE_PHONE_CONFIRM, FLEET, FLEET_REMOVE, GRANT, HELP_CMD, QUERY, STATUS, UNKNOWN,
-                     Route, help_text, route)
+from .router import (CHANGE_PHONE, CHANGE_PHONE_CONFIRM, FLEET, FLEET_REMOVE, GRANT, HELP_CMD, QUERY, RESET, STATUS,
+                     UNKNOWN, Route, help_text, route)
 
 log = logging.getLogger(__name__)
+
+# route.feature / card act -> the feature key used by BOT_OPEN_FEATURES and the help text
+_KEY = {STATUS: "status", RESET: "reset", GRANT: "grant", FLEET: "fleet", FLEET_REMOVE: "fleet", QUERY: "query",
+        CHANGE_PHONE: "change_phone", CHANGE_PHONE_CONFIRM: "change_phone"}
+_ACT_KEY = {"reset": "reset", "grant": "grant", "fleet": "fleet", "fleet_rm": "fleet", "status": "status"}
+ADMIN_ONLY = "这个功能需要管理员权限。"
 
 
 class StaffOpsBot:
@@ -49,6 +56,7 @@ class StaffOpsBot:
         self.grant = MenuGrantService(dms, audit, cfg.grant.dry_run)
         self.fleet = FleetService(dms, audit, cfg.fleet.dry_run)
         self.query = QueryService(dms, audit)
+        self.chats = ChatRegistry(cfg.audit_db_path)      # groups the bot is in (open to anyone for cfg.open_features)
         self.change_phone = ChangePhoneService(dms, audit, dry_run=cfg.change_phone.dry_run)
         audit.identify = getattr(self.lark, "identity", None)
         self.limiter = RateLimiter(cfg.rate_limit_count, cfg.rate_limit_window_s)
@@ -109,13 +117,23 @@ class StaffOpsBot:
         allowed = allowed or ([self.cfg.owner_open_id.lower()] if self.cfg.owner_open_id else [])
         return open_id.lower() in allowed
 
-    def _help(self) -> str:
+    def _help(self, open_id: str = "") -> str:
         c = self.cfg
         on = {k for k, f in (("query", c.query), ("fleet", c.fleet), ("grant", c.grant), ("reset", c.reset),
                              ("status", c.status), ("change_phone", c.change_phone)) if f.enabled}
+        if open_id and not self._sender_allowed(open_id):          # everyone else sees only what is open to them
+            on &= set(c.open_features)
         return help_text(on)
 
-    def _access(self, fcfg, chat_id: str, open_id: str) -> str | None:
+    def _chat_open(self, chat_id: str) -> bool:
+        """A group the bot is in, when AUTO_WHITELIST_GROUPS is on."""
+        return self.cfg.auto_open_groups and self.chats.is_open(chat_id)
+
+    def _access(self, fcfg, chat_id: str, open_id: str, key: str = "") -> str | None:
+        if self._sender_allowed(open_id):                          # the owner / BOT_ALLOWED_OPEN_IDS: unchanged rules
+            return check_access(fcfg, chat_id, open_id, self.cfg.bot_allowed_open_ids, self.cfg.trusted_any_chat)
+        if self._chat_open(chat_id):                               # anyone else, in a group the bot is in
+            return None if key in self.cfg.open_features else ADMIN_ONLY
         return check_access(fcfg, chat_id, open_id, self.cfg.bot_allowed_open_ids, self.cfg.trusted_any_chat)
 
     def _stale(self, data, age_s: float) -> None:
@@ -137,10 +155,12 @@ class StaffOpsBot:
         """Decide silently (never reply) whether this event is for us: fresh, and in a group only when the bot
         itself is @-mentioned by someone allowed to use the bot. DMs are always ours."""
         msg, sender = data.event.message, data.event.sender.sender_id.open_id
-        if not self._sender_allowed(sender):                                   # anyone else gets silence, DM or group
-            log.info("ignoring message from a user who may not use the bot chat_type=%s msg=%s",
-                     msg.chat_type, msg.message_id)
-            return False
+        if not self._sender_allowed(sender):
+            # anyone else gets silence, except an @ to the bot inside a group the bot is in (checked below)
+            if not (msg.chat_type == "group" and self._chat_open(msg.chat_id)):
+                log.info("ignoring message from a user who may not use the bot chat_type=%s msg=%s",
+                         msg.chat_type, msg.message_id)
+                return False
         if msg.chat_type != "group":
             return True
         me = self.lark.bot_open_id()
@@ -181,21 +201,21 @@ class StaffOpsBot:
             if not r:
                 return self.lark.reply(ctx.message_id, UNKNOWN)
             if r.feature == HELP_CMD:
-                return self.lark.reply(ctx.message_id, self._help())
+                return self.lark.reply(ctx.message_id, self._help(ctx.requester))
             r = self._reroute(r)
             fcfg = self._fcfg(r.feature)
             if not fcfg.enabled:
                 return self.lark.reply(ctx.message_id, "该功能暂未开通。")
-            denied = self._access(fcfg, ctx.chat_id, ctx.requester)
+            denied = self._access(fcfg, ctx.chat_id, ctx.requester, _KEY.get(r.feature, ""))
             if denied:
                 self.audit.log(feature=r.feature, event="denied", requester=ctx.requester,
                                chat_id=ctx.chat_id, message_id=ctx.message_id, detail=denied)
                 return self.lark.reply(ctx.message_id, denied)
             if r.feature == CHANGE_PHONE and (not (r.phone and r.new_phone) or r.phone == r.new_phone):
-                return self.lark.reply(ctx.message_id, "改手机号需要同时写出旧号和新号两个不同的手机号"
-                                                       "（带 * 的脱敏号码不能用），如：改手机号 <旧号> <新号>。")
+                return self.lark.reply(ctx.message_id, "改手机号需要同时写出旧号和新号两个不同的手机号，"
+                                                       "如：改手机号 <旧号> <新号>。")
             if r.feature not in (GRANT, CHANGE_PHONE_CONFIRM) and not r.phone:
-                return self.lark.reply(ctx.message_id, "没有识别到手机号（带 * 的脱敏号码不能用，请发完整的 10 位号码）。")
+                return self.lark.reply(ctx.message_id, "没有识别到手机号，请发完整的 10 位号码。")
             if not self.limiter.allow(ctx.requester):
                 self.audit.log(feature=r.feature, event="rate_limited", requester=ctx.requester,
                                chat_id=ctx.chat_id, message_id=ctx.message_id)
@@ -298,7 +318,7 @@ class StaffOpsBot:
             return toast("error", "只有发起人本人可以确认。")
         fcfg = {"grant": self.cfg.grant, "fleet": self.cfg.fleet, "fleet_rm": self.cfg.fleet,
                 "status": self.cfg.status}.get(act, self.cfg.reset)
-        denied = self._access(fcfg, chat_id, clicker)
+        denied = self._access(fcfg, chat_id, clicker, _ACT_KEY.get(act, ""))
         if denied or not fcfg.enabled:
             return toast("error", denied or "该功能暂未开通。")
         issued = float(value.get("ts") or 0)                 # a card without a timestamp predates this rule: expired
@@ -329,7 +349,7 @@ class StaffOpsBot:
             return toast("error", "只有发起人本人可以取消。")
         fcfg = {"grant": self.cfg.grant, "fleet": self.cfg.fleet, "fleet_rm": self.cfg.fleet,
                 "status": self.cfg.status}.get(of, self.cfg.reset)
-        denied = self._access(fcfg, chat_id, clicker)
+        denied = self._access(fcfg, chat_id, clicker, _ACT_KEY.get(of, ""))
         if denied or not fcfg.enabled:
             return toast("error", denied or "该功能暂未开通。")
         key = f"{card_msg}:{value.get('kid')}"
@@ -394,6 +414,63 @@ class StaffOpsBot:
                                f"手机 {mask_phone(value.get('phone', ''))}\n{self.lark.who(requester, chat_id)}")
 
     # ------------------------------------------------------------------ run
+    # ------------------------------------------------------------------ groups the bot is in
+    @staticmethod
+    def _chat_event(data) -> tuple[str, str, str]:
+        ev = data.event
+        op = getattr(getattr(ev, "operator_id", None), "open_id", "") or ""
+        return getattr(ev, "chat_id", "") or "", getattr(ev, "name", "") or "", op
+
+    def _opened(self, chat_id: str, name: str, who: str) -> None:
+        changed = self.cfg.auto_open_groups and self.chats.add(chat_id, name)
+        self.audit.log(feature="chat_whitelist", event="added" if changed else "added_ignored", requester=who,
+                       chat_id=chat_id, detail=name)
+        log.info("bot added to group %s (%s): whitelisted=%s", chat_id, name, bool(changed))
+        if changed:
+            self.lark.dm_owner(f"✅ 已加入群「{name or chat_id}」，已自动开放：群里任何人可 @ 我使用 "
+                               f"{'、'.join(self.cfg.open_features)}，其余功能仍只有管理员能用。（chat_id：{chat_id}）")
+
+    def _closed(self, chat_id: str, why: str, who: str = "") -> None:
+        changed = self.chats.remove(chat_id)
+        self.audit.log(feature="chat_whitelist", event="removed" if changed else "removed_noop", requester=who,
+                       chat_id=chat_id, detail=why)
+        log.info("bot left group %s (%s): removed from whitelist=%s", chat_id, why, changed)
+        if changed and self.cfg.auto_open_groups:
+            self.lark.dm_owner(f"🗑️ {why}，已从白名单删除。（chat_id：{chat_id}）")
+
+    def on_chat_added(self, data) -> None:
+        chat_id, name, who = self._chat_event(data)
+        self._opened(chat_id, name, who)
+
+    def on_chat_removed(self, data) -> None:
+        chat_id, name, who = self._chat_event(data)
+        self._closed(chat_id, f"已被移出群「{name or chat_id}」", who)
+
+    def on_chat_disbanded(self, data) -> None:
+        chat_id, name, who = self._chat_event(data)
+        self._closed(chat_id, f"群「{name or chat_id}」已解散", who)
+
+    def reconcile_chats(self) -> None:
+        """At start-up: the registry must match the groups the bot is really in (it may have been added or removed
+        while it was offline). Never raises: on a failure the last known registry stays."""
+        if not self.cfg.auto_open_groups:
+            return
+        try:
+            groups = self.lark.group_chats()
+        except Exception:  # noqa: BLE001
+            log.exception("could not list the groups the bot is in; keeping the last known list")
+            return
+        added, removed = self.chats.reconcile(groups)
+        log.info("groups the bot is in: %d (opened %d, closed %d)", len(groups), len(added), len(removed))
+        for c in added:
+            self.audit.log(feature="chat_whitelist", event="added_startup", requester="", chat_id=c, detail=groups.get(c, ""))
+        for c in removed:
+            self.audit.log(feature="chat_whitelist", event="removed_startup", requester="", chat_id=c)
+        if added or removed:
+            names = "、".join(f"「{groups.get(c) or c}」" for c in sorted(added))
+            self.lark.dm_owner(f"启动时核对了机器人所在的群：新开放 {len(added)} 个{('：' + names) if names else ''}，"
+                               f"移除 {len(removed)} 个。群里任何人可 @ 我使用 {'、'.join(self.cfg.open_features)}。")
+
     def keepalive_loop(self) -> None:
         stop = threading.Event()
         while not stop.wait(self.cfg.dms_keepalive_s):
@@ -407,9 +484,13 @@ class StaffOpsBot:
     def run(self) -> None:
         if self.cfg.dms_keepalive_s > 0:
             threading.Thread(target=self.keepalive_loop, daemon=True).start()
+        self.reconcile_chats()
         handler = (lark.EventDispatcherHandler.builder("", "")
                    .register_p2_im_message_receive_v1(self.on_message)
-                   .register_p2_card_action_trigger(self.on_card).build())
+                   .register_p2_card_action_trigger(self.on_card)
+                   .register_p2_im_chat_member_bot_added_v1(self.on_chat_added)
+                   .register_p2_im_chat_member_bot_deleted_v1(self.on_chat_removed)
+                   .register_p2_im_chat_disbanded_v1(self.on_chat_disbanded).build())
         ws = lark.ws.Client(self.cfg.lark_app_id, self.cfg.lark_app_secret, event_handler=handler,
                             domain=self.lark.domain, log_level=lark.LogLevel.INFO)
         ws.start()
