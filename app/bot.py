@@ -165,7 +165,7 @@ class StaffOpsBot:
         return help_text(self._features_on(open_id), private=private and self._sender_allowed(open_id))
 
     def _menu_card(self, ctx: Ctx) -> dict:
-        on = self._features_on(ctx.requester)
+        on = self._menu_features(ctx.requester)
         els = [{"tag": "div", "text": {"tag": "plain_text", "content": "请选择要办的事（点按钮会告诉你怎么发指令）："}}]
         for k, (label, _usage) in MENU_ITEMS.items():
             if k in on and (ctx.private or k != "grant"):
@@ -185,11 +185,13 @@ class StaffOpsBot:
             return toast("error", "未知操作")
         if clicker != value.get("requester"):
             return toast("error", "这是别人的菜单，请自己发「菜单」。")
-        if key != "recall_msg":
+        if key not in ("recall_msg", "reset"):              # reset: anybody may open it; the command itself decides / routes
             fcfg = self._menu_fcfg(key)
             denied = self._access(fcfg, chat_id, clicker, _ACT_KEY.get(key, key))
             if denied or not fcfg.enabled or key not in self._features_on(clicker):
                 return toast("error", denied or "该功能暂未开通，或你没有使用权限。")
+        elif key == "reset" and not self.cfg.reset.enabled:
+            return toast("error", "该功能暂未开通。")
         if not self.limiter.allow(clicker):
             return toast("error", "操作过于频繁，请稍后再试。")
         label, usage = MENU_ITEMS[key]
@@ -233,10 +235,14 @@ class StaffOpsBot:
             return toast("error", "未知操作")
         if clicker != value.get("requester"):
             return toast("error", "只有发起人本人可以提交。")
-        fcfg = self._menu_fcfg(key)
-        denied = self._access(fcfg, chat_id, clicker, _ACT_KEY.get(key, key))
-        if denied or not fcfg.enabled or key not in self._features_on(clicker):
-            return toast("error", denied or "该功能暂未开通，或你没有使用权限。")
+        if key == "reset":
+            if not self.cfg.reset.enabled:
+                return toast("error", "该功能暂未开通。")
+        else:
+            fcfg = self._menu_fcfg(key)
+            denied = self._access(fcfg, chat_id, clicker, _ACT_KEY.get(key, key))
+            if denied or not fcfg.enabled or key not in self._features_on(clicker):
+                return toast("error", denied or "该功能暂未开通，或你没有使用权限。")
         _title, fields, tpl = MENU_FORMS[key]
         opt = OPTIONAL_FIELDS.get(key, set())
         vals: dict[str, str] = {}
@@ -252,6 +258,32 @@ class StaffOpsBot:
         text = " ".join(tpl.format(**vals).split()) if key != "query" else tpl.format(**vals)
         self._pool.submit(self._handle, Ctx(clicker, chat_id, card_msg, private=bool(value.get("private"))), text)
         return toast("info", "已提交，请看下面的回复。")
+
+    def _forward_reset(self, ctx: Ctx, text: str, denied: str) -> None:
+        """Someone who may not reset passwords asked anyway: tell the owner (DM) who/where/what, and tell the asker that
+        it was handed over. Nothing is executed. Rate-limited per person so it cannot be used to spam the owner."""
+        who = dict(feature="reset", requester=ctx.requester, chat_id=ctx.chat_id, message_id=ctx.message_id)
+        if not self.cfg.owner_open_id:
+            return self.lark.reply(ctx.message_id, denied)
+        if not self.limiter.allow(ctx.requester):
+            self.audit.log(event="rate_limited", **who)
+            return self.lark.reply(ctx.message_id, "操作过于频繁，请稍后再试。")
+        said = " ".join(re.sub(r"@_user_\d+", " ", text).split())[:300]
+        try:
+            self.lark.dm_owner(f"🔑 有人请求重置密码（对方没有重置权限，机器人没有执行任何操作）\n"
+                               f"{self.lark.who(ctx.requester, ctx.chat_id)}\n原话：{said or '（只点了重置按钮，没写内容）'}\n"
+                               "需要的话你直接在群里用自己的权限发重置指令，或联系对方。")
+        except Exception:  # noqa: BLE001 - the asker must still get an answer
+            log.exception("could not forward the reset request to the owner")
+            return self.lark.reply(ctx.message_id, denied)
+        self.audit.log(event="forwarded", detail=f"reset request routed to owner: {said[:60]}", **who)
+        self.lark.reply(ctx.message_id, "重置密码需要管理员操作。已经把你的请求转给管理员，对方看到会联系你，请稍等；"
+                                        "急的话也可以直接找管理员。")
+
+    def _menu_features(self, open_id: str) -> set[str]:
+        """What the menu lists: the reset button is shown to everybody (a click is routed to the owner)."""
+        on = self._features_on(open_id)
+        return on | {"reset"} if self.cfg.reset.enabled else on
 
     RECALL_MAX, RECALL_WINDOW_S = 10, 24 * 3600
 
@@ -451,6 +483,8 @@ class StaffOpsBot:
             if denied:
                 self.audit.log(feature=r.feature, event="denied", requester=ctx.requester,
                                chat_id=ctx.chat_id, message_id=ctx.message_id, detail=denied)
+                if r.feature == RESET:                          # not theirs to run, but never a dead end: route it to the owner
+                    return self._forward_reset(ctx, text, denied)
                 return self.lark.reply(ctx.message_id, denied)
             if r.feature == CHANGE_PHONE and (not (r.phone and r.new_phone) or r.phone == r.new_phone):
                 return self.lark.reply(ctx.message_id, "改手机号需要同时写出旧号和新号两个不同的手机号，"

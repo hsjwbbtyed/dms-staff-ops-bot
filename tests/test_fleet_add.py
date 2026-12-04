@@ -643,7 +643,7 @@ def test_menu_button_opens_a_form_and_the_submit_runs_the_normal_flow(tmp_path):
     (_t, card), = lark2.sent                                                      # the usual 换车队 confirm card, nothing written yet
     assert card["header"]["title"]["content"] == "换车队" and fake.updates == []
     # a feature that is off, an unknown key, and an outsider
-    r = b2.on_card(_click({"act": "menu_pick", "requester": "ou_1", "key": "reset"}))
+    r = b2.on_card(_click({"act": "menu_pick", "requester": "ou_1", "key": "create"}))
     assert r.toast.type == "error"
     assert b2.on_card(_click({"act": "menu_pick", "requester": "ou_1", "key": "nope"})).toast.content == "未知操作"
     b3, _ = _bot(tmp_path, fake, allowed=["ou_ok"])

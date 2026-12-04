@@ -78,7 +78,10 @@ def test_others_get_only_the_open_features_and_one_line_for_the_rest(tmp_path):
     for i, text in enumerate(("重置 7725550001 me@gofo.com", "离职 7725550001", "添加 7725550001 LDJ-M88 driver",
                               "移除 7725550001 LDJ-M88 driver", "加权限 DFW01 站点PDA 站点签入")):
         say(b, "@_user_1 " + text, sender=STRANGER, mid=f"om_{i}")
-    assert lark.replies == [ADMIN_ONLY] * 5 and lark.sent == [] and fake.calls == 0         # DMS never touched
+    assert "转给管理员" in lark.replies[0] and lark.replies[1:] == [ADMIN_ONLY] * 4          # reset is routed to the owner
+    assert lark.sent == [] and fake.calls == 0                                              # DMS never touched
+    fwd = [x for x in lark.owner if "请求重置密码" in x]
+    assert len(fwd) == 1 and "重置 7725550001 me@gofo.com" in fwd[0] and STRANGER in fwd[0]
     assert "\n" not in ADMIN_ONLY
 
 
@@ -114,7 +117,7 @@ def test_widening_the_open_features_is_one_setting(tmp_path):
     lark.replies.clear()
     say(b, "@_user_1 重置 7725550001 me@gofo.com", sender=STRANGER, mid="om_2")                              # reset / status stay IT-only
     say(b, "@_user_1 离职 7725550001", sender=STRANGER, mid="om_3")                              # even if listed as open
-    assert lark.replies == [ADMIN_ONLY] * 2
+    assert "转给管理员" in lark.replies[0] and lark.replies[1] == ADMIN_ONLY
 
 
 def test_a_card_click_by_somebody_else_still_does_nothing(tmp_path):
@@ -194,7 +197,8 @@ def test_it_team_may_reset_passwords_and_nothing_else(tmp_path):
     say(b, "@_user_1 添加 7725550001 LDJ-M88 driver", sender="ou_it1", mid="om_c")  # fleet is not open by default here
     say(b, "@_user_1 重置 7725550001 me@gofo.com", sender=STRANGER, mid="om_d")                # somebody outside the IT group
     say(b, "@_user_1 离职 7725550001", sender=STRANGER, mid="om_e")
-    assert lark.replies == [ADMIN_ONLY] * 3 and len(lark.sent) == 2
+    assert [("转给管理员" in x) for x in lark.replies] == [False, True, False] and len(lark.sent) == 2
+    assert lark.replies[0] == lark.replies[2] == ADMIN_ONLY and len([x for x in lark.owner if "请求重置密码" in x]) == 1
     assert "重置" in b._help("ou_it1") and "重置" not in b._help(STRANGER)
 
 
@@ -217,3 +221,21 @@ def test_it_member_card_click_is_checked_too(tmp_path):
                                     context=NS(open_chat_id="oc_x", open_message_id="cardIT")))
     assert "只有发起人" in b.on_card(click("ou_other")).toast.content
     assert "处理中" in b.on_card(click("ou_it1")).toast.content
+
+
+def test_reset_request_from_outsiders_is_routed_to_the_owner_not_executed(tmp_path):
+    fake = FakeDms()
+    b, lark = make(tmp_path, fake)
+    b.on_chat_added(added())
+    lark.owner.clear()
+    say(b, "@_user_1 重置 7725550001 me@gmail.com", sender=STRANGER, mid="om_r1")
+    assert fake.calls == 0 and lark.sent == []                                                  # nothing executed, no card
+    assert "转给管理员" in lark.replies[-1]
+    (dm,) = lark.owner
+    assert STRANGER in dm and "重置 7725550001 me@gmail.com" in dm and "@_user_" not in dm
+    ev = [r[0] for r in sqlite3.connect(tmp_path / "a.db").execute("select event from audit where feature='reset' order by id")]
+    assert ev == ["denied", "forwarded"]
+    # the menu lists 重置密码 to everybody; the form submit is routed the same way
+    say(b, "@_user_1 菜单", sender=STRANGER, mid="om_m")
+    labels = [e["actions"][0]["text"]["content"] for e in lark.sent[-1][1]["elements"] if e["tag"] == "action"]
+    assert any("重置密码" in x for x in labels) and not any("添加" in x for x in labels)
