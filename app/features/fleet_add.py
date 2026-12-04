@@ -13,6 +13,8 @@ one) that needs its own click; DMS's own refusal ("所属组织不能有多个�
 `移除 <手机号> <组织名> <岗位>` (also 移出 / 去掉 / 删除 / remove: all the same) is the reverse, ONE post at a time
 (HAR-verified: the dialog sends the group's postList without that post, `groups` untouched). Taking out the last
 post of a group is refused: no HAR shows how DMS treats an empty postList.
+`换车队 <手机号> <新车队>` moves him from the 车队 he is in now (found automatically; name it too when he holds
+several) to the new one, keeping his posts. Refused when the new 车队 may not hand out one of those posts.
 Two steps like reset: prepare() -> confirm card -> execute() (re-reads everything; the card may be stale).
 """
 from __future__ import annotations
@@ -36,6 +38,7 @@ FEATURE = "fleet_add"
 KIND = {2: "车队", 3: "站点"}
 
 USAGE_REMOVE = "格式：移除 <手机号> <组织或车队> <岗位>（一次一个，顺序不限），如：移除 7725550001 LDJ-M88 DSP Driver Lead"
+USAGE_SWAP = "格式：换车队 <手机号> <新车队>（顺序不限，原车队自动识别；他挂着多个车队时把要换掉的也写上），如：换车队 7725550001 LDJ-M88"
 USAGE = "格式：添加 <手机号> <组织或车队> <岗位>（顺序不限），如：添加 7725550001 LDJ-M88 Driver"
 
 
@@ -81,6 +84,18 @@ class MultiPlan:
     notes: tuple[str, ...]                  # parts that need no change
     dtos: tuple[dict, ...]                  # the full baseUserGroupsDTOList to save
     phone: str
+
+
+@dataclass(frozen=True)
+class SwapPlan:
+    staff: Staff
+    new_group: Group
+    old_group: Group
+    posts: tuple[tuple[int, str], ...]      # his posts in the old 车队, carried over unchanged
+    dtos: tuple[dict, ...]                  # the full baseUserGroupsDTOList to save
+    phone: str
+    old_supplier: str = ""
+    new_supplier: str = ""
 
 
 def _describe_multi(plan: MultiPlan) -> str:
@@ -529,6 +544,153 @@ class FleetService:
                 log.exception("audit also failed")
             return Outcome(ESCALATE, "机器人内部错误，已转人工处理。", repr(e))
 
+    # ------------------------------------------------------------------ 换车队: old 车队 -> new 车队, same posts
+    def _swap_plan(self, detail: dict, staff: Staff, new: Group, old: Group, phone: str
+                   ) -> tuple["SwapPlan | None", Outcome | None]:
+        who = f"工号 {staff.user_no}（{staff.name or staff.name_masked}）"
+        dtos = _dtos(detail)
+        mine_old = next((d for d in dtos if int(d["groupId"]) == old.group_id), None)
+        if mine_old is None or not mine_old["postList"]:
+            return None, Outcome(INVALID, f"{who} 现在不在 {old.name} 里，没有可以换的。")
+        old_names = {p: n for p, n, _c in self.dms.group_posts(old.group_id)}
+        allowed = {p: n for p, n, _c in self.dms.group_posts(new.group_id)}
+        missing = [old_names.get(p, f"岗位#{p}") for p in mine_old["postList"] if p not in allowed]
+        if missing:
+            return None, Outcome(INVALID, f"{new.name} 里不能分配这些岗位：{'、'.join(missing)}。机器人不替你改岗位，"
+                                          f"请用「添加 <手机号> {new.name} <岗位>」自己选岗位，或找 IT。")
+        posts = tuple((p, old_names.get(p) or allowed[p]) for p in mine_old["postList"])
+        rest = [d for d in dtos if int(d["groupId"]) != old.group_id]
+        conf, new_sup = self._supplier_conflicts(rest, new)
+        if conf:
+            held = "、".join(f"{n}（{sp}）" for _, n, sp in conf)
+            return None, Outcome(INVALID, f"{who} 除了 {old.name} 还挂着 {held}，和 {new.name}（{new_sup}）不是同一供应商，"
+                                          "换车队不处理这种情况，请找 IT。")
+        mine_new = next((d for d in rest if int(d["groupId"]) == new.group_id), None)
+        if mine_new is not None:
+            mine_new["postList"] = list(dict.fromkeys([*mine_new["postList"], *mine_old["postList"]]))
+        else:
+            rest.append({"groupId": new.group_id, "postList": list(mine_old["postList"])})
+        old_sup = ""
+        lookup = getattr(self.dms, "group_suppliers", None)
+        if lookup is not None:
+            try:
+                got = lookup([old.name])
+                old_sup = got.get(old.name.casefold(), ("", ""))[1]
+            except Exception:  # noqa: BLE001 - display only
+                log.exception("supplier lookup failed")
+        return SwapPlan(staff, new, old, posts, tuple(rest), phone, old_sup, new_sup), None
+
+    def prepare_swap(self, raw_phone: str, words: tuple[str, ...], ctx: Ctx, dry: bool = False
+                     ) -> tuple[Outcome, "SwapPlan | None"]:
+        dry = dry or self.dry_run
+        base = self._base(ctx, dry)
+        if not words:
+            return Outcome(INVALID, USAGE_SWAP), None
+        try:
+            groups = self.dms.list_groups()
+            by_name = {_norm(g.name): g for g in groups}
+            found: list[Group] = []
+            left: list[str] = []
+            for w in words:
+                g = by_name.get(_norm(w)) or by_name.get(_org_key(w))
+                (found.append(g) if g and g not in found else left.append(w) if not g else None)
+            if not found:
+                _g, _pos, bad = self._lookup_group([list(words)])
+                self.audit.log(event="not_found", detail=f"swap words={' '.join(words)[:60]}", **base)
+                return bad or Outcome(NOTFOUND, USAGE_SWAP), None
+            if left or len(found) > 2:
+                return Outcome(INVALID, f"没看懂「{' '.join(left) or '、'.join(g.name for g in found)}」。{USAGE_SWAP}"), None
+            loaded, bad = self._load_staff(raw_phone, base)
+            if bad:
+                return bad, None
+            staff, detail, phone = loaded
+            who = f"工号 {staff.user_no}（{staff.name or staff.name_masked}）"
+            by_id = {g.group_id: g for g in groups}
+            holds = [by_id[int(d["groupId"])] for d in _dtos(detail)
+                     if int(d["groupId"]) in by_id and by_id[int(d["groupId"])].type == 2]
+            if len(found) == 2:                                 # both named: the one he is in now is the old one
+                olds = [g for g in found if g in holds]
+                if len(olds) != 1:
+                    return Outcome(INVALID, f"{who} 现在{'同时在这两个车队里' if olds else '不在写的这两个车队里'}，没法判断从哪个换到哪个。"
+                                            f"他现在的车队：{'、'.join(g.name for g in holds) or '无'}。"), None
+                old = olds[0]
+                new = next(g for g in found if g is not old)
+            else:
+                new = found[0]
+                olds = [g for g in holds if g.group_id != new.group_id]
+                if not olds:
+                    return Outcome(INVALID, f"{who} 现在不在任何别的车队里，没有可以换的。要加入 {new.name} 请用：添加 <手机号> {new.name} <岗位>。"), None
+                if len(olds) > 1:
+                    return Outcome(INVALID, f"{who} 现在挂在多个车队：{'、'.join(g.name for g in olds)}。请把要换掉的那个也写上，"
+                                            f"例如：换车队 <手机号> {olds[0].name} {new.name}"), None
+                old = olds[0]
+            if new.type == 3:
+                return Outcome(INVALID, f"{new.name} 是站点，换车队只能换到车队。"), None
+            plan, bad = self._swap_plan(detail, staff, new, old, phone)
+            if bad:
+                self.audit.log(event="refused", target_user_no=staff.user_no, detail=f"swap {old.name}->{new.name}", **base)
+                return bad, None
+        except DmsAuthError as e:
+            return self._auth(e, base), None
+        except DmsError as e:
+            log.exception("DMS error")
+            self.audit.log(event="dms_error", detail=str(e), **base)
+            return Outcome(ESCALATE, "DMS 调用失败，已转人工处理。", str(e)), None
+        self.audit.log(event="prepared", target_user_no=staff.user_no, detail=f"swap {old.name}->{new.name}", **base)
+        return Outcome(CONFIRM, f"{old.name} → {new.name}"), plan
+
+    def execute_swap(self, user_id_str: str, new_gid: int, old_gid: int, pids: list[int], phone: str, dry: bool,
+                     ctx: Ctx) -> Outcome:
+        dry = dry or self.dry_run
+        base = self._base(ctx, dry, phone=phone)
+        user_no = ""
+        try:
+            by_id = {g.group_id: g for g in self.dms.list_groups()}
+            new, old = by_id.get(new_gid), by_id.get(old_gid)
+            if not (new and old):
+                return Outcome(NOTFOUND, "车队已不存在，请重新发起。")
+            detail = self.dms.get_detail(user_id_str)
+            user_no = str(detail.get("userNo", ""))
+            if not same_phone(detail.get("phoneNumber", ""), phone) or str(detail.get("status", "")) != ACTIVE:
+                self.audit.log(event="escalate", target_user_no=user_no, detail="detail changed since card", **base)
+                return Outcome(ESCALATE, "员工信息与确认时不一致（手机号或在职状态变了），已转人工处理。",
+                               f"工号 {user_no}：确认后员工详情的手机号或状态变化")
+            staff = Staff("external", user_id_str, user_no, detail.get("userName") or "", "", "", "", str(detail.get("status", "")))
+            plan, bad = self._swap_plan(detail, staff, new, old, phone)
+            if bad:
+                self.audit.log(event="refused", target_user_no=user_no, detail=f"swap {old.name}->{new.name}", **base)
+                return bad
+            if {p for p, _ in plan.posts} != {int(x) for x in pids}:      # his posts must be what the card showed
+                self.audit.log(event="refused", target_user_no=user_no, detail="swap posts differ from card", **base)
+                return Outcome(INVALID, "该员工的岗位与确认时不一致，没有做任何修改，请重新发起。")
+            what = f"swap {old.name}->{new.name} posts={[n for _, n in plan.posts]}"
+            if dry:
+                self.audit.log(event="dry_run", target_user_no=user_no, detail=what, **base)
+                return Outcome(DRY, f"[试运行] 工号 {user_no} 将从 {old.name} 换到 {new.name}，岗位不变，未写入 DMS。")
+            self.audit.log(event="attempt", target_user_no=user_no, detail=what, **base)       # log BEFORE writing
+            after = self._save(ctx, user_id_str, detail, what,
+                               lambda: self.dms.update_external_groups(detail, list(plan.dtos)))
+            vos = {int(g["groupId"]): set(g.get("postList") or []) for g in after.get("baseUserGroupsInfoVOS") or []}
+            if not ({p for p, _ in plan.posts} <= vos.get(new_gid, set()) and old_gid not in vos):
+                reason = "保存后员工详情里的车队/岗位与预期不符"
+                self.audit.log(event="verify_failed", target_user_no=user_no, detail=reason, **base)
+                return Outcome(ESCALATE, f"工号 {user_no} 换车队未生效，已转人工处理。", reason)
+            self.audit.log(event="ok", target_user_no=user_no, detail=what, **base)
+            return Outcome(DONE, f"工号 {user_no}（{plan.staff.name or plan.staff.name_masked}）已从 {old.name} 换到 {new.name}，"
+                                 f"岗位不变（{'、'.join(n for _, n in plan.posts)}）。\n\n该员工目前的组织/岗位：\n{self._current(after)}")
+        except DmsAuthError as e:
+            return self._auth(e, base)
+        except DmsError as e:
+            self.audit.log(event="dms_error", target_user_no=user_no, detail=str(e), **base)
+            return Outcome(ESCALATE, "DMS 调用失败，已转人工处理。", str(e))
+        except Exception as e:  # noqa: BLE001 - must reach the owner
+            log.exception("unhandled error")
+            try:
+                self.audit.log(event="error", target_user_no=user_no, detail=repr(e), **base)
+            except Exception:  # noqa: BLE001
+                log.exception("audit also failed")
+            return Outcome(ESCALATE, "机器人内部错误，已转人工处理。", repr(e))
+
     def _current(self, detail: dict) -> str:
         """What the person belongs to right now: one line per organisation with its post names.
         Never raises: the change is already saved, a failed read-back only shortens the message."""
@@ -699,7 +861,33 @@ def _transfer_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
     return with_cancel(card, ctx.requester, "fleet", nonce)
 
 
-def confirm_card(plan: "Plan | RemoveChoice", ctx: Ctx, dry: bool, nonce: str) -> dict:
+def _swap_card(plan: SwapPlan, ctx: Ctx, dry: bool, nonce: str) -> dict:
+    s = plan.staff
+    sup = (f"（供应商 {plan.old_supplier or '-'} → {plan.new_supplier or '-'}）"
+           if plan.old_supplier or plan.new_supplier else "")
+    body = (f"**员工**：{s.name or s.name_masked}（工号 {s.user_no}，外部员工）\n**手机**：{s.phone or plan.phone}\n"
+            f"**现有组织**：{s.group_names or '-'}\n\n"
+            f"**将换车队**：{plan.old_group.name} → **{plan.new_group.name}**{sup}\n"
+            f"**岗位保持不变**：{'、'.join(n for _, n in plan.posts)}\n\n"
+            f"⚠️ 换完后他**不再属于 {plan.old_group.name}**，那边的全部授权会移除；其他车队和站点不动。")
+    if dry:
+        body += "\n**【试运行】点确认只预览，不会写入 DMS。**"
+    body += "\n确认后写入 DMS。"
+    card = {"config": {"wide_screen_mode": True},
+            "header": {"title": {"tag": "plain_text", "content": "换车队"}, "template": "orange"},
+            "elements": [
+                {"tag": "div", "text": {"tag": "lark_md", "content": body}},
+                {"tag": "action", "actions": [{
+                    "tag": "button", "type": "danger", "text": {"tag": "plain_text", "content": "确认换车队"},
+                    "value": {"act": "fleet_swap", "requester": ctx.requester, "uid": s.user_id_str,
+                              "gid": plan.new_group.group_id, "oid": plan.old_group.group_id,
+                              "pids": [p for p, _ in plan.posts], "phone": plan.phone, "dry": dry, "nonce": nonce}}]}]}
+    return with_cancel(card, ctx.requester, "fleet_swap", nonce)
+
+
+def confirm_card(plan: "Plan | RemoveChoice | SwapPlan", ctx: Ctx, dry: bool, nonce: str) -> dict:
+    if isinstance(plan, SwapPlan):
+        return _swap_card(plan, ctx, dry, nonce)
     if isinstance(plan, RemoveChoice):
         return _choice_card(plan, ctx, dry, nonce)
     if plan.kind == "transfer":

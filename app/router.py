@@ -14,6 +14,7 @@ QUERY_ORG = "query_org"            # "does fleet X exist?" (read-only, same swit
 STATUS, RESET, GRANT, FLEET, FLEET_REMOVE, QUERY = ("status", "reset_pwd", "menu_grant", "fleet_add", "fleet_remove",
                                                     "query")
 CHANGE_PHONE, CHANGE_PHONE_CONFIRM = "change_phone", "change_phone_confirm"
+FLEET_SWAP = "fleet_swap"          # move a driver from his current 车队 to another one, posts unchanged
 CREATE = "create_staff"            # create internal temp-worker accounts (org + post + department + phones + mailbox)
 
 # Taken from the raw text BEFORE mentions are stripped (strip_mentions would eat "@domain").
@@ -59,6 +60,8 @@ _ADD_WORD = re.compile(r"添加|加入|新增|增加|新加|追加|加角色|加
 _RESET_WORD = re.compile(r"重置|重设|重新设置|重新设定|初始化密码|改密码|改密|修改密码|更改密码|找回密码|忘记密码|忘了密码|重发密码|发送密码|发新密码"
                          r"|\b(?:reset|change|forgot(?:ten)?|forget)[\s_-]*(?:password|pwd|pw)\b|\breset\b|\bresetpwd\b", re.I)
 _CHANGE_PHONE_WORD = re.compile(r"改手机号")
+_SWAP_WORD = re.compile(r"换车队|转车队|调车队|改车队|换到|转到|调到|转入|转去|换去|"
+                        r"\b(?:transfer|switch|move)\b(?:\s+(?:him|her|them|driver))?(?:\s+to)?(?:\s+fleet)?\b", re.I)
 _CREATE_WORD = re.compile(r"创建|新建|开户|建账号|建账户|建号|开账号|\b(?:create|new\s+accounts?)\b", re.I)
 _CREATE_FILLER = {"账号", "账户", "帐号", "个", "临时工", "account", "accounts", "for", "of"}
 # "<号码> 这个是谁" / "who is <号码>" / "<号码> 是谁的号" / "<号码> 什么情况": asking about a number is a lookup
@@ -118,6 +121,7 @@ HELP_LINES = {          # the bot lists only the features that are switched on (
     # shown only in a private chat with an allowed person (help_text(private=True)); never in groups
     "grant": "· 加权限：加权限 / add permission / grant <站点> <菜单系统> <菜单名>，给该站点的单站点临时工批量加菜单（写手机号则只给这几个人），顺序不限",
     "create": "· 创建账号：创建 / 新建 / create <组织/车队> <岗位> <部门> <手机号…> <邮箱>，一个手机号一个账号（最多 5 个），顺序不限，初始密码发到该邮箱；创建后不能撤回",
+    "fleet_swap": "· 换车队：换车队 / 转车队 / transfer <手机号> <新车队>，司机从现在的车队换到新车队，岗位不变（原车队自动识别）",
     "undo": "· 撤回：撤回 / 撤销 / 回滚 / undo / rollback / revert [<手机号>]，撤销机器人对这个人做的上一步修改，可连续撤回",
     "reset": "· 重置密码：重置 / 改密码 / reset <手机号> <邮箱>（邮箱必填，顺序不限，新密码发到该邮箱）；内部员工写「重置 内部 / internal <手机号>」；外部 external",
     "status": "· 在职状态：离职 / resign / terminate / inactive <手机号>；在职 / 复职 / activate / reactivate / active <手机号>",
@@ -267,6 +271,14 @@ def route(text: str) -> Route | None:
     if tail:                                # "7725550001 撤回": the word may also come last, but only after a bare number
         return Route(UNDO, extract_phone_digits(tail.group(1)))
     dry = "试运行" in t or bool(re.search(r"\bdry\b", t, re.I))
+    sw = _SWAP_WORD.search(t)
+    if sw and not _CREATE_WORD.search(t):         # "换车队 <手机号> LDJ-M88": the new 车队; the old one is looked up
+        ws = re.sub(r"试运行|\bdry\b", " ", t[:sw.start()] + " " + t[sw.end():], flags=re.I)
+        ws = re.sub(r"[,，、;；]", " ", ws).split()
+        phones = tuple(dict.fromkeys(d for w in ws if (d := _phone_word(w))))
+        return Route(FLEET_SWAP, phones[0] if phones else None, dry=dry, phones=phones,
+                     words=tuple(_trim_suffix(w) for w in ws if not _phone_word(w) and w not in _FILLER
+                                 and w.casefold() not in {"到", "去", "为", "成", "to"}))
     c = _CREATE_WORD.search(t)
     if c:                                     # "创建 TAL-AMG Station Sorter NE Team 7725550001 a@gmail.com", any order
         ws = re.sub(r"试运行|\bdry\b", " ", t[:c.start()] + " " + t[c.end():], flags=re.I)

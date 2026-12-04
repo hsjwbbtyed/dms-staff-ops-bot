@@ -37,15 +37,15 @@ from .features.query import QueryService
 from .features.menu_grant import confirm_card as grant_card
 from .features.status import StatusService
 from .features.status import confirm_card as status_card
-from .router import (MAX_QUERY_TARGETS, CHANGE_PHONE, CREATE, CHANGE_PHONE_CONFIRM, FLEET, FLEET_MULTI, FLEET_REMOVE, GRANT, HELP_CMD, QUERY, QUERY_ORG, RESET, UNDO, STATUS,
+from .router import (MAX_QUERY_TARGETS, CHANGE_PHONE, CREATE, FLEET_SWAP, CHANGE_PHONE_CONFIRM, FLEET, FLEET_MULTI, FLEET_REMOVE, GRANT, HELP_CMD, QUERY, QUERY_ORG, RESET, UNDO, STATUS,
                      UNKNOWN, Route, help_text, route)
 
 log = logging.getLogger(__name__)
 
 # route.feature / card act -> the feature key used by BOT_OPEN_FEATURES and the help text
-_KEY = {STATUS: "status", RESET: "reset", GRANT: "grant", FLEET: "fleet", FLEET_REMOVE: "fleet", FLEET_MULTI: "fleet", QUERY: "query", QUERY_ORG: "query", UNDO: "fleet",
+_KEY = {STATUS: "status", RESET: "reset", GRANT: "grant", FLEET: "fleet", FLEET_REMOVE: "fleet", FLEET_MULTI: "fleet", FLEET_SWAP: "fleet", QUERY: "query", QUERY_ORG: "query", UNDO: "fleet",
         CHANGE_PHONE: "change_phone", CHANGE_PHONE_CONFIRM: "change_phone", CREATE: "create"}
-_ACT_KEY = {"undo": "fleet", "reset": "reset", "grant": "grant", "fleet": "fleet", "fleet_rm": "fleet", "fleet_multi": "fleet",
+_ACT_KEY = {"undo": "fleet", "reset": "reset", "grant": "grant", "fleet": "fleet", "fleet_rm": "fleet", "fleet_multi": "fleet", "fleet_swap": "fleet",
             "status": "status", "create": "create"}
 ADMIN_ONLY = "这个功能需要管理员权限。"
 IT_ONLY = frozenset({"reset", "status", "create"})      # only the owner and the IT group (RESET_IT_*), whatever BOT_OPEN_FEATURES says
@@ -87,7 +87,7 @@ class StaffOpsBot:
             return self.cfg.status
         if feature == GRANT:
             return self.cfg.grant
-        if feature in (FLEET, FLEET_REMOVE, FLEET_MULTI, UNDO):
+        if feature in (FLEET, FLEET_REMOVE, FLEET_MULTI, FLEET_SWAP, UNDO):
             return self.cfg.fleet
         if feature in (QUERY, QUERY_ORG):
             return self.cfg.query
@@ -145,7 +145,7 @@ class StaffOpsBot:
 
     def _help(self, open_id: str = "", private: bool = False) -> str:
         c = self.cfg
-        on = {k for k, f in (("query", c.query), ("fleet", c.fleet), ("undo", c.fleet), ("grant", c.grant), ("reset", c.reset),
+        on = {k for k, f in (("query", c.query), ("fleet", c.fleet), ("fleet_swap", c.fleet), ("undo", c.fleet), ("grant", c.grant), ("reset", c.reset),
                              ("status", c.status), ("change_phone", c.change_phone), ("create", c.create)) if f.enabled}
         if open_id and not self._sender_allowed(open_id):          # everyone else sees only what is open to them
             on &= (set(c.open_features) - IT_ONLY) | (IT_ONLY if self._it_member(open_id) else set())
@@ -338,7 +338,7 @@ class StaffOpsBot:
                 else:
                     self._deliver(out, ctx, r, what="查询")
                 return
-            if r.feature in (FLEET, FLEET_REMOVE, FLEET_MULTI) and len(r.phones) > 1:
+            if r.feature in (FLEET, FLEET_REMOVE, FLEET_MULTI, FLEET_SWAP) and len(r.phones) > 1:
                 return self.lark.reply(ctx.message_id, "一次只能给一个手机号操作。")
             if r.feature == FLEET_MULTI:
                 out, plan = self.fleet.prepare_multi(r.phone, r.words, r.ops, ctx, r.dry)
@@ -347,6 +347,12 @@ class StaffOpsBot:
                                    fleet_multi_card(plan, ctx, r.dry or self.cfg.fleet.dry_run, uuid.uuid4().hex))
                 else:
                     self._deliver(out, ctx, r, what="修改岗位")
+            elif r.feature == FLEET_SWAP:
+                out, plan = self.fleet.prepare_swap(r.phone, r.words, ctx, r.dry)
+                if out.kind == CONFIRM and plan:
+                    self._send_card(ctx, fleet_card(plan, ctx, r.dry or self.cfg.fleet.dry_run, uuid.uuid4().hex))
+                else:
+                    self._deliver(out, ctx, r, what="换车队")
             elif r.feature in (FLEET, FLEET_REMOVE):
                 out, plan = self.fleet.prepare(r.phone, r.words, ctx, r.dry, remove=r.feature == FLEET_REMOVE)
                 if out.kind == CONFIRM and plan:
@@ -486,11 +492,11 @@ class StaffOpsBot:
             return self._on_cancel(value, clicker, chat_id, card_msg, toast)
         if act == "undo_open":
             return self._on_undo_open(value, clicker, chat_id, card_msg, toast)
-        if act not in ("reset", "grant", "fleet", "fleet_rm", "fleet_multi", "status", "undo", "create"):
+        if act not in ("reset", "grant", "fleet", "fleet_rm", "fleet_multi", "fleet_swap", "status", "undo", "create"):
             return toast("error", "未知操作")
         if clicker != value.get("requester"):
             return toast("error", "只有发起人本人可以确认。")
-        fcfg = {"grant": self.cfg.grant, "fleet": self.cfg.fleet, "fleet_rm": self.cfg.fleet, "fleet_multi": self.cfg.fleet,
+        fcfg = {"grant": self.cfg.grant, "fleet": self.cfg.fleet, "fleet_rm": self.cfg.fleet, "fleet_multi": self.cfg.fleet, "fleet_swap": self.cfg.fleet,
                 "undo": self.cfg.fleet, "status": self.cfg.status, "create": self.cfg.create}.get(act, self.cfg.reset)
         denied = self._access(fcfg, chat_id, clicker, _ACT_KEY.get(act, ""))
         if denied or not fcfg.enabled:
@@ -498,7 +504,7 @@ class StaffOpsBot:
         issued = float(value.get("ts") or 0)                 # a card without a timestamp predates this rule: expired
         if self.cfg.card_ttl_s > 0 and time.time() - issued > self.cfg.card_ttl_s:
             return toast("error", f"这张卡片已过期（超过 {max(1, self.cfg.card_ttl_s // 60)} 分钟），请重新发起。")
-        key = f"{card_msg}:{value.get('nonce') if act in ('grant', 'fleet', 'fleet_rm', 'fleet_multi', 'status', 'undo', 'create') or value.get('nonce') else value['uid']}"
+        key = f"{card_msg}:{value.get('nonce') if act in ('grant', 'fleet', 'fleet_rm', 'fleet_multi', 'fleet_swap', 'status', 'undo', 'create') or value.get('nonce') else value['uid']}"
         with self._lock:
             if key in self._cancelled:
                 return toast("info", "这个请求已经取消，没有执行。")
@@ -507,7 +513,7 @@ class StaffOpsBot:
             self._done.add(key)
         # must answer within ~3s
         job = {"grant": self._do_grant, "fleet": self._do_fleet, "fleet_rm": self._do_fleet,
-               "fleet_multi": self._do_fleet_multi, "status": self._do_status, "undo": self._do_undo,
+               "fleet_multi": self._do_fleet_multi, "fleet_swap": self._do_fleet_swap, "status": self._do_status, "undo": self._do_undo,
                "create": self._do_create}.get(act, self._do_reset)
         self._pool.submit(job, chat_id, card_msg, clicker, value)
         return toast("info", "处理中，结果稍后在群里通知。")
@@ -534,7 +540,7 @@ class StaffOpsBot:
         return toast("info", "正在打开撤回确认卡…")
 
     _OF = {"reset": ("reset_pwd", "重置密码"), "grant": ("menu_grant", "批量加菜单权限"), "fleet": ("fleet_add", "添加组织/岗位"),
-           "fleet_rm": ("fleet_add", "移除岗位"), "fleet_multi": ("fleet_add", "修改岗位"),
+           "fleet_rm": ("fleet_add", "移除岗位"), "fleet_multi": ("fleet_add", "修改岗位"), "fleet_swap": ("fleet_add", "换车队"),
            "status": ("status", "改在职状态"), "undo": ("undo", "撤回操作"), "create": ("create_staff", "创建账号")}
 
     def _on_cancel(self, value: dict, clicker: str, chat_id: str, card_msg: str, toast) -> P2CardActionTriggerResponse:
@@ -544,7 +550,7 @@ class StaffOpsBot:
             return toast("error", "未知操作")
         if clicker != value.get("requester"):
             return toast("error", "只有发起人本人可以取消。")
-        fcfg = {"grant": self.cfg.grant, "fleet": self.cfg.fleet, "fleet_rm": self.cfg.fleet, "fleet_multi": self.cfg.fleet,
+        fcfg = {"grant": self.cfg.grant, "fleet": self.cfg.fleet, "fleet_rm": self.cfg.fleet, "fleet_multi": self.cfg.fleet, "fleet_swap": self.cfg.fleet,
                 "undo": self.cfg.fleet, "status": self.cfg.status, "create": self.cfg.create}.get(of, self.cfg.reset)
         denied = self._access(fcfg, chat_id, clicker, _ACT_KEY.get(of, ""))
         if denied or not fcfg.enabled:
@@ -614,6 +620,21 @@ class StaffOpsBot:
             self.lark.send(chat_id, "text", {"text": f'<at user_id="{clicker}"></at> {out.text}'})
             if out.kind == ESCALATE:
                 self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：撤回操作\n{self.lark.who(clicker, chat_id)}")
+
+    def _do_fleet_swap(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
+        ctx = Ctx(requester, chat_id, card_msg)
+        try:
+            out = self.fleet.execute_swap(value["uid"], int(value["gid"]), int(value["oid"]),
+                                          [int(x) for x in value.get("pids") or []], value.get("phone", ""),
+                                          bool(value.get("dry")), ctx)
+        except Exception:  # noqa: BLE001
+            log.exception("fleet swap failed")
+            out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "fleet execute_swap raised, see log")
+        self._send_done(chat_id, requester, out, value.get("uid", ""))
+        self._ack(out, value)
+        if out.kind == ESCALATE:
+            self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：换车队\n"
+                               f"{self.lark.who(requester, chat_id)}")
 
     def _do_fleet_multi(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
         ctx = Ctx(requester, chat_id, card_msg)

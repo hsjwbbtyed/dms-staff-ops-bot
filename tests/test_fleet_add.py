@@ -485,3 +485,103 @@ def test_dry_run_of_a_transfer_writes_nothing_and_multi_op_points_to_the_card(tm
     s2, _ = svc(tmp_path, fake)
     out, plan = s2.prepare_multi("7725550001", ("LDJ-M88",), (("add", ("Driver",)), ("add", ("DSP Driver Lead",))), CTX)
     assert out.kind == INVALID and plan is None and "S-TWO" in out.text and "单独发" in out.text
+
+
+# ---------------------------------------------------------------- 换车队
+def _swap_fake(**kw):
+    return FakeFleetDms(groups=[{"groupId": 118, "postList": [259]}, {"groupId": 159, "postList": [115]}],
+                        suppliers=True, **kw)
+
+
+def test_router_swap_words_any_order():
+    from app.router import FLEET_SWAP
+    for t in ("换车队 7725550001 LDJ-M88", "7725550001 转到 LDJ-M88", "transfer 7725550001 to LDJ-M88"):
+        r = route(t)
+        assert r.feature == FLEET_SWAP and r.phone == "7725550001" and r.words == ("LDJ-M88",), t
+    assert route("换车队 7725550001 LDJ-LGT LDJ-M88 试运行").dry
+
+
+def test_swap_finds_the_old_fleet_and_keeps_posts(tmp_path):
+    fake = _swap_fake()
+    s, db = svc(tmp_path, fake)
+    out, plan = s.prepare_swap("7725550001", ("LDJ-M88",), CTX)
+    assert out.kind == CONFIRM and fake.updates == []
+    assert plan.old_group.name == "LDJ-LGT" and plan.new_group.name == "LDJ-M88" and plan.posts == ((115, "Driver"),)
+    assert (plan.old_supplier, plan.new_supplier) == ("S-TWO", "S-ONE")
+    out = s.execute_swap("E1", 158, 159, [115], "7725550001", False, CTX)
+    assert out.kind == DONE and "LDJ-LGT 换到 LDJ-M88" in out.text
+    assert fake.vos == [{"groupId": 118, "postList": [259]}, {"groupId": 158, "postList": [115]}]   # 站点 kept
+    assert "attempt" in events(db) and events(db)[-1] == "ok"
+
+
+def test_swap_naming_both_fleets_and_ambiguity(tmp_path):
+    fake = FakeFleetDms(groups=[{"groupId": 159, "postList": [115]}, {"groupId": 2, "postList": [115]}], suppliers=True)
+    s, _ = svc(tmp_path, fake)
+    out, plan = s.prepare_swap("7725550001", ("LDJ-M88",), CTX)                      # holds two fleets: name the old one
+    assert out.kind == INVALID and plan is None and "LDJ-LGT" in out.text and "TEST-DSP" in out.text
+    out, plan = s.prepare_swap("7725550001", ("LDJ-M88", "LDJ-LGT"), CTX)
+    assert out.kind == CONFIRM and plan.old_group.name == "LDJ-LGT"
+    assert {d["groupId"] for d in plan.dtos} == {2, 158}
+    out, plan = s.prepare_swap("7725550001", ("LDJ-M88", "LDJ01"), CTX)              # neither named one is a fleet he is in
+    assert out.kind == INVALID
+
+
+def test_swap_refusals_write_nothing(tmp_path):
+    s, _ = svc(tmp_path, _swap_fake())
+    _o, p = s.prepare_swap("7725550001", ("LDJ01",), CTX)
+    assert p is None                                                                   # a 站点 is not a fleet
+    fake = FakeFleetDms(groups=[{"groupId": 158, "postList": [266]}], suppliers=True)   # new fleet cannot hand out his post
+    s, _ = svc(tmp_path, fake)
+    out, p = s.prepare_swap("7725550001", ("LDJ-LGT",), CTX)
+    assert out.kind == INVALID and p is None and "Driver Sorter" in out.text and fake.updates == []
+    fake = FakeFleetDms(groups=[{"groupId": 118, "postList": [259]}], suppliers=True)   # in no fleet at all
+    s, _ = svc(tmp_path, fake)
+    out, p = s.prepare_swap("7725550001", ("LDJ-M88",), CTX)
+    assert out.kind == INVALID and "没有可以换的" in out.text
+
+
+def test_swap_with_another_supplier_fleet_left_over_is_refused(tmp_path):
+    fake = FakeFleetDms(groups=[{"groupId": 159, "postList": [115]}, {"groupId": 2, "postList": [115]}], suppliers=True)
+    s, _ = svc(tmp_path, fake)
+    out, p = s.prepare_swap("7725550001", ("LDJ-M88", "TEST-DSP"), CTX)             # 159 (S-TWO) would stay next to 158 (S-ONE)
+    assert out.kind == INVALID and p is None and "LDJ-LGT" in out.text and fake.updates == []
+
+
+def test_swap_execute_rechecks_and_dry_run(tmp_path):
+    fake = _swap_fake()
+    s, _ = svc(tmp_path, fake)
+    out = s.execute_swap("E1", 158, 159, [115, 151], "7725550001", False, CTX)       # posts differ from the card
+    assert out.kind == INVALID and fake.updates == []
+    out = s.execute_swap("E1", 158, 159, [115], "7725559999", False, CTX)           # phone changed since the card
+    assert out.kind == ESCALATE and fake.updates == []
+    sd, _ = svc(tmp_path, fake, dry=True)
+    assert sd.execute_swap("E1", 158, 159, [115], "7725550001", False, CTX).kind == DRY and fake.updates == []
+    bad = _swap_fake(update_works=False)
+    s, _ = svc(tmp_path, bad)
+    assert s.execute_swap("E1", 158, 159, [115], "7725550001", False, CTX).kind == ESCALATE
+
+
+def test_bot_swap_card_click_and_access(tmp_path):
+    fake = _swap_fake()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 换车队 7725550001 LDJ-M88")
+    (msg_type, card), = lark.sent
+    assert msg_type == "interactive" and fake.updates == []
+    assert "LDJ-LGT" in card["elements"][0]["text"]["content"] and card["header"]["title"]["content"] == "换车队"
+    value = card["elements"][1]["actions"][0]["value"]
+    assert value["act"] == "fleet_swap" and value["gid"] == 158 and value["oid"] == 159
+    assert b.on_card(_click(value, who="ou_evil")).toast.content.startswith("只有发起人")
+    assert "处理中" in b.on_card(_click(value)).toast.content
+    b._pool.shutdown(wait=True)
+    assert len(fake.updates) == 1 and "换到 LDJ-M88" in sent_text(lark.sent[-1])
+    assert "已处理过" in b.on_card(_click(value)).toast.content and len(fake.updates) == 1
+    # BOT_ALLOWED_OPEN_IDS applies to the command and to the click
+    fake2 = _swap_fake()
+    b2, lark2 = _bot(tmp_path, fake2, allowed=["ou_ok"])
+    b2._handle(CTX, "@_user_1 换车队 7725550001 LDJ-M88")
+    assert not any(t == "interactive" for t, _ in lark2.sent)
+    b2._handle(Ctx("ou_ok", "oc_1", "om_2"), "@_user_1 换车队 7725550001 LDJ-M88")
+    val2 = lark2.sent[-1][1]["elements"][1]["actions"][0]["value"]
+    assert b2.on_card(_click(val2, who="ou_ok")).toast.content
+    b2._pool.shutdown(wait=True)
+    assert len(fake2.updates) == 1
