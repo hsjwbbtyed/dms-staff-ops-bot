@@ -37,7 +37,7 @@ from .features.query import QueryService
 from .features.menu_grant import confirm_card as grant_card
 from .features.status import StatusService
 from .features.status import confirm_card as status_card
-from .router import (MAX_QUERY_TARGETS, CHANGE_PHONE, CREATE, FLEET_SWAP, CHANGE_PHONE_CONFIRM, FLEET, FLEET_MULTI, FLEET_REMOVE, GRANT, HELP_CMD, MENU_CMD, MENU_ITEMS, QUERY, QUERY_ORG, RESET, UNDO, STATUS,
+from .router import (MAX_QUERY_TARGETS, CHANGE_PHONE, CREATE, FLEET_SWAP, CHANGE_PHONE_CONFIRM, FLEET, FLEET_MULTI, FLEET_REMOVE, GRANT, HELP_CMD, MENU_CMD, MENU_ITEMS, HELP_LINES, QUERY, QUERY_ORG, RESET, UNDO, STATUS,
                      UNKNOWN, Route, help_text, route)
 
 log = logging.getLogger(__name__)
@@ -186,7 +186,7 @@ class StaffOpsBot:
         if not self.limiter.allow(clicker):
             return toast("error", "操作过于频繁，请稍后再试。")
         label, usage = MENU_ITEMS[key]
-        self._pool.submit(self._safe_reply, card_msg, f"【{label}】\n发给我（@我 + 下面的格式，< > 里换成真实内容）：\n{usage}")
+        self._pool.submit(self._safe_reply, card_msg, f"【{label}】\n{HELP_LINES.get(key, '')}\n\n发给我：@我 + 上面任一写法（< > 里换成真实内容）。常用写法：\n{usage}")
         return toast("info", "用法已发到对话里。")
 
     def _safe_reply(self, message_id: str, text: str) -> None:

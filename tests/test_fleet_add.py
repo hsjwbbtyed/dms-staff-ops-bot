@@ -619,7 +619,15 @@ def test_menu_click_shows_usage_only_for_the_requester_and_writes_nothing(tmp_pa
     assert b.on_card(_click(btn["value"], who="ou_evil")).toast.content.startswith("这是别人的菜单")
     assert "用法已发" in b.on_card(_click(btn["value"])).toast.content
     b._pool.shutdown(wait=True)
-    assert fake.updates == [] and any("换车队 <手机号> <新车队>" in str(x) for x in lark.replies)
+    assert fake.updates == [] and any("换车队 / 转车队 / transfer <手机号> <新车队>" in str(x) and "常用写法" in str(x) for x in lark.replies)
+    lark3 = FakeLark()
+    b3 = StaffOpsBot(Config(fleet=FeatureCfg(True, False, ["oc_1"], []), query=FeatureCfg(True, False, ["oc_1"], []),
+                            bot_allowed_open_ids=["ou_1"]), fake.client(), Audit(str(tmp_path / "q.db")), lark3)
+    b3._handle(CTX, "@_user_1 菜单")
+    q = next(e["actions"][0] for e in lark3.sent[0][1]["elements"] if e["tag"] == "action" and "查询" in e["actions"][0]["text"]["content"])
+    assert b3.on_card(_click(q["value"])).toast.type == "info", "query button"
+    b3._pool.shutdown(wait=True)
+    assert "查 / 查询 / query / select / search / find / lookup <手机号>" in lark3.replies[0]     # every synonym, as in 帮助
     b2, _ = _bot(tmp_path, fake, allowed=["ou_1"])
     r = b2.on_card(_click({"act": "menu_pick", "requester": "ou_1", "key": "reset"}))
     assert r.toast.type == "error" and "用法已发" not in r.toast.content           # reset is not switched on for this chat
