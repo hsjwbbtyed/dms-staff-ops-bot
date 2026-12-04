@@ -367,8 +367,8 @@ def test_menu_without_system_and_employee_numbers(tmp_path):
     s, _ = svc(tmp_path, fake)
     out, plan = s.prepare("", "站点签入", CTX, phones=("7725550002",))                 # unique name, found in 站点PDA
     assert out.kind == CONFIRM and plan.target.system_label == "站点PDA" and [w.user_no for w in plan.single] == ["2002"]
-    out, plan = s.prepare("", "一键卸", CTX, phones=("7725550002",))                   # only part of a name: list it, grant nothing
-    assert out.kind == INVALID and plan is None and "没有授权" in out.text and fake.binds == []
+    out, plan = s.prepare("", "一键卸", CTX, phones=("7725550002",))                   # a part of a name, still one menu: the card shows it
+    assert out.kind == CONFIRM and plan.target.menu_id == 16805 and fake.binds == []
     out, _ = s.prepare("", "集包签入", CTX, phones=("7725550002",))                    # two menus of that name: say which
     assert out.kind == INVALID and "站点PDA / 入库/集包签入" in out.text and "站点揽收/集包签入" in out.text
     assert s.prepare("", "没有这个菜单", CTX, phones=("7725550002",))[0].kind == INVALID
@@ -421,3 +421,24 @@ def test_a_site_word_next_to_phone_numbers_is_ignored(tmp_path):
                   ("站点PDA", "站点签入")):
         out, plan = s.prepare_words(words, CTX, False, ("7725550002",))
         assert out.kind == CONFIRM and plan.target.menu_id == 16790 and [w.user_no for w in plan.single] == ["2002"], words
+
+
+def test_menu_not_spelled_level_by_level_is_found_by_looking_through_the_tree(tmp_path):
+    """`问题件导出` = 问题件工作台 / 导出 (the levels in between are not typed)."""
+    fake = FakeMenuDms()
+    s, _ = svc(tmp_path, fake)
+    P = ("7725550002",)
+    out, plan = s.prepare("", "站点PDA 入库集包", CTX, phones=P)                         # 入库 + 集包(签入): two pieces, two levels
+    assert out.kind == CONFIRM and plan.target.menu_id == 16816 and plan.target.menu_path == "入库/集包签入"
+    out, plan = s.prepare("", "站点PDA 到达卸车", CTX, phones=P)                         # a part of each name
+    assert out.kind == CONFIRM and plan.target.menu_id == 16805
+    out, plan = s.prepare("", "站点PDA 入库 站点签入", CTX, phones=P)                    # spaces never matter
+    assert out.kind == CONFIRM and plan.target.menu_id == 16790
+    out, _ = s.prepare("", "站点PDA 集包", CTX, phones=P)                               # two menus fit: list, grant nothing
+    assert out.kind == INVALID and "没有授权" in out.text and "入库/集包签入" in out.text and "站点揽收/集包签入" in out.text
+    out, _ = s.prepare("", "站点PDA 卸车入库", CTX, phones=P)                           # order matters: parent first, child last
+    assert out.kind == NOTFOUND
+    assert fake.binds == []
+    # no system named: the same search runs across every system
+    out, plan = s.prepare("", "入库集包", CTX, phones=P)
+    assert out.kind == CONFIRM and plan.target.menu_id == 16816

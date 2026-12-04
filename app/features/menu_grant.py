@@ -70,6 +70,42 @@ def _walk(nodes: list[dict], path: tuple[str, ...] = (), ancestors: tuple[int, .
         yield from _walk(n.get("children") or [], p, ancestors + (int(n["menuId"]),))
 
 
+def _covers(prefix: str, segs: list[str]) -> bool:
+    """`prefix` is spelled by consecutive pieces, each a substring of a LATER segment than the one before."""
+    if not prefix:
+        return True
+    for j, seg in enumerate(segs):
+        for m in range(len(prefix), 0, -1):
+            if prefix[:m] in seg and _covers(prefix[m:], segs[j + 1:]):
+                return True
+    return False
+
+
+def _fuzzy_score(query: str, path: tuple[str, ...]) -> int | None:
+    """Does the typed text spell this menu without naming every level? "问题件导出" -> 服务质量/问题件管理/问题件工作台/导出:
+    the text splits into pieces that are parts of the names along the path, in order, the last piece in the menu's own
+    name. None = no; 2 = the last piece is the whole name of the menu, 1 = only part of it."""
+    segs = [_norm(x) for x in path]
+    q = _norm(query)
+    if len(q) < 2 or not segs:
+        return None
+    best = None
+    for k in range(len(q)):
+        tail = q[k:]
+        if tail in segs[-1] and _covers(q[:k], segs[:-1]):
+            sc = 2 if tail == segs[-1] else 1
+            best = sc if best is None or sc > best else best
+    return best
+
+
+def _fuzzy_pick(scored: list) -> list:
+    """Keep the best-scored candidates (hits with a whole-name last piece beat partial ones)."""
+    if not scored:
+        return []
+    top = max(sc for sc, _ in scored)
+    return [h for sc, h in scored if sc == top]
+
+
 def _entries(node: dict, ancestors: tuple[int, ...]) -> tuple[tuple[int, int | None], ...]:
     """Node + all its descendants (parent = real parent), then its ancestors, nearest first."""
     out: list[tuple[int, int | None]] = []
@@ -138,9 +174,9 @@ class MenuGrantService:
             return []
         items = self._all_menus()
         exact = [h for h in items if [_norm(x) for x in h[2][-len(segs):]] == segs]
-        if exact or exact_only or len(segs) != 1:
+        if exact or exact_only:
             return exact
-        return [h for h in items if segs[0] in _norm(h[2][-1])]
+        return _fuzzy_pick([(sc, h) for h in items if (sc := _fuzzy_score("".join(segs), h[2])) is not None])
 
     def menu_known(self, text: str, exact_only: bool = False) -> bool:
         try:
@@ -217,13 +253,17 @@ class MenuGrantService:
         for node, path, anc in _walk(tree):
             if [_norm(x) for x in path[-len(segs):]] == segs:
                 hits.append((node, path, anc))
+        if not hits:                                       # not spelled level by level: look through the whole tree
+            hits = _fuzzy_pick([(sc, (n, p, a)) for n, p, a in _walk(tree)
+                                if (sc := _fuzzy_score("".join(segs), p)) is not None])
         if not hits:
             near = [("/".join(p)) for n, p, _ in _walk(tree) if segs[-1] in _norm(p[-1])][:8]
             hint = f" 相近的有：{'、'.join(near)}。" if near else ""
             return None, Outcome(NOTFOUND, f"在「{system[1]}」里找不到菜单「{menu_text}」。{hint}")
         if len(hits) > 1:
             paths = "\n".join(f"· {'/'.join(p)}" for _, p, _ in hits[:10])
-            return None, Outcome(INVALID, f"「{menu_text}」在「{system[1]}」里有 {len(hits)} 处，请写完整路径：\n{paths}")
+            more = f"\n…等共 {len(hits)} 处" if len(hits) > 10 else ""
+            return None, Outcome(INVALID, f"「{menu_text}」在「{system[1]}」里匹配到 {len(hits)} 处，没有授权。请再写具体一点（可写上一级的名字）：\n{paths}{more}")
         node, path, anc = hits[0]
         return {"node": node, "path": "/".join(path), "anc": anc}, None
 
@@ -307,8 +347,7 @@ class MenuGrantService:
             if not hits:
                 self.audit.log(event="not_found", detail=f"menu={rest}", **base)
                 return None, bad                  # "没有识别到菜单系统。可选：…"
-            exact = self._hits_anywhere(rest, exact_only=True)
-            if len(hits) > 1 or not exact:        # several, or only a partial name: never guess, ask for the exact one
+            if len(hits) > 1:                     # several: never guess; ONE fuzzy hit goes to the card, which shows its full path
                 opts = "\n".join(f"· {h[0][1]} / {'/'.join(h[2])}" for h in hits[:10])
                 more = f"\n…等共 {len(hits)} 个" if len(hits) > 10 else ""
                 return None, Outcome(INVALID, f"「{rest}」匹配到 {len(hits)} 个菜单，没有授权。请写完整的菜单名或路径：\n{opts}{more}")
