@@ -47,7 +47,8 @@ class FakeMenuDms:
             {"idstr": "P4", "no": "2004", "phone": "7725550004", "groups": "LBB01", "status": "0", "mold": "1",
              "detail_phone": "9999999999"},
             {"idstr": "P5", "no": "2005", "phone": "7725550005", "groups": "X", "status": "0", "mold": "1"},
-            {"idstr": "P6", "no": "2006", "phone": "7725550005", "groups": "Y", "status": "0", "mold": "1"}]
+            {"idstr": "P6", "no": "2006", "phone": "7725550005", "groups": "Y", "status": "0", "mold": "1"},
+            {"idstr": "P7", "no": "700001", "phone": "7725550007", "groups": "Z", "status": "0", "mold": "0"}]
 
     def handler(self, req: httpx.Request):
         path = req.url.path
@@ -59,6 +60,12 @@ class FakeMenuDms:
         if "/getTreeList/" in path:
             return ok(TREE if path.endswith("/4") else [])
         body = json.loads(req.content) if req.content else {}
+        if path.endswith("/internalStaffUserPage/desensitize") and (body.get("jobNumber") or body.get("userNo")):
+            key, val = ("jobNumber", body["jobNumber"]) if body.get("jobNumber") else ("userNo", body["userNo"])
+            rows = [{"userIdStr": u["idstr"], "userNo": u["no"], "jobNumber": "GL" + u["no"], "userName": "李**",
+                     "groupNames": u["groups"], "status": u["status"], "userMold": u["mold"], "userId": int(u["no"])}
+                    for u in self.people if ("GL" + u["no"] if key == "jobNumber" else u["no"]) == val]
+            return ok({"records": rows, "total": len(rows)})
         if path.endswith("/internalStaffUserPage/desensitize") and body.get("phoneNumber"):
             rows = [{"userIdStr": u["idstr"], "userNo": u["no"], "userName": "李**", "groupNames": u["groups"],
                      "status": u["status"], "userMold": u["mold"], "userId": int(u["no"])}
@@ -352,3 +359,30 @@ def test_a_bare_add_that_names_a_menu_system_runs_the_menu_feature(tmp_path):
     assert r.feature == GRANT_F and r.phones == ("7725550001", "7725550002")
     r = b._reroute(route_("@_user_1 添加 7725550001 LDJ-M88 driver"))                   # roles stay roles
     assert r.feature == FLEET_F
+
+
+def test_menu_without_system_and_employee_numbers(tmp_path):
+    """加权限 <菜单名> <手机号或工号>: no menu system, no site."""
+    fake = FakeMenuDms()
+    s, _ = svc(tmp_path, fake)
+    out, plan = s.prepare("", "站点签入", CTX, phones=("7725550002",))                 # unique name, found in 站点PDA
+    assert out.kind == CONFIRM and plan.target.system_label == "站点PDA" and [w.user_no for w in plan.single] == ["2002"]
+    out, plan = s.prepare("", "一键卸", CTX, phones=("7725550002",))                   # a part of a name, still one menu
+    assert out.kind == CONFIRM and plan.target.menu_id == 16805
+    out, _ = s.prepare("", "集包签入", CTX, phones=("7725550002",))                    # two menus of that name: say which
+    assert out.kind == INVALID and "站点PDA / 入库/集包签入" in out.text and "站点揽收/集包签入" in out.text
+    assert s.prepare("", "没有这个菜单", CTX, phones=("7725550002",))[0].kind == INVALID
+    out, plan = s.prepare("", "站点签入", CTX, phones=("GL2002", "700001", "GL999999", "7725550002"))   # numbers: GL, bare, unknown
+    assert out.kind == CONFIRM
+    assert sorted(w.user_no for w in plan.single) == ["2002", "700001"] and any("GL999999" in p for p in plan.problems)
+
+
+def test_router_and_bot_menu_by_name_and_employee_number(tmp_path):
+    r = route("@_user_1 加权限 站点签入 GL2002 7725550002")
+    assert r.feature == GRANT and r.phones == ("GL2002", "7725550002") and r.words == ("站点签入",)
+    fake = FakeMenuDms()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 加权限 站点签入 7725550002")                                # stays 加权限, not routed to roles
+    (msg_type, card), = lark.sent
+    assert msg_type == "interactive" and fake.binds == []
+    assert "站点签入" in card["elements"][0]["text"]["content"]

@@ -61,6 +61,11 @@ _CHANGE_PHONE_WORD = re.compile(r"改手机号")
 _CAPTCHA_WORD = re.compile(r"验证码|captcha", re.I)
 
 
+def _job_word(w: str) -> str | None:
+    """An employee number written as a word: 6 digits, or GL + digits."""
+    return w.upper() if re.fullmatch(r"gl\d{4,9}|\d{6}", w, re.I) else None
+
+
 def _phone_word(w: str) -> str | None:
     """A whitespace-separated word that is a phone number (10 digits, or 11 with a leading 1 which is dropped): its digits."""
     if not re.fullmatch(r"\+?[\d\-().]{10,16}", w):
@@ -251,8 +256,9 @@ def route(text: str) -> Route | None:
     if g:
         words = re.sub(r"试运行|\bdry\b", " ", t[:g.start()] + " " + t[g.end():], flags=re.I).split()
         words = [w for w in re.sub(r"[,，、;；]", " ", " ".join(words)).split()]
-        phones = tuple(dict.fromkeys(d for w in words if (d := _phone_word(w))))
-        plain = tuple(w for w in words if not _phone_word(w))      # site / system / menu words, any order (the service sorts them out)
+        who = lambda w: _phone_word(w) or _job_word(w)        # noqa: E731  (a phone number or an employee number)
+        phones = tuple(dict.fromkeys(d for w in words if (d := who(w))))
+        plain = tuple(w for w in words if not who(w))      # site / system / menu words, any order (the service sorts them out)
         if phones:                                # "加权限 站点PDA 站点签入 7725550001 7725550002"
             return Route(GRANT, None, dry=dry, rest=" ".join(plain), phones=phones, words=plain)
         return Route(GRANT, None, dry=dry, site=words[0] if words else "", rest=" ".join(words[1:]), words=plain)

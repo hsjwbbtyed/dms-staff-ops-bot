@@ -393,7 +393,9 @@ class StaffOpsBot:
             return r                       # allowed for neither: no DMS lookup, the access check below answers
         if r.feature == FLEET and r.words:                         # a bare "add" that names a menu system is 加权限
             try:
-                if self.grant.names_menu_system(" ".join(r.words)):
+                text = " ".join(r.words)
+                if self.grant.names_menu_system(text) or (
+                        (r.phones or r.phone) and not self.grant.names_org(text) and self.grant.menu_known(text, exact_only=True)):
                     phones = r.phones or ((r.phone,) if r.phone else ())
                     if phones:
                         return Route(GRANT, None, dry=r.dry, rest=" ".join(r.words), phones=phones, words=r.words)
@@ -404,8 +406,10 @@ class StaffOpsBot:
         if r.feature != GRANT or not r.phones:
             return r
         try:
-            if self.grant.names_menu_system(r.rest):
-                return r
+            if self.grant.names_menu_system(r.rest) or not all(re.fullmatch(r"\d{10}", p) for p in r.phones):
+                return r                                           # a system is named, or an employee number is given
+            if not self.grant.names_org(r.rest) and self.grant.menu_known(r.rest):
+                return r                                           # 加权限 <手机号> 中心看板: a menu in some system
         except Exception:  # noqa: BLE001 - DMS hiccup: keep the menu feature, its own handler will report it
             log.exception("could not tell menu system from organisation")
             return r

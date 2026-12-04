@@ -15,11 +15,12 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from dataclasses import dataclass
 
 from ..core.audit import Audit
 from ..core.card import with_cancel
-from ..core.dms import (ACTIVE, DmsAuthError, DmsClient, DmsError, DmsRateLimited, Group, TempWorker,
+from ..core.dms import (ACTIVE, DmsAuthError, digits, DmsClient, DmsError, DmsRateLimited, Group, TempWorker,
                         same_phone)
 from ..core.security import validate_phone
 from ..core.outcome import CONFIRM, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, TOKEN_HELP, Ctx, Outcome
@@ -33,7 +34,10 @@ SHOW = 20                    # people listed in a message
 SHOW_MENUS_FOR = 5           # up to this many people get their full menu list in the result
 MAX_NAMES = 40               # menu names listed per person
 
-USAGE = "格式：加权限 <站点> <菜单系统> <菜单名>，或 加权限 <菜单系统> <菜单名> <手机号>…，如：加权限 DFW01 站点PDA 站点签入"
+USAGE = ("格式：加权限 <站点> <菜单系统> <菜单名>，或 加权限 <菜单名> <手机号或工号>…（菜单系统可省，如：加权限 中心看板 7725550001），"
+         "如：加权限 DFW01 站点PDA 站点签入")
+TREE_TTL_S = 600                                   # every system's menu tree, kept for name look-ups without a system
+_JOB = re.compile(r"gl\d{4,9}|\d{6}", re.I)        # an employee number as typed: 700001 / GL700001
 
 
 def _norm(s: str) -> str:
@@ -114,6 +118,40 @@ class MenuGrantService:
         near = [g.name for g in groups if _norm(site) in _norm(g.name)][:8]
         hint = f" 相近的有：{'、'.join(near)}。" if near else ""
         return None, Outcome(NOTFOUND, f"找不到站点（所属组织）「{site}」，请核对名称，如 DFW01。{hint}")
+
+    # ------------------------------------------------------------------ a menu named without its system
+    def _all_menus(self) -> list:
+        cached = getattr(self, "_menus", None)
+        if cached and time.time() - cached[0] < TREE_TTL_S:
+            return cached[1]
+        items = []
+        for key, label in self.dms.menu_systems():
+            for node, path, anc in _walk(self.dms.menu_tree(key)):
+                items.append(((key, label), node, path, anc))
+        self._menus = (time.time(), items)
+        return items
+
+    def _hits_anywhere(self, text: str, exact_only: bool = False) -> list:
+        """Menus in ANY system whose name (or trailing path) is `text`; failing that, whose name contains it."""
+        segs = [_norm(x) for x in re.split(r"[/>＞]", text) if x.strip()]
+        if not segs:
+            return []
+        items = self._all_menus()
+        exact = [h for h in items if [_norm(x) for x in h[2][-len(segs):]] == segs]
+        if exact or exact_only or len(segs) != 1:
+            return exact
+        return [h for h in items if segs[0] in _norm(h[2][-1])]
+
+    def menu_known(self, text: str, exact_only: bool = False) -> bool:
+        try:
+            return bool(self._hits_anywhere(text, exact_only))
+        except Exception:  # noqa: BLE001 - a hiccup while reading the trees: "not a menu", the caller keeps its own route
+            log.exception("could not search the menu trees")
+            return False
+
+    def names_org(self, text: str) -> bool:
+        names = {_norm(g.name) for g in self.dms.list_groups()}
+        return any(_norm(w) in names for w in text.split())
 
     def names_menu_system(self, rest: str) -> bool:
         """True if some run of consecutive words in `rest` spells a menu system (站点PDA, Hub PDA, ...), anywhere."""
@@ -202,18 +240,29 @@ class MenuGrantService:
     def _reveal(self, ws: tuple[TempWorker, ...]) -> tuple[TempWorker, ...]:
         return tuple(self.dms.reveal_worker(w) if i < SHOW else w for i, w in enumerate(ws))
 
+    def _by_job(self, raw: str) -> list:
+        """An employee number: 员工工号 with and without the GL prefix, then the employee number (userNo). Exact."""
+        bare = raw[2:] if raw.upper().startswith("GL") else raw
+        for fn, arg in ((self.dms.search_internal_by_job_number, "GL" + bare), (self.dms.search_internal_by_job_number, bare),
+                        (self.dms.search_internal_by_user_no, bare)):
+            found = fn(arg)
+            if found:
+                return found
+        return []
+
     def _classify_phones(self, target: Target, phones: tuple[str, ...]) -> Plan:
         """Look every number up among internal staff. Only a unique, active, phone-verified match is a target."""
         ok: list[TempWorker] = []
         problems: list[str] = []
         for raw in phones:
-            phone, err = validate_phone(raw)
-            if not phone:
+            job = bool(_JOB.fullmatch(raw))
+            phone, err = ("", "") if job else validate_phone(raw)
+            if not (job or phone):
                 problems.append(f"{raw}：不是 10 位手机号")
                 continue
-            tag = phone
+            tag = raw.upper() if job else phone
             try:
-                found = self.dms.search_internal_by_phone(phone)
+                found = self._by_job(raw) if job else self.dms.search_internal_by_phone(phone)
                 if not found:
                     problems.append(f"{tag}：内部员工里查不到")
                     continue
@@ -221,12 +270,14 @@ class MenuGrantService:
                     problems.append(f"{tag}：匹配到 {len(found)} 个员工，请人工处理")
                     continue
                 detail = self.dms.get_detail(found[0].user_id_str)
+                if job:
+                    phone = digits(detail.get("phoneNumber", "")) or tag
             except DmsAuthError:
                 raise
             except DmsError as e:                      # one bad lookup must not sink the rest
                 problems.append(f"{tag}：查询失败（{str(e)[:40]}）")
                 continue
-            if not same_phone(detail.get("phoneNumber", ""), phone):
+            if not job and not same_phone(detail.get("phoneNumber", ""), phone):
                 problems.append(f"{tag}：详情里的手机号与查询不一致，请人工处理")
             elif str(detail.get("status", "")) != ACTIVE:
                 problems.append(f"{tag}：已离职，未处理")
@@ -246,8 +297,17 @@ class MenuGrantService:
 
     def _resolve_menu(self, rest: str, base: dict) -> tuple[tuple[tuple[int, str], dict] | None, Outcome | None]:
         system, menu_text, bad = self._find_system(rest)
-        if bad:
-            return None, bad
+        if bad:                                   # no system named: find the menu in every system
+            hits = self._hits_anywhere(rest)
+            if not hits:
+                self.audit.log(event="not_found", detail=f"menu={rest}", **base)
+                return None, bad                  # "没有识别到菜单系统。可选：…"
+            if len(hits) > 1:
+                opts = "\n".join(f"· {h[0][1]} / {'/'.join(h[2])}" for h in hits[:10])
+                more = f"\n…等共 {len(hits)} 个" if len(hits) > 10 else ""
+                return None, Outcome(INVALID, f"「{rest}」匹配到 {len(hits)} 个菜单，请写具体的菜单名或完整路径：\n{opts}{more}")
+            system, node, path, anc = hits[0]
+            return (system, {"node": node, "path": "/".join(path), "anc": anc}), None
         menu, bad = self._find_menu(system, menu_text)
         if bad:
             self.audit.log(event="not_found", detail=f"menu={menu_text}", **base)
