@@ -1,4 +1,5 @@
 import logging
+import os
 from pathlib import Path
 from datetime import datetime
 
@@ -35,9 +36,19 @@ def _load_dotenv(path: str = ".env") -> None:
 
 def main() -> None:
     _load_dotenv()
-    handler = logging.StreamHandler()
-    handler.setFormatter(EasternFormatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
-    logging.basicConfig(level=logging.INFO, handlers=[handler])
+    fmt = EasternFormatter("%(asctime)s %(levelname)s %(name)s %(message)s")
+    handlers: list[logging.Handler] = [logging.StreamHandler()]
+    log_file = os.getenv("LOG_FILE", "").strip()          # optional: also write a rotating file you can read without sudo
+    if log_file:
+        from logging.handlers import RotatingFileHandler
+        old = os.umask(0o077)                              # the log holds message ids and Lark connection tickets: owner only
+        try:
+            handlers.append(RotatingFileHandler(log_file, maxBytes=5_000_000, backupCount=3, encoding="utf-8"))
+        finally:
+            os.umask(old)
+    for h in handlers:
+        h.setFormatter(fmt)
+    logging.basicConfig(level=logging.INFO, handlers=handlers)
     cfg = Config.from_env()
     if not (cfg.lark_app_id and cfg.lark_app_secret):
         raise SystemExit("LARK_APP_ID / LARK_APP_SECRET not set (copy .env.example to .env and load it)")
