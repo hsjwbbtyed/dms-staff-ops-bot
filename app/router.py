@@ -97,6 +97,14 @@ def _long_number_word(w: str) -> str | None:
     return d if 7 <= len(d) <= 15 else None
 
 
+def _any_number_word(w: str) -> str | None:
+    """加权限 only: whatever number a person typed, 5-20 digits (phones of labour workers come in every length)."""
+    if not re.fullmatch(r"\+?[\d\-().]{5,28}", w):
+        return None
+    d = re.sub(r"\D", "", w)
+    return d if 5 <= len(d) <= 20 else None
+
+
 @dataclass(frozen=True)
 class Route:
     feature: str
@@ -156,7 +164,7 @@ MENU_FORMS = {
                               ("org", "组织或车队", "如 LDJ-M88"), ("post", "岗位", "如 Driver")], "{op} {phone} {org} {post}"),
     "fleet_swap": ("换车队（岗位不变）", [("phone", "手机号", "司机的手机号"), ("new", "新车队", "只写新车队，原车队自动识别")],
                    "换车队 {phone} {new}"),
-    "grant": ("批量加菜单权限", [("phones", "手机号或工号（可多个）", "多个用空格或逗号隔开，最多 50 个"),
+    "grant": ("批量加菜单权限", [("phones", "手机号或工号（可多个，不限位数）", "多个用空格或逗号隔开，最多 50 个"),
                            ("menu", "菜单名", "说个大概就行，如 路区集包；不用写站点和菜单系统")], "加权限 {phones} {menu}"),
     "create": ("创建临时工账号", [("org", "组织 / 车队", "如 TAL-AMG"), ("post", "岗位", "如 DSP Sorter"), ("dept", "部门", "如 NE Team"),
                              ("phones", "手机号（一个号一个账号，最多 5 个）", "多个用空格或逗号隔开"),
@@ -336,7 +344,7 @@ def route(text: str) -> Route | None:
     if g:
         words = re.sub(r"试运行|\bdry\b", " ", t[:g.start()] + " " + t[g.end():], flags=re.I).split()
         words = [w for w in re.sub(r"[,，、;；]", " ", " ".join(words)).split()]
-        who = lambda w: _phone_word(w) or _job_word(w) or _long_number_word(w)   # noqa: E731  (phone / employee number / test number)
+        who = lambda w: _phone_word(w) or _job_word(w) or _any_number_word(w)   # noqa: E731  (phone / employee number / any other number)
         phones = tuple(dict.fromkeys(d for w in words if (d := who(w))))
         plain = tuple(w for w in words if not who(w))      # site / system / menu words, any order (the service sorts them out)
         if phones:                                # "加权限 站点PDA 站点签入 7725550001 7725550002"

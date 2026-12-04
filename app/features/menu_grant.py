@@ -313,30 +313,42 @@ class MenuGrantService:
         problems: list[str] = []
         for raw in phones:
             job = bool(_JOB.fullmatch(raw))
-            phone, err = ("", "") if job else validate_phone(raw)
-            if not (job or phone) and len(digits(raw)) >= 7:        # not a US number, but a number all the same (test accounts)
-                phone = digits(raw)
+            dg = digits(raw)
+            phone = ""
+            if not job:
+                phone, _err = validate_phone(raw)
+                if not phone and len(dg) >= 5:                      # not a US number, but a number all the same: any length
+                    phone = dg
             if not (job or phone):
-                problems.append(f"{raw}：不是手机号或工号（至少 7 位数字）")
+                problems.append(f"{raw}：不是手机号或工号（至少 5 位数字）")
                 continue
             tag = raw.upper() if job else phone
             try:
-                found = self._by_job(raw) if job else self.dms.search_internal_by_phone(phone)
+                found, via = [], ""
+                # every number is looked up every way that fits: an employee number first when it looks like one, a phone
+                # number first otherwise; the second way is the fallback (labour workers' numbers come in all lengths)
+                steps = ([("job", raw)] + ([("phone", dg)] if len(dg) >= 7 else [])) if job else \
+                        ([("phone", phone)] if len(dg) >= 7 else []) + [("job", dg)]
+                for how, val in steps:
+                    found = self._by_job(val) if how == "job" else self.dms.search_internal_by_phone(val)
+                    if found:
+                        via = how
+                        break
                 if not found:
-                    problems.append(f"{tag}：内部员工里查不到")
+                    problems.append(f"{tag}：内部员工里查不到（手机号、员工工号都试过）")
                     continue
                 if len(found) > 1:
                     problems.append(f"{tag}：匹配到 {len(found)} 个员工，请人工处理")
                     continue
                 detail = self.dms.get_detail(found[0].user_id_str)
-                if job:
+                if via == "job":
                     phone = digits(detail.get("phoneNumber", "")) or tag
             except DmsAuthError:
                 raise
             except DmsError as e:                      # one bad lookup must not sink the rest
                 problems.append(f"{tag}：查询失败（{str(e)[:40]}）")
                 continue
-            if not job and not same_phone(detail.get("phoneNumber", ""), phone):
+            if via == "phone" and not same_phone(detail.get("phoneNumber", ""), phone):
                 problems.append(f"{tag}：详情里的手机号与查询不一致，请人工处理")
             elif str(detail.get("status", "")) != ACTIVE:
                 problems.append(f"{tag}：已离职，未处理")

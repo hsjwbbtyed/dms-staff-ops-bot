@@ -512,3 +512,19 @@ def test_grant_and_create_menu_buttons_open_forms_that_run_the_normal_commands(t
         assert seen[-1] == want
     from app.router import MENU_FORMS
     assert {"grant", "create"} <= set(MENU_FORMS)
+
+
+def test_numbers_of_any_length_are_read_and_looked_up_by_phone_then_employee_number(tmp_path):
+    from app.router import route, GRANT
+    r = route("加权限 551234567 88001 123456789012 7725550001 入库集包")
+    assert r.feature == GRANT and r.phones == ("551234567", "88001", "123456789012", "7725550001") and r.words == ("入库集包",)
+    fake = FakeMenuDms()
+    fake.people += [{"idstr": "P8", "no": "8101", "phone": "551234567", "groups": "Z", "status": "0", "mold": "1"},      # a 9-digit phone
+                    {"idstr": "P9", "no": "88001", "phone": "7725550099", "groups": "Z", "status": "0", "mold": "1"}]   # a 5-digit userNo
+    s, _ = svc(tmp_path, fake)
+    out, plan = s.prepare("", "站点PDA 站点签入", CTX, phones=("551234567", "88001", "5559999999", "12"))
+    assert out.kind == CONFIRM
+    assert [w.user_id_str for w in plan.single] == ["P8", "P9"]
+    assert any("5559999999" in p and "手机号、员工工号都试过" in p for p in plan.problems)
+    assert any(p.startswith("12：") and "至少 5 位" in p for p in plan.problems)
+    assert fake.binds == []
