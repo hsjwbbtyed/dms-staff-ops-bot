@@ -326,9 +326,7 @@ class StaffOpsBot:
     def _handle_inner(self, ctx: Ctx, text: str) -> None:
         try:
             r = route(text)
-            if not r:
-                return self.lark.reply(ctx.message_id, self._help(ctx.requester, ctx.private))     # not a command -> the help
-            if r.feature == MENU_CMD:                           # "菜单" -> the feature menu card
+            if not r or r.feature == MENU_CMD:                  # "菜单" / a bare @ / anything not a command -> the feature menu card
                 return self._send_card(ctx, self._menu_card(ctx))
             if r.feature == HELP_CMD:
                 return self.lark.reply(ctx.message_id, self._help(ctx.requester, ctx.private))

@@ -24,11 +24,13 @@ def bot(tmp_path, **kw):
     return StaffOpsBot(cfg, FakeDms().client(), Audit(str(tmp_path / "a.db")), lark), lark
 
 
-def test_anything_that_is_not_a_command_gets_the_help(tmp_path):
+def test_anything_that_is_not_a_command_gets_the_menu_card(tmp_path):
     b, lark = bot(tmp_path)
     for text in ("@_user_1 你好", "@_user_1 你怎么回事？", "@_user_1 asdf", "@_user_1 1"):
         b._handle(CTX, text)
-    assert lark.replies == [b._help("ou_1")] * 4 and "没看懂" not in lark.replies[0] and "用法" in lark.replies[0]
+    assert lark.replies == [] and len(lark.sent) == 4 and all(t == "interactive" for t, _ in lark.sent)
+    b._handle(CTX, "@_user_1 帮助")                      # 帮助 still gives the full text
+    assert lark.replies == [b._help("ou_1")] and "用法" in lark.replies[0]
 
 
 def test_help_command_words_and_only_whole_message():

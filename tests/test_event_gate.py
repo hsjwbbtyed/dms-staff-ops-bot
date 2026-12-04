@@ -25,7 +25,7 @@ def run(tmp_path, data, *, allowed=(), bot_id=BOT, **cfg_extra):
                     FakeDms().client(), Audit(str(tmp_path / "a.db")), lark)
     b.on_message(data)
     b._pool.shutdown(wait=True)
-    return lark.replies
+    return lark.replies + [str(c) for t, c in lark.sent if t == "interactive"]     # a non-command gets the menu card
 
 
 def test_group_message_mentioning_someone_else_is_ignored(tmp_path):
