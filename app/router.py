@@ -8,6 +8,7 @@ from .core.dms import ACTIVE, EXTERNAL, INTERNAL, LEFT
 from .core.security import extract_phone_digits, strip_mentions
 
 HELP_CMD = "help"
+RECALL_MSG = "recall_msg"          # delete messages the BOT sent (not 撤回 = undo a DMS change)
 MENU_CMD = "menu"                  # 功能菜单卡片: one button per feature, shows how to type it
 FLEET_MULTI = "fleet_multi"        # one message that adds and removes posts of the same person in the same group
 UNDO = "undo"                      # put an employee back to the state before the bot's last change
@@ -27,6 +28,7 @@ _EMAIL = re.compile(r"[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+")
 _MAILTO = re.compile(r"\[([^\]]*)\]\(mailto:[^)]*\)")
 _GRANT_WORD = re.compile(r"加权限|开权限|添加权限|分配权限|开通权限|菜单权限|add\s*权限|grant\s*权限"
                          r"|\b(?:add|assign|give)[\s\-_]*(?:menu[\s\-_]*)?(?:permissions?|perms?|access|menus?)\b|\bgrant(?:\s+(?:menu\s+)?(?:permissions?|perms?|access|menus?))?\b", re.I)
+_RECALL_MSG_WORD = re.compile(r"^\s*(?:撤回|撤销|撤掉|删除|删掉|recall|delete)\s*(?:机器人)?(?:消息|message|messages|msg)\s*(?:(\d{1,2})\s*条?)?\s*$", re.I)
 _UNDO_WORD = re.compile(r"^\s*(?:撤回|撤销|回滚|恢复上一步|(?:undo|rollback|revert)\b)", re.I)
 _ORG_WORD = re.compile(r"车队|组织|站点|\b(?:fleet|org|organi[sz]ation|station)\b", re.I)
 _EXIST_WORD = re.compile(r"是否存在|存不存在|存在吗|存在不|存在么|有没有|是否有|有吗|有没|\b(?:exists?|existing)\b", re.I)
@@ -111,6 +113,8 @@ class Route:
     new_phone: str | None = None  # change_phone: raw digits of the new number
     targets: tuple[tuple[str | None, str], ...] = ()   # query: several (phone, employee number) pairs, one per line
     job: str = ""                 # reset: an internal employee's 员工工号 (no phone given); query: an employee number
+    count: int = 0                # recall_msg: how many of the latest bot messages (0 = one)
+    count: int = 0                # recall_msg: how many of the latest bot messages (0 = one)
     captcha: str = ""             # change_phone_confirm: the SMS code the requester typed back
 
 
@@ -124,6 +128,7 @@ HELP_LINES = {          # the bot lists only the features that are switched on (
     "grant": "· 加权限：加权限 / add permission / grant <站点> <菜单系统> <菜单名>，给该站点的单站点临时工批量加菜单（写手机号则只给这几个人），顺序不限",
     "create": "· 创建账号：创建 / 新建 / create <组织/车队> <岗位> <部门> <手机号…> <邮箱>，一个手机号一个账号（最多 5 个），顺序不限，初始密码发到该邮箱；创建后不能撤回",
     "fleet_swap": "· 换车队：换车队 / 转车队 / transfer <手机号> <新车队>，司机从现在的车队换到新车队，岗位不变（原车队自动识别）",
+    "recall_msg": "· 撤回消息：撤回消息 [条数] / 删除消息 / recall message，删掉机器人刚发的消息（默认 1 条，最多 10 条，只限 24 小时内；也可以引用某条机器人消息再发「撤回消息」）。只删消息，不会撤销已经改了的 DMS 数据",
     "undo": "· 撤回：撤回 / 撤销 / 回滚 / undo / rollback / revert [<手机号>]，撤销机器人对这个人做的上一步修改，可连续撤回",
     "reset": "· 重置密码：重置 / 改密码 / reset <手机号> <邮箱>（邮箱必填，顺序不限，新密码发到该邮箱）；内部员工写「重置 内部 / internal <手机号>」；外部 external",
     "status": "· 在职状态：离职 / resign / terminate / inactive <手机号>；在职 / 复职 / activate / reactivate / active <手机号>",
@@ -139,6 +144,7 @@ MENU_ITEMS = {
     "reset": ("重置密码", "重置 <手机号> <邮箱>\n内部员工：重置 内部 <手机号>"),
     "status": ("离职 / 复职", "离职 <手机号>\n复职 <手机号>"),
     "change_phone": ("改司机手机号", "改手机号 <旧号> <新号>\n之后回复：验证码 <码>"),
+    "recall_msg": ("撤回机器人发的消息", "撤回消息\n撤回消息 3\n引用某条机器人消息，再发：撤回消息\n（只删消息，不会撤销已改的 DMS 数据；要撤销修改用「撤回 手机号」）"),
     "undo": ("撤回上一步修改", "撤回 [<手机号>]\n可连续撤回"),
 }
 # 功能菜单里的填表卡片: key -> (title, fields, command template). A field is (name, label, placeholder) or, for a
@@ -296,6 +302,9 @@ def route(text: str) -> Route | None:
         return Route(MENU_CMD, None)
     if _HELP_WORD.match(t):
         return Route(HELP_CMD, None)
+    rm = _RECALL_MSG_WORD.match(t)
+    if rm:                                  # "撤回消息 [3]": delete the bot's own messages; NOT the DMS undo below
+        return Route(RECALL_MSG, None, count=int(rm.group(1) or 0))
     u = _UNDO_WORD.match(t)
     if u:                                   # "撤回 7725550001" / "撤回" (= my own last change); only at the start
         return Route(UNDO, extract_phone_digits(t[u.end():]))

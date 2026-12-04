@@ -9,7 +9,7 @@ import lark_oapi as lark
 from lark_oapi.api.contact.v3 import GetUserRequest
 from lark_oapi.api.im.v1 import (ListChatRequest, CreateMessageReactionRequest, CreateMessageReactionRequestBody,
                                  CreateMessageRequest, CreateMessageRequestBody, Emoji,
-                                 ReplyMessageRequest, ReplyMessageRequestBody)
+                                 ReplyMessageRequest, ReplyMessageRequestBody, DeleteMessageRequest)
 
 from ..config import Config
 
@@ -73,13 +73,32 @@ class Lark:
             self._bot_open_id = None
         return self._bot_open_id
 
-    def reply(self, message_id: str, text: str) -> None:
+    sentlog = None          # set by the bot: every message we send is noted here so 撤回消息 can delete it
+
+    def _note(self, resp, reply_to: str = "", chat_id: str = "", track: bool = True) -> None:
+        try:
+            data = getattr(resp, "data", None)
+            if track and self.sentlog and data is not None:
+                self.sentlog.record_sent(getattr(data, "message_id", "") or "", getattr(data, "chat_id", "") or chat_id, reply_to)
+        except Exception:  # noqa: BLE001 - bookkeeping must never break a reply
+            log.exception("could not note the sent message")
+
+    def recall(self, message_id: str) -> bool:
+        """Delete a message this bot sent. False when Lark refuses (too old, already gone, not ours)."""
+        resp = self.client.im.v1.message.delete(DeleteMessageRequest.builder().message_id(message_id).build())
+        if not resp.success():
+            log.error("recall failed: %s %s", resp.code, resp.msg)
+        return bool(resp.success())
+
+    def reply(self, message_id: str, text: str, track: bool = True) -> None:
         req = (ReplyMessageRequest.builder().message_id(message_id)
                .request_body(ReplyMessageRequestBody.builder()
                              .msg_type("text").content(json.dumps({"text": text})).build()).build())
         resp = self.client.im.v1.message.reply(req)
         if not resp.success():
             log.error("reply failed: %s %s", resp.code, resp.msg)
+        else:
+            self._note(resp, reply_to=message_id, track=track)
 
     def react(self, message_id: str) -> None:
         req = (CreateMessageReactionRequest.builder().message_id(message_id)
@@ -90,13 +109,15 @@ class Lark:
         if not resp.success():
             log.error("reaction failed: %s %s", resp.code, resp.msg)
 
-    def send(self, receive_id: str, msg_type: str, content: dict, id_type: str = "chat_id") -> None:
+    def send(self, receive_id: str, msg_type: str, content: dict, id_type: str = "chat_id", reply_to: str = "") -> None:
         req = (CreateMessageRequest.builder().receive_id_type(id_type)
                .request_body(CreateMessageRequestBody.builder().receive_id(receive_id)
                              .msg_type(msg_type).content(json.dumps(content)).build()).build())
         resp = self.client.im.v1.message.create(req)
         if not resp.success():
             log.error("send failed: %s %s", resp.code, resp.msg)
+        else:
+            self._note(resp, reply_to=reply_to, chat_id=receive_id if id_type == "chat_id" else "")
 
     _TTL_S = 3600
 

@@ -20,6 +20,7 @@ from .core.card import CANCEL_ACT, cancelled_card
 from .core.chats import ChatRegistry
 from .core.dms import INTERNAL, STATUS_NAME, DmsClient
 from .core.lark import Lark
+from .core.sentlog import SentLog
 from .core.outcome import CHOOSE, CONFIRM, DONE, ESCALATE, INVALID, NOOP, TOKEN_HELP, Ctx, Outcome
 from .core.security import RateLimiter, check_access, mask_phone, validate_phone
 from .features.change_phone import ChangePhoneService
@@ -37,7 +38,7 @@ from .features.query import QueryService
 from .features.menu_grant import confirm_card as grant_card
 from .features.status import StatusService
 from .features.status import confirm_card as status_card
-from .router import (MAX_QUERY_TARGETS, CHANGE_PHONE, CREATE, FLEET_SWAP, CHANGE_PHONE_CONFIRM, FLEET, FLEET_MULTI, FLEET_REMOVE, GRANT, HELP_CMD, MENU_CMD, MENU_ITEMS, HELP_LINES, MENU_FORMS, OPTIONAL_FIELDS, QUERY, QUERY_ORG, RESET, UNDO, STATUS,
+from .router import (MAX_QUERY_TARGETS, CHANGE_PHONE, CREATE, FLEET_SWAP, CHANGE_PHONE_CONFIRM, FLEET, FLEET_MULTI, FLEET_REMOVE, GRANT, HELP_CMD, MENU_CMD, MENU_ITEMS, RECALL_MSG, HELP_LINES, MENU_FORMS, OPTIONAL_FIELDS, QUERY, QUERY_ORG, RESET, UNDO, STATUS,
                      UNKNOWN, Route, help_text, route)
 
 log = logging.getLogger(__name__)
@@ -69,6 +70,11 @@ class StaffOpsBot:
         self.undo_store = UndoStore(cfg.audit_db_path)      # snapshots taken before every change (撤回)
         self.status.undo = self.fleet.undo = self.undo_store
         self.undo = UndoService(dms, audit, self.undo_store)
+        self.sentlog = SentLog(cfg.audit_db_path)        # what we sent, for 撤回消息
+        try:
+            self.lark.sentlog = self.sentlog
+        except Exception:  # noqa: BLE001
+            pass
         self.chats = ChatRegistry(cfg.audit_db_path)      # groups the bot is in (open to anyone for cfg.open_features)
         self.change_phone = ChangePhoneService(dms, audit, dry_run=cfg.change_phone.dry_run)
         self.create = CreateService(dms, audit, self.fleet, dry_run=cfg.create.dry_run,
@@ -116,8 +122,10 @@ class StaffOpsBot:
             if msg.message_id in self._seen:
                 return
             self._seen.add(msg.message_id)
-        self._pool.submit(self._handle, Ctx(data.event.sender.sender_id.open_id, msg.chat_id,
-                                            msg.message_id, private=msg.chat_type != "group"), json.loads(msg.content).get("text", ""))
+        sender = data.event.sender.sender_id.open_id
+        self.sentlog.record_inbound(msg.message_id, sender)
+        self._pool.submit(self._handle, Ctx(sender, msg.chat_id, msg.message_id, private=msg.chat_type != "group",
+                                            parent_id=getattr(msg, "parent_id", "") or ""), json.loads(msg.content).get("text", ""))
 
     @staticmethod
     def _age_s(msg) -> float | None:
@@ -151,7 +159,7 @@ class StaffOpsBot:
             on &= (set(c.open_features) - IT_ONLY) | (IT_ONLY if self._it_member(open_id) else set())
             if self._reset_person(open_id):
                 on |= {"reset"} & {k for k, f in (("reset", c.reset),) if f.enabled}
-        return on
+        return on | {"recall_msg"}
 
     def _help(self, open_id: str = "", private: bool = False) -> str:
         return help_text(self._features_on(open_id), private=private and self._sender_allowed(open_id))
@@ -177,12 +185,11 @@ class StaffOpsBot:
             return toast("error", "未知操作")
         if clicker != value.get("requester"):
             return toast("error", "这是别人的菜单，请自己发「菜单」。")
-        fcfg = {"query": self.cfg.query, "fleet": self.cfg.fleet, "fleet_swap": self.cfg.fleet, "undo": self.cfg.fleet,
-                "grant": self.cfg.grant, "reset": self.cfg.reset, "status": self.cfg.status,
-                "change_phone": self.cfg.change_phone, "create": self.cfg.create}[key]
-        denied = self._access(fcfg, chat_id, clicker, _ACT_KEY.get(key, key))
-        if denied or not fcfg.enabled or key not in self._features_on(clicker):
-            return toast("error", denied or "该功能暂未开通，或你没有使用权限。")
+        if key != "recall_msg":
+            fcfg = self._menu_fcfg(key)
+            denied = self._access(fcfg, chat_id, clicker, _ACT_KEY.get(key, key))
+            if denied or not fcfg.enabled or key not in self._features_on(clicker):
+                return toast("error", denied or "该功能暂未开通，或你没有使用权限。")
         if not self.limiter.allow(clicker):
             return toast("error", "操作过于频繁，请稍后再试。")
         label, usage = MENU_ITEMS[key]
@@ -245,6 +252,48 @@ class StaffOpsBot:
         text = " ".join(tpl.format(**vals).split()) if key != "query" else tpl.format(**vals)
         self._pool.submit(self._handle, Ctx(clicker, chat_id, card_msg, private=bool(value.get("private"))), text)
         return toast("info", "已提交，请看下面的回复。")
+
+    RECALL_MAX, RECALL_WINDOW_S = 10, 24 * 3600
+
+    def _recall_messages(self, ctx: Ctx, count: int) -> None:
+        """撤回消息: delete messages THIS BOT sent in this chat (last 24 h, at most 10). Touches nothing in DMS.
+        Owner / allowed people / IT may delete any of them; everyone else only the replies to their own messages."""
+        who = dict(feature="recall_msg", requester=ctx.requester, chat_id=ctx.chat_id, message_id=ctx.message_id)
+        if not self.limiter.allow(ctx.requester):
+            self.audit.log(event="rate_limited", **who)
+            return self.lark.reply(ctx.message_id, "操作过于频繁，请稍后再试。", track=False)
+        admin = self._sender_allowed(ctx.requester) or self._it_member(ctx.requester)
+
+        def mine(row: dict) -> bool:
+            return admin or (bool(row["reply_to"]) and self.sentlog.asker(row["reply_to"]) == ctx.requester)
+
+        since = time.time() - self.RECALL_WINDOW_S
+        if ctx.parent_id:                                           # quoted: exactly that one
+            row = self.sentlog.get(ctx.parent_id)
+            if not row or row["chat_id"] != ctx.chat_id or row["ts"] < since:
+                return self.lark.reply(ctx.message_id, "只能撤回本群里机器人 24 小时内发的消息。你引用的这条不是，或已太久远。", track=False)
+            rows = [row] if mine(row) else []
+        else:
+            n = min(max(count or 1, 1), self.RECALL_MAX)
+            rows = [r for r in self.sentlog.recent(ctx.chat_id, since, 100) if mine(r)][:n]
+        if not rows:
+            self.audit.log(event="denied" if not admin else "none", detail="recall_msg: nothing to recall", **who)
+            return self.lark.reply(ctx.message_id, "没有可以撤回的机器人消息（只能撤回 24 小时内、本群里机器人发的；"
+                                                   "普通成员只能撤回回复自己的那几条）。", track=False)
+        done = 0
+        for r in rows:
+            try:
+                ok = self.lark.recall(r["message_id"])
+            except Exception:  # noqa: BLE001
+                log.exception("recall failed")
+                ok = False
+            if ok:
+                done += 1
+                self.sentlog.forget(r["message_id"])
+        self.audit.log(event="ok" if done else "failed", detail=f"recalled {done}/{len(rows)} bot messages", **who)
+        self.lark.reply(ctx.message_id, (f"已撤回 {done} 条机器人消息。" if done == len(rows) else
+                                         f"撤回了 {done}/{len(rows)} 条，其余飞书不让撤（可能太久或已删除）。")
+                        + "\n（只删消息，没有改动 DMS 数据。）", track=False)
 
     def _menu_fcfg(self, key: str):
         return {"query": self.cfg.query, "fleet": self.cfg.fleet, "fleet_swap": self.cfg.fleet, "undo": self.cfg.fleet,
@@ -392,6 +441,8 @@ class StaffOpsBot:
                 return self._send_card(ctx, self._menu_card(ctx))
             if r.feature == HELP_CMD:
                 return self.lark.reply(ctx.message_id, self._help(ctx.requester, ctx.private))
+            if r.feature == RECALL_MSG:
+                return self._recall_messages(ctx, r.count)
             r = self._reroute(r, ctx)
             fcfg = self._fcfg(r.feature)
             if not fcfg.enabled:
@@ -683,7 +734,7 @@ class StaffOpsBot:
                 for btn in el.get("actions") or []:
                     if isinstance(btn.get("value"), dict):
                         btn["value"]["qid"] = ctx.message_id
-        self.lark.send(ctx.chat_id, "interactive", card)
+        self.lark.send(ctx.chat_id, "interactive", card, reply_to=ctx.message_id)
 
     def _ack(self, out: Outcome, value: dict) -> None:
         """A change that went through: react with the 完成 emoji on the message that asked for it."""

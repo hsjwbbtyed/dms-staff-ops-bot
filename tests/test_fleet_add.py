@@ -668,3 +668,82 @@ def test_query_form_turns_numbers_into_the_query_command_and_usage_buttons_still
     b2.on_card(_form_click({"act": "menu_form", "requester": "ou_1", "key": "undo"}, {"phone": ""}))
     b2._pool.shutdown(wait=True)
     assert seen2 == ["撤回"]
+
+
+# ---------------------------------------------------------------- 撤回消息 (delete the bot's own messages)
+def _recall_bot(tmp_path, allowed=("ou_1",)):
+    cfg = Config(fleet=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=list(allowed),
+                 audit_db_path=str(tmp_path / "r.db"))
+    lark = FakeLark()
+    return StaffOpsBot(cfg, FakeFleetDms().client(), Audit(str(tmp_path / "r.db")), lark), lark
+
+
+def test_router_recall_message_is_not_the_dms_undo():
+    from app.router import RECALL_MSG, UNDO
+    for t, n in (("撤回消息", 0), ("@_user_1 撤回消息 3", 3), ("删除消息", 0), ("撤回 5 条消息", 0), ("recall message 2", 2), ("撤销机器人消息", 0)):
+        r = route(t)
+        assert r and r.feature in (RECALL_MSG, UNDO), t
+        if t != "撤回 5 条消息":
+            assert r.feature == RECALL_MSG and r.count == n, t
+    assert route("撤回").feature == UNDO and route("撤回 7725550001").feature == UNDO
+    assert route("撤销").feature == UNDO
+
+
+def test_recall_last_and_several_messages_in_this_chat_only(tmp_path):
+    b, lark = _recall_bot(tmp_path)
+    for i in range(4):
+        b.sentlog.record_sent(f"om_b{i}", "oc_1")
+    b.sentlog.record_sent("om_other", "oc_2")
+    b._handle(CTX, "@_user_1 撤回消息")
+    assert lark.recalled == ["om_b3"] and "已撤回 1 条" in lark.replies[-1] and "没有改动 DMS" in lark.replies[-1]
+    b._handle(CTX, "@_user_1 撤回消息 2")
+    assert lark.recalled == ["om_b3", "om_b2", "om_b1"]
+    b._handle(CTX, "@_user_1 撤回消息 99")                      # capped at 10, and only what is left in this chat
+    assert lark.recalled[-1] == "om_b0" and "om_other" not in lark.recalled
+    b._handle(CTX, "@_user_1 撤回消息")
+    assert "没有可以撤回" in lark.replies[-1]
+    assert b.sentlog.get("om_b0") is None and b.sentlog.get("om_other")
+
+
+def test_recall_by_quoting_one_message_and_refusals(tmp_path):
+    b, lark = _recall_bot(tmp_path)
+    b.sentlog.record_sent("om_a", "oc_1")
+    b.sentlog.record_sent("om_b", "oc_1")
+    b._handle(Ctx("ou_1", "oc_1", "om_9", parent_id="om_a"), "撤回消息")
+    assert lark.recalled == ["om_a"]                           # exactly the quoted one, om_b stays
+    b._handle(Ctx("ou_1", "oc_1", "om_9", parent_id="om_not_ours"), "撤回消息")
+    assert lark.recalled == ["om_a"] and "不是" in lark.replies[-1]
+    b.sentlog.record_sent("om_x", "oc_2")
+    b._handle(Ctx("ou_1", "oc_1", "om_9", parent_id="om_x"), "撤回消息")     # another chat's message
+    assert lark.recalled == ["om_a"]
+    lark.recall_fails.add("om_b")
+    b._handle(CTX, "@_user_1 撤回消息")
+    assert "0/1" in lark.replies[-1] and b.sentlog.get("om_b")  # Lark refused: stays on record
+    assert "recall_msg" in [r[0] for r in sqlite3.connect(tmp_path / "r.db").execute("select feature from audit")]
+
+
+def test_ordinary_people_may_only_recall_replies_to_their_own_messages(tmp_path):
+    b, lark = _recall_bot(tmp_path, allowed=["ou_admin"])
+    b.sentlog.record_inbound("om_q1", "ou_1")
+    b.sentlog.record_inbound("om_q2", "ou_2")
+    b.sentlog.record_sent("om_r1", "oc_1", reply_to="om_q1")
+    b.sentlog.record_sent("om_r2", "oc_1", reply_to="om_q2")
+    b.sentlog.record_sent("om_card", "oc_1")                   # no known asker: admins only
+    b._handle(Ctx("ou_1", "oc_1", "om_9"), "撤回消息 5")
+    assert lark.recalled == ["om_r1"]
+    b._handle(Ctx("ou_1", "oc_1", "om_9", parent_id="om_r2"), "撤回消息")   # somebody else's answer
+    assert lark.recalled == ["om_r1"] and "没有可以撤回" in lark.replies[-1]
+    b._handle(Ctx("ou_admin", "oc_1", "om_10"), "撤回消息 5")
+    assert set(lark.recalled) == {"om_r1", "om_r2", "om_card"}
+
+
+def test_recall_is_listed_in_the_menu_and_help_and_the_dms_undo_still_works(tmp_path):
+    b, lark = _recall_bot(tmp_path)
+    b._handle(CTX, "@_user_1 菜单")
+    labels = [e["actions"][0]["text"]["content"] for e in lark.sent[0][1]["elements"] if e["tag"] == "action"]
+    assert any("撤回机器人发的消息" in x for x in labels) and any("撤回上一步修改" in x for x in labels)
+    btn = next(e["actions"][0] for e in lark.sent[0][1]["elements"] if e["tag"] == "action" and "机器人发的消息" in e["actions"][0]["text"]["content"])
+    assert "用法已发" in b.on_card(_click(btn["value"])).toast.content
+    b._pool.shutdown(wait=True)
+    assert "撤回消息" in lark.replies[-1] and "只删消息" in lark.replies[-1]
+    assert "撤回消息" in b._help("ou_1") and "撤回：撤回" in b._help("ou_1")

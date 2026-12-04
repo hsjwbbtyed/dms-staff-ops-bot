@@ -23,6 +23,7 @@ class Ctx:
     chat_id: str
     message_id: str
     private: bool = False   # sent in a private chat (DM) with the bot
+    parent_id: str = ""     # the message this one quotes / replies to ("" = none)
 
 
 TOKEN_HELP = (

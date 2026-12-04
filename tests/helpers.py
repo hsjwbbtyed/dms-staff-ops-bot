@@ -96,10 +96,16 @@ class FakeLark:
     def __init__(self, employee_no="E100"):
         self.replies, self.reactions, self.sent, self.owner, self._eno = [], [], [], [], employee_no
         self.domain = None
+        self.recalled, self.recall_fails = [], set()
 
-    def reply(self, message_id, text): self.replies.append(text)
+    def reply(self, message_id, text, track=True): self.replies.append(text)
+    def recall(self, message_id):
+        if message_id in self.recall_fails:
+            return False
+        self.recalled.append(message_id)
+        return True
     def react(self, message_id): self.reactions.append(message_id)
-    def send(self, receive_id, msg_type, content, id_type="chat_id"): self.sent.append((msg_type, content))
+    def send(self, receive_id, msg_type, content, id_type="chat_id", reply_to=""): self.sent.append((msg_type, content))
     def dm_owner(self, text): self.owner.append(text)
     def bot_open_id(self): return "ou_bot"
     def group_chats(self): return dict(getattr(self, "_groups", {}))
