@@ -173,6 +173,9 @@ class StaffOpsBot:
                     "tag": "button", "type": "primary" if k == "query" else "default",
                     "text": {"tag": "plain_text", "content": label},
                     "value": {"act": "menu_pick", "requester": ctx.requester, "key": k, "private": ctx.private}}]})
+        els.append({"tag": "action", "actions": [{
+            "tag": "button", "type": "default", "text": {"tag": "plain_text", "content": "📖 查看全部指令（文字版）"},
+            "value": {"act": "menu_pick", "requester": ctx.requester, "key": "help", "private": ctx.private}}]})
         els.append({"tag": "note", "elements": [{"tag": "plain_text", "content":
                     "点按钮只显示用法，不会修改任何数据；真正修改前都会先弹确认卡。发「帮助」或 help、/h 看完整说明。"}]})
         return {"config": {"wide_screen_mode": True},
@@ -181,10 +184,15 @@ class StaffOpsBot:
 
     def _on_menu_pick(self, value: dict, clicker: str, chat_id: str, card_msg: str, toast) -> P2CardActionTriggerResponse:
         key = value.get("key")
-        if key not in MENU_ITEMS:
+        if key not in MENU_ITEMS and key != "help":
             return toast("error", "未知操作")
         if clicker != value.get("requester"):
             return toast("error", "这是别人的菜单，请自己发「菜单」。")
+        if key == "help":                                   # the full typed-command list, same text as 帮助
+            if not self.limiter.allow(clicker):
+                return toast("error", "操作过于频繁，请稍后再试。")
+            self._pool.submit(self._safe_reply, card_msg, self._help(clicker, bool(value.get("private"))))
+            return toast("info", "完整指令清单已发到对话里。")
         if key not in ("recall_msg", "reset"):              # reset: anybody may open it; the command itself decides / routes
             fcfg = self._menu_fcfg(key)
             denied = self._access(fcfg, chat_id, clicker, _ACT_KEY.get(key, key))

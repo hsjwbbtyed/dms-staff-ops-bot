@@ -747,3 +747,16 @@ def test_recall_is_listed_in_the_menu_and_help_and_the_dms_undo_still_works(tmp_
     b._pool.shutdown(wait=True)
     assert "撤回消息" in lark.replies[-1] and "只删消息" in lark.replies[-1]
     assert "撤回消息" in b._help("ou_1") and "撤回：撤回" in b._help("ou_1")
+
+
+def test_menu_keeps_the_typed_command_list_one_click_away(tmp_path):
+    b, lark = _bot(tmp_path, FakeFleetDms(), allowed=["ou_1"])
+    b._handle(CTX, "@_user_1 菜单")
+    btn = _menu_btn(lark, "全部指令")
+    assert "完整指令清单" in b.on_card(_click(btn["value"])).toast.content
+    assert b.on_card(_click(btn["value"], who="ou_evil")).toast.content.startswith("这是别人的菜单")
+    b._pool.shutdown(wait=True)
+    assert lark.replies == [b._help("ou_1")] and "查 / 查询 / query" in lark.replies[0]
+    b2, lark2 = _bot(tmp_path, FakeFleetDms(), allowed=["ou_1"])
+    b2._handle(CTX, "@_user_1 帮助")                      # and 帮助 / help still print the same list
+    assert lark2.replies == [b2._help("ou_1")]
