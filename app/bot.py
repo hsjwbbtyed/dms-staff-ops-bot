@@ -261,7 +261,12 @@ class StaffOpsBot:
                 return toast("error", f"请选择「{label}」。")
             if not raw and name not in opt:
                 return toast("error", f"请填写「{label}」。")
-            vals[name] = "\n".join(raw.replace("，", " ").replace(",", " ").split()) if key == "query" else " ".join(raw.split())
+            if key == "query":
+                vals[name] = "\n".join(raw.replace("，", " ").replace(",", " ").split())
+            elif name == "phones":                              # 手机号/工号: spaces, commas or 、 between them
+                vals[name] = " ".join(raw.replace("，", " ").replace(",", " ").replace("、", " ").split())
+            else:
+                vals[name] = " ".join(raw.split())
         if not self.limiter.allow(clicker):
             return toast("error", "操作过于频繁，请稍后再试。")
         text = " ".join(tpl.format(**vals).split()) if key != "query" else tpl.format(**vals)

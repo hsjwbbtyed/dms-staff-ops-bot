@@ -489,3 +489,26 @@ def test_choice_card_respects_access_and_gone_menus_and_big_lists_stay_text(tmp_
     assert out.kind == NOTFOUND and plan is None
     out, plan = s.prepare("", "集包", CTX, phones=("7725550002",))
     assert out.kind == INVALID and len(out.options) == 2 and "没有授权" in out.text
+
+
+def test_grant_and_create_menu_buttons_open_forms_that_run_the_normal_commands(tmp_path):
+    from types import SimpleNamespace as NS
+    fake = FakeMenuDms()
+    cfg = Config(grant=FeatureCfg(True, False, ["oc_1"], []), create=FeatureCfg(True, False, ["oc_1"], []),
+                 bot_allowed_open_ids=["ou_1"])
+    lark = FakeLark()
+    b = StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "f.db")), lark)
+    seen = []
+    b._handle = lambda ctx, text: seen.append(text)
+    for key, form, want in (
+            ("grant", {"phones": "7725550001，7725550002、700001", "menu": " 路区集包 "}, "加权限 7725550001 7725550002 700001 路区集包"),
+            ("create", {"org": "TAL-AMG", "post": "DSP Sorter", "dept": "NE Team", "phones": "7725550001, 7725550002",
+                        "email": "a@gmail.com"}, "创建 TAL-AMG DSP Sorter NE Team 7725550001 7725550002 a@gmail.com")):
+        v = {"act": "menu_form", "requester": "ou_1", "key": key, "private": True}
+        assert b.on_card(NS(event=NS(action=NS(value=v, form_value=form), operator=NS(open_id="ou_1"),
+                                     context=NS(open_chat_id="oc_1", open_message_id="c")))).toast.type == "info"
+        b._pool.shutdown(wait=True)
+        b._pool = __import__("concurrent.futures").futures.ThreadPoolExecutor(max_workers=2)
+        assert seen[-1] == want
+    from app.router import MENU_FORMS
+    assert {"grant", "create"} <= set(MENU_FORMS)
