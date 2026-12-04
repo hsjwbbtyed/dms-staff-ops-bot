@@ -35,7 +35,7 @@ from .features.query import QueryService
 from .features.menu_grant import confirm_card as grant_card
 from .features.status import StatusService
 from .features.status import confirm_card as status_card
-from .router import (CHANGE_PHONE, CHANGE_PHONE_CONFIRM, FLEET, FLEET_MULTI, FLEET_REMOVE, GRANT, HELP_CMD, QUERY, QUERY_ORG, RESET, UNDO, STATUS,
+from .router import (MAX_QUERY_TARGETS, CHANGE_PHONE, CHANGE_PHONE_CONFIRM, FLEET, FLEET_MULTI, FLEET_REMOVE, GRANT, HELP_CMD, QUERY, QUERY_ORG, RESET, UNDO, STATUS,
                      UNKNOWN, Route, help_text, route)
 
 log = logging.getLogger(__name__)
@@ -284,6 +284,8 @@ class StaffOpsBot:
                 self.audit.log(feature=r.feature, event="ok", requester=ctx.requester, chat_id=ctx.chat_id,
                                message_id=ctx.message_id, detail=" ".join(r.words)[:80])
                 return self.lark.reply(ctx.message_id, self.fleet.org_exists(r.words))
+            if r.feature == QUERY and len(r.targets) > 1:
+                return self._query_many(r, ctx)
             if r.feature == QUERY:
                 out, card = self.query.run(r.phone, ctx, r.job)
                 if card:
@@ -363,6 +365,25 @@ class StaffOpsBot:
                 self.lark.reply(ctx.message_id, "机器人处理这条消息时出错了，已通知管理员，没有做任何修改。请稍后再试。")
             except Exception:  # noqa: BLE001 - the user notice is best effort
                 log.exception("could not tell the requester about the error")
+
+    def _query_many(self, r: Route, ctx: Ctx) -> None:
+        """One lookup per line of the message: a card for each person found, one summary for the numbers that failed."""
+        if len(r.targets) > MAX_QUERY_TARGETS:
+            return self.lark.reply(ctx.message_id, f"一次最多查 {MAX_QUERY_TARGETS} 个号码，你发了 {len(r.targets)} 个，请分批。")
+        failed, found = [], 0
+        for phone, job in r.targets:
+            out, card = self.query.run(phone, ctx, job)
+            if card:
+                found += 1
+                self._send_card(ctx, card)
+            elif out.kind == ESCALATE:                       # DMS trouble: no point asking nine more times
+                return self._deliver(out, ctx, r, what="查询")
+            else:
+                failed.append(f"· {job or phone}：{out.text}")
+        if found:
+            self.lark.react(ctx.message_id)
+        summary = f"共 {len(r.targets)} 个号码，查到 {found} 个。" + ("\n没查到 / 有问题的：\n" + "\n".join(failed) if failed else "")
+        self.lark.reply(ctx.message_id, summary)
 
     def _reroute(self, r: Route, ctx: Ctx | None = None) -> Route:
         """`加权限 <手机号> <组织> <岗位>` means roles, not menus: with phone numbers and no menu system named,

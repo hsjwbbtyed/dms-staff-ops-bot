@@ -85,12 +85,13 @@ class Route:
     words: tuple[str, ...] = ()   # fleet_add: the non-phone words (organisation name and post, any order)
     ops: tuple[tuple[str, tuple[str, ...]], ...] = ()   # fleet_multi: (("add"|"remove", post words), ...) in written order
     new_phone: str | None = None  # change_phone: raw digits of the new number
+    targets: tuple[tuple[str | None, str], ...] = ()   # query: several (phone, employee number) pairs, one per line
     job: str = ""                 # reset: an internal employee's 员工工号 (no phone given); query: an employee number
     captcha: str = ""             # change_phone_confirm: the SMS code the requester typed back
 
 
 HELP_LINES = {          # the bot lists only the features that are switched on (and, for 加权限, only in a private chat)
-    "query": "· 查询：查 / 查询 / query / select / search / find / lookup <手机号>，看这个人的站点、岗位和权限（也可以写 6 位员工号，如 查 700001）\n"
+    "query": "· 查询：查 / 查询 / query / select / search / find / lookup <手机号>，看这个人的站点、岗位和权限（也可以写 6 位员工号，如 查 700001；换行写多个号码可一次查多人，最多 10 个）\n"
              "· 查车队：查车队 / check fleet <名称>（也可写 是否存在 / exists），看这个组织/车队在不在 DMS",
     "fleet": "· 添加岗位：添加 / 新增 / 加入 / add / assign / append <手机号> <组织或车队> <岗位>\n"
              "· 移除岗位：移除 / 移出 / 删除 / 去掉 / remove / delete / del / drop / revoke <手机号> <组织或车队> <岗位>\n"
@@ -205,6 +206,31 @@ def _squash(s: str) -> str:
     return _SPACED_PHONE.sub(lambda m: m.group(0) if m.group(0).isdigit() else m.group(1) + m.group(2) + m.group(3), s)
 
 
+MAX_QUERY_TARGETS = 10
+
+
+def _line_target(line: str) -> tuple[str | None, str] | None:
+    """One line of a multi-query: a phone number (any length >= 6), or a 6-digit / GL employee number. None = no number."""
+    line = _squash(line)
+    phone = extract_phone_digits(line)
+    if phone is None:
+        return None
+    job = ""
+    if len(re.sub(r"\D", "", phone)) not in (10, 11):
+        job = next((w for w in re.split(r"[\s,，、;；]+", line) if re.fullmatch(r"gl\d{4,9}|\d{6}", w, re.I)), "").upper()
+    return phone, job
+
+
+def _multi_targets(text: str) -> tuple[tuple[str | None, str], ...]:
+    """Every line that carries a number, in order, de-duplicated. Only meaningful when the text has several lines."""
+    out: dict[tuple, None] = {}
+    for line in re.split(r"[\r\n]+", strip_mentions(text)):
+        tg = _line_target(line) if line.strip() else None
+        if tg:
+            out.setdefault(tg)
+    return tuple(out)
+
+
 def route(text: str) -> Route | None:
     text = _MAILTO.sub(r"\1", text)
     m = _EMAIL.search(text)
@@ -297,8 +323,16 @@ def route(text: str) -> Route | None:
     if not reset and not left and not active and _QUERY_WORD.search(t):
         if _MASKED.search(t):                                        # a masked number is not a phone number
             return Route(QUERY, None)
+        many = _multi_targets(text) if re.search(r"[\r\n]", text) else ()
+        if len(many) > 1:                                            # "查\n<号码>\n<号码>": one lookup per line
+            return Route(QUERY, many[0][0], job=many[0][1], targets=many)
         job = ""
         if phone is None or len(re.sub(r"\D", "", phone)) not in (10, 11):
             job = next((w for w in re.split(r"[\s,，、;；]+", t) if re.fullmatch(r"gl\d{4,9}|\d{6}", w, re.I)), "").upper()
         return Route(QUERY, phone, job=job)                          # "查 700001" = employee number (phone is the fallback)
+    if not (reset or left or active) and re.search(r"[\r\n]", text):      # nothing but numbers, one per line = look them up
+        lines = [l for l in re.split(r"[\r\n]+", strip_mentions(text)) if l.strip()]
+        many = _multi_targets(text)
+        if len(many) > 1 and len(many) == len(lines) and all(re.fullmatch(r"[\s\d()+\-.GLgl]+", l) for l in lines):
+            return Route(QUERY, many[0][0], job=many[0][1], targets=many)
     return None

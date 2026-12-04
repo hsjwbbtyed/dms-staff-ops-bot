@@ -84,3 +84,37 @@ def test_query_by_employee_number_six_digits_without_gl(tmp_path):
     assert ("job", "GL700001") in calls and ("job", "700001") in calls and ("ext", "700001") in calls
     out, card = svc.run(None, Ctx("ou_1", "oc_1", "om_1"), "123456")
     assert out.kind == NOTFOUND and "员工号 123456" in out.text and card is None
+
+
+def test_query_several_numbers_one_per_line(tmp_path):
+    from app.core.outcome import DONE, NOTFOUND, Outcome
+    from app.router import QUERY, route
+    from tests.test_bot import bot
+    from tests.helpers import FakeDms
+
+    for text in ("@_user_1 查\n7725550001\n7725550002", "@_user_1 查 7725550001\n(772) 555-0002\n", "@_user_1 7725550001\n7725550002",
+                 "@_user_1 查询\r\n7725550001\r\n7725550002\r\n7725550001"):
+        r = route(text)
+        assert r and r.feature == QUERY and r.targets == (("7725550001", ""), ("7725550002", "")), text
+    r = route("@_user_1 查\n700001\n7725550002")                                  # an employee number and a phone
+    assert r.targets == (("700001", "700001"), ("7725550002", ""))
+    assert route("@_user_1 查 7725550001").targets == ()                           # one line is the old single lookup
+    assert route("@_user_1 离职\n7725550001\n7725550002") is None or route("@_user_1 离职\n7725550001\n7725550002").feature != QUERY
+
+    b, lark = bot(tmp_path, FakeDms())
+    seen = []
+
+    def fake_run(phone, ctx, job=""):
+        seen.append((phone, job))
+        return (Outcome(DONE, "ok"), {"elements": [{"text": {"content": phone}}]}) if phone != "7725550002" \
+            else (Outcome(NOTFOUND, "查不到"), None)
+    b.query.run = fake_run
+    b._query_many(route("@_user_1 查\n7725550001\n7725550002\n7725550003"), type("C", (), {"chat_id": "oc_1", "message_id": "om_1", "requester": "ou_1"})())
+    assert seen == [("7725550001", ""), ("7725550002", ""), ("7725550003", "")]
+    assert len([m for m in lark.sent if m[0] == "interactive"]) == 2                 # a card per person found
+    assert "查到 2 个" in lark.replies[-1] and "7725550002" in lark.replies[-1] and lark.reactions == ["om_1"]
+
+    many = route("@_user_1 查\n" + "\n".join(f"77255500{i:02d}" for i in range(11)))
+    lark.replies.clear()
+    b._query_many(many, type("C", (), {"chat_id": "oc_1", "message_id": "om_2", "requester": "ou_1"})())
+    assert "最多查 10" in lark.replies[-1] and len(seen) == 3                        # nothing looked up when over the cap
