@@ -262,7 +262,7 @@ class StaffOpsBot:
     def _forward_reset(self, ctx: Ctx, text: str, denied: str) -> None:
         """Someone who may not reset passwords asked anyway: tell the owner (DM) who/where/what, and tell the asker that
         it was handed over. Nothing is executed. Rate-limited per person so it cannot be used to spam the owner."""
-        who = dict(feature="reset", requester=ctx.requester, chat_id=ctx.chat_id, message_id=ctx.message_id)
+        who = dict(feature=RESET, requester=ctx.requester, chat_id=ctx.chat_id, message_id=ctx.message_id)
         if not self.cfg.owner_open_id:
             return self.lark.reply(ctx.message_id, denied)
         if not self.limiter.allow(ctx.requester):
