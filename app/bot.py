@@ -37,7 +37,7 @@ from .features.query import QueryService
 from .features.menu_grant import confirm_card as grant_card
 from .features.status import StatusService
 from .features.status import confirm_card as status_card
-from .router import (MAX_QUERY_TARGETS, CHANGE_PHONE, CREATE, FLEET_SWAP, CHANGE_PHONE_CONFIRM, FLEET, FLEET_MULTI, FLEET_REMOVE, GRANT, HELP_CMD, MENU_CMD, MENU_ITEMS, HELP_LINES, QUERY, QUERY_ORG, RESET, UNDO, STATUS,
+from .router import (MAX_QUERY_TARGETS, CHANGE_PHONE, CREATE, FLEET_SWAP, CHANGE_PHONE_CONFIRM, FLEET, FLEET_MULTI, FLEET_REMOVE, GRANT, HELP_CMD, MENU_CMD, MENU_ITEMS, HELP_LINES, MENU_FORMS, OPTIONAL_FIELDS, QUERY, QUERY_ORG, RESET, UNDO, STATUS,
                      UNKNOWN, Route, help_text, route)
 
 log = logging.getLogger(__name__)
@@ -164,7 +164,7 @@ class StaffOpsBot:
                 els.append({"tag": "action", "actions": [{
                     "tag": "button", "type": "primary" if k == "query" else "default",
                     "text": {"tag": "plain_text", "content": label},
-                    "value": {"act": "menu_pick", "requester": ctx.requester, "key": k}}]})
+                    "value": {"act": "menu_pick", "requester": ctx.requester, "key": k, "private": ctx.private}}]})
         els.append({"tag": "note", "elements": [{"tag": "plain_text", "content":
                     "点按钮只显示用法，不会修改任何数据；真正修改前都会先弹确认卡。发「帮助」看完整说明。"}]})
         return {"config": {"wide_screen_mode": True},
@@ -186,8 +186,70 @@ class StaffOpsBot:
         if not self.limiter.allow(clicker):
             return toast("error", "操作过于频繁，请稍后再试。")
         label, usage = MENU_ITEMS[key]
+        if key in MENU_FORMS:                              # a form to fill in; the typed command stays available
+            self._pool.submit(self._send_form, chat_id, card_msg, clicker, key, bool(value.get("private")))
+            return toast("info", "请在下面的卡片里填写。")
         self._pool.submit(self._safe_reply, card_msg, f"【{label}】\n{HELP_LINES.get(key, '')}\n\n发给我：@我 + 上面任一写法（< > 里换成真实内容）。常用写法：\n{usage}")
         return toast("info", "用法已发到对话里。")
+
+    def _send_form(self, chat_id: str, card_msg: str, requester: str, key: str, private: bool) -> None:
+        title, fields, _tpl = MENU_FORMS[key]
+        opt = OPTIONAL_FIELDS.get(key, set())
+        els = []
+        for name, label, hint in fields:
+            lab = {"tag": "plain_text", "content": label}
+            if isinstance(hint, tuple):
+                els.append({"tag": "select_static", "name": name, "required": True,
+                            "placeholder": {"tag": "plain_text", "content": label}, "initial_option": hint[0],
+                            "options": [{"text": {"tag": "plain_text", "content": o}, "value": o} for o in hint]})
+            else:
+                els.append({"tag": "input", "name": name, "required": name not in opt, "label": lab, "label_position": "top",
+                            "placeholder": {"tag": "plain_text", "content": hint or label}, "max_length": 200})
+        els.append({"tag": "button", "name": "submit", "action_type": "form_submit", "type": "primary",
+                    "text": {"tag": "plain_text", "content": "提交"},
+                    "value": {"act": "menu_form", "requester": requester, "key": key, "private": private}})
+        typed = HELP_LINES.get(key, "").split("\n")[0]
+        card = {"config": {"wide_screen_mode": True},
+                "header": {"title": {"tag": "plain_text", "content": title}, "template": "blue"},
+                "elements": [{"tag": "form", "name": "f", "elements": els},
+                             {"tag": "note", "elements": [{"tag": "plain_text", "content":
+                              "提交后机器人会先核对，需要确认的会再弹确认卡，你确认后才会真正修改。"
+                              + (f"\n熟悉的话也可以直接发指令：{typed.lstrip('· ')}" if typed else "")}]}]}
+        try:
+            self.lark.send(chat_id, "interactive", card)
+        except Exception:  # noqa: BLE001
+            log.exception("menu form failed")
+
+    def _on_menu_form(self, value: dict, form: dict, clicker: str, chat_id: str, card_msg: str, toast) -> P2CardActionTriggerResponse:
+        key = value.get("key")
+        if key not in MENU_FORMS:
+            return toast("error", "未知操作")
+        if clicker != value.get("requester"):
+            return toast("error", "只有发起人本人可以提交。")
+        fcfg = self._menu_fcfg(key)
+        denied = self._access(fcfg, chat_id, clicker, _ACT_KEY.get(key, key))
+        if denied or not fcfg.enabled or key not in self._features_on(clicker):
+            return toast("error", denied or "该功能暂未开通，或你没有使用权限。")
+        _title, fields, tpl = MENU_FORMS[key]
+        opt = OPTIONAL_FIELDS.get(key, set())
+        vals: dict[str, str] = {}
+        for name, label, hint in fields:
+            raw = str((form or {}).get(name) or "").strip()
+            if isinstance(hint, tuple) and raw not in hint:
+                return toast("error", f"请选择「{label}」。")
+            if not raw and name not in opt:
+                return toast("error", f"请填写「{label}」。")
+            vals[name] = "\n".join(raw.replace("，", " ").replace(",", " ").split()) if key == "query" else " ".join(raw.split())
+        if not self.limiter.allow(clicker):
+            return toast("error", "操作过于频繁，请稍后再试。")
+        text = " ".join(tpl.format(**vals).split()) if key != "query" else tpl.format(**vals)
+        self._pool.submit(self._handle, Ctx(clicker, chat_id, card_msg, private=bool(value.get("private"))), text)
+        return toast("info", "已提交，请看下面的回复。")
+
+    def _menu_fcfg(self, key: str):
+        return {"query": self.cfg.query, "fleet": self.cfg.fleet, "fleet_swap": self.cfg.fleet, "undo": self.cfg.fleet,
+                "grant": self.cfg.grant, "reset": self.cfg.reset, "status": self.cfg.status,
+                "change_phone": self.cfg.change_phone, "create": self.cfg.create}[key]
 
     def _safe_reply(self, message_id: str, text: str) -> None:
         try:
@@ -534,6 +596,8 @@ class StaffOpsBot:
             return self._on_cancel(value, clicker, chat_id, card_msg, toast)
         if act == "menu_pick":
             return self._on_menu_pick(value, clicker, chat_id, card_msg, toast)
+        if act == "menu_form":
+            return self._on_menu_form(value, getattr(ev.action, "form_value", None) or {}, clicker, chat_id, card_msg, toast)
         if act == "undo_open":
             return self._on_undo_open(value, clicker, chat_id, card_msg, toast)
         if act not in ("reset", "grant", "fleet", "fleet_rm", "fleet_multi", "fleet_swap", "status", "undo", "create"):

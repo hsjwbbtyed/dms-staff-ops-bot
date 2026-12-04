@@ -141,6 +141,22 @@ MENU_ITEMS = {
     "change_phone": ("改司机手机号", "改手机号 <旧号> <新号>\n之后回复：验证码 <码>"),
     "undo": ("撤回上一步修改", "撤回 [<手机号>]\n可连续撤回"),
 }
+# 功能菜单里的填表卡片: key -> (title, fields, command template). A field is (name, label, placeholder) or, for a
+# drop-down, (name, label, ("选项1", "选项2")). The submitted text goes through route() like a typed command, so every
+# check (who may, the confirm card, the audit) is the same as for the command.
+MENU_FORMS = {
+    "query": ("查询某人", [("id", "手机号或员工号", "多个号码用空格隔开，最多 10 个")], "查 {id}"),
+    "fleet": ("添加 / 移除岗位", [("op", "要做什么", ("添加", "移除")), ("phone", "手机号", "司机的手机号"),
+                              ("org", "组织或车队", "如 LDJ-M88"), ("post", "岗位", "如 Driver")], "{op} {phone} {org} {post}"),
+    "fleet_swap": ("换车队（岗位不变）", [("phone", "手机号", "司机的手机号"), ("new", "新车队", "只写新车队，原车队自动识别")],
+                   "换车队 {phone} {new}"),
+    "status": ("离职 / 复职", [("op", "要做什么", ("离职", "复职")), ("phone", "手机号", "员工手机号")], "{op} {phone}"),
+    "reset": ("重置密码", [("phone", "手机号", "员工手机号"), ("email", "接收新密码的邮箱", "gmail / outlook 等外部邮箱")],
+              "重置 {phone} {email}"),
+    "change_phone": ("改司机手机号", [("old", "旧手机号", ""), ("new", "新手机号", "")], "改手机号 旧 {old} 新 {new}"),
+    "undo": ("撤回上一步修改", [("phone", "手机号（不填 = 撤回我自己的上一步）", "可不填")], "撤回 {phone}"),
+}
+OPTIONAL_FIELDS = {"undo": {"phone"}}
 UNKNOWN = "没看懂这条指令。发「帮助」查看用法。"
 
 

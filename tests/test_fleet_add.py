@@ -610,25 +610,61 @@ def test_menu_for_an_outsider_shows_only_open_features(tmp_path):
     assert b.on_card(_click(forged, who="ou_x")).toast.type == "error" and lark.replies == []
 
 
-def test_menu_click_shows_usage_only_for_the_requester_and_writes_nothing(tmp_path):
-    fake = FakeFleetDms()
+def _form_click(value, form, who="ou_1", chat="oc_1", card="cardF"):
+    return NS(event=NS(action=NS(value=value, form_value=form), operator=NS(open_id=who),
+                       context=NS(open_chat_id=chat, open_message_id=card)))
+
+
+def _menu_btn(lark, word):
+    return next(e["actions"][0] for e in lark.sent[0][1]["elements"] if e["tag"] == "action" and word in e["actions"][0]["text"]["content"])
+
+
+def test_menu_button_opens_a_form_and_the_submit_runs_the_normal_flow(tmp_path):
+    fake = _swap_fake()
     b, lark = _bot(tmp_path, fake, allowed=["ou_1"])
     b._handle(CTX, "@_user_1 菜单")
-    btn = next(e["actions"][0] for e in lark.sent[0][1]["elements"] if e["tag"] == "action" and "换车队" in e["actions"][0]["text"]["content"])
+    btn = _menu_btn(lark, "换车队")
     assert btn["value"]["act"] == "menu_pick"
     assert b.on_card(_click(btn["value"], who="ou_evil")).toast.content.startswith("这是别人的菜单")
-    assert "用法已发" in b.on_card(_click(btn["value"])).toast.content
+    assert "填写" in b.on_card(_click(btn["value"])).toast.content
     b._pool.shutdown(wait=True)
-    assert fake.updates == [] and any("换车队 / 转车队 / transfer <手机号> <新车队>" in str(x) and "常用写法" in str(x) for x in lark.replies)
-    lark3 = FakeLark()
-    b3 = StaffOpsBot(Config(fleet=FeatureCfg(True, False, ["oc_1"], []), query=FeatureCfg(True, False, ["oc_1"], []),
-                            bot_allowed_open_ids=["ou_1"]), fake.client(), Audit(str(tmp_path / "q.db")), lark3)
-    b3._handle(CTX, "@_user_1 菜单")
-    q = next(e["actions"][0] for e in lark3.sent[0][1]["elements"] if e["tag"] == "action" and "查询" in e["actions"][0]["text"]["content"])
-    assert b3.on_card(_click(q["value"])).toast.type == "info", "query button"
-    b3._pool.shutdown(wait=True)
-    assert "查 / 查询 / query / select / search / find / lookup <手机号>" in lark3.replies[0]     # every synonym, as in 帮助
-    b2, _ = _bot(tmp_path, fake, allowed=["ou_1"])
+    form_card = lark.sent[1][1]
+    form = form_card["elements"][0]
+    assert form["tag"] == "form" and [e["name"] for e in form["elements"][:-1]] == ["phone", "new"]
+    assert "换车队 / 转车队" in str(form_card["elements"][1])                       # the typed command is still advertised
+    submit = form["elements"][-1]
+    assert submit["action_type"] == "form_submit" and submit["value"]["act"] == "menu_form"
+    b2, lark2 = _bot(tmp_path, fake, allowed=["ou_1"])
+    v = submit["value"]
+    assert b2.on_card(_form_click(v, {"phone": "7725550001", "new": ""})).toast.content == "请填写「新车队」。"
+    assert b2.on_card(_form_click(v, {"phone": "7725550001", "new": "LDJ-M88"}, who="ou_evil")).toast.content.startswith("只有发起人")
+    assert "已提交" in b2.on_card(_form_click(v, {"phone": "7725550001", "new": "LDJ-M88"})).toast.content
+    b2._pool.shutdown(wait=True)
+    (_t, card), = lark2.sent                                                      # the usual 换车队 confirm card, nothing written yet
+    assert card["header"]["title"]["content"] == "换车队" and fake.updates == []
+    # a feature that is off, an unknown key, and an outsider
     r = b2.on_card(_click({"act": "menu_pick", "requester": "ou_1", "key": "reset"}))
-    assert r.toast.type == "error" and "用法已发" not in r.toast.content           # reset is not switched on for this chat
+    assert r.toast.type == "error"
     assert b2.on_card(_click({"act": "menu_pick", "requester": "ou_1", "key": "nope"})).toast.content == "未知操作"
+    b3, _ = _bot(tmp_path, fake, allowed=["ou_ok"])
+    assert b3.on_card(_form_click(v, {"phone": "7725550001", "new": "LDJ-M88"})).toast.type == "error"
+
+
+def test_query_form_turns_numbers_into_the_query_command_and_usage_buttons_still_show_all_words(tmp_path):
+    b = StaffOpsBot(Config(fleet=FeatureCfg(True, False, ["oc_1"], []), query=FeatureCfg(True, False, ["oc_1"], []),
+                           bot_allowed_open_ids=["ou_1"]), FakeFleetDms().client(), Audit(str(tmp_path / "q.db")), FakeLark())
+    seen = []
+    b._handle = lambda ctx, text: seen.append((ctx, text))
+    v = {"act": "menu_form", "requester": "ou_1", "key": "query", "private": True}
+    assert "已提交" in b.on_card(_form_click(v, {"id": " 7725550001，700001 "})).toast.content
+    b._pool.shutdown(wait=True)
+    (ctx, text), = seen
+    assert text == "查 7725550001\n700001" and ctx.requester == "ou_1" and ctx.private
+    assert b.on_card(_form_click(v, {"id": ""})).toast.content == "请填写「手机号或员工号」。"
+    # "撤回": the number is optional; create / grant keep the usage text
+    b2, lark2 = _bot(tmp_path, FakeFleetDms(), allowed=["ou_1"])
+    seen2 = []
+    b2._handle = lambda ctx, text: seen2.append(text)
+    b2.on_card(_form_click({"act": "menu_form", "requester": "ou_1", "key": "undo"}, {"phone": ""}))
+    b2._pool.shutdown(wait=True)
+    assert seen2 == ["撤回"]
