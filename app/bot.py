@@ -271,7 +271,17 @@ class StaffOpsBot:
         if not self.limiter.allow(clicker):
             return toast("error", "操作过于频繁，请稍后再试。")
         text = " ".join(tpl.format(**vals).split()) if key != "query" else tpl.format(**vals)
-        self._pool.submit(self._handle, Ctx(clicker, chat_id, card_msg, private=bool(value.get("private"))), text)
+        ctx = Ctx(clicker, chat_id, card_msg, private=bool(value.get("private")))
+        if key == "query":                      # words without a number (BPT-KRV) are 车队名称: "does this fleet exist?"
+            toks = vals["id"].split()
+            fleets = [w for w in toks if len(re.sub(r"\D", "", w)) < 5 and not re.fullmatch(r"(?i)gl\d{4,9}", w)]
+            if fleets:
+                nums = [w for w in toks if w not in fleets]
+                texts = ([f"查 {' '.join(nums)}"] if nums else []) + [f"查车队 {' '.join(fleets)}"]
+                for t in texts:
+                    self._pool.submit(self._handle, ctx, t)
+                return toast("info", "已提交，请看下面的回复。")
+        self._pool.submit(self._handle, ctx, text)
         return toast("info", "已提交，请看下面的回复。")
 
     def _forward_reset(self, ctx: Ctx, text: str, denied: str) -> None:

@@ -657,10 +657,12 @@ def test_query_form_turns_numbers_into_the_query_command_and_usage_buttons_still
     b._handle = lambda ctx, text: seen.append((ctx, text))
     v = {"act": "menu_form", "requester": "ou_1", "key": "query", "private": True}
     assert "已提交" in b.on_card(_form_click(v, {"id": " 7725550001，700001 "})).toast.content
+    b.on_card(_form_click(v, {"id": "BPT-KRV"}))                                  # a name without a number = does this 车队 exist?
     b._pool.shutdown(wait=True)
-    (ctx, text), = seen
+    (ctx, text), (_c2, text2) = seen
+    assert text2 == "查车队 BPT-KRV"
     assert text == "查 7725550001\n700001" and ctx.requester == "ou_1" and ctx.private
-    assert b.on_card(_form_click(v, {"id": ""})).toast.content == "请填写「手机号或员工号」。"
+    assert b.on_card(_form_click(v, {"id": ""})).toast.content == "请填写「手机号、员工号或车队名称」。"
     # "撤回": the number is optional; create / grant keep the usage text
     b2, lark2 = _bot(tmp_path, FakeFleetDms(), allowed=["ou_1"])
     seen2 = []

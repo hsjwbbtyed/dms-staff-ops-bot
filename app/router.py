@@ -165,7 +165,7 @@ MENU_ITEMS = {
 # drop-down, (name, label, ("选项1", "选项2")). The submitted text goes through route() like a typed command, so every
 # check (who may, the confirm card, the audit) is the same as for the command.
 MENU_FORMS = {
-    "query": ("查询某人", [("id", "手机号或员工号", "多个号码用空格隔开，最多 10 个")], "查 {id}"),
+    "query": ("查询某人", [("id", "手机号、员工号或车队名称", "如 7725550001 / 700001 / BPT-KRV（车队名称查是否存在）；多个用空格隔开，最多 10 个")], "查 {id}"),
     "fleet": ("添加 / 移除岗位", [("op", "要做什么", ("添加", "移除")), ("phone", "手机号", "司机的手机号"),
                               ("org", "组织或车队", "如 LDJ-M88"), ("post", "岗位", "如 Driver")], "{op} {phone} {org} {post}"),
     "fleet_swap": ("换车队（岗位不变）", [("phone", "手机号", "司机的手机号"), ("new", "新车队", "只写新车队，原车队自动识别")],
