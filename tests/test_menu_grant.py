@@ -386,3 +386,11 @@ def test_router_and_bot_menu_by_name_and_employee_number(tmp_path):
     (msg_type, card), = lark.sent
     assert msg_type == "interactive" and fake.binds == []
     assert "站点签入" in card["elements"][0]["text"]["content"]
+
+
+def test_add_menu_keyword_in_every_spelling():
+    for t in ("@_user_1 add menu 站点签入 7725550001", "@_user_1 Add Menu 站点签入 7725550001", "@_user_1 add menus 站点签入 7725550001",
+              "@_user_1 addmenu 站点签入 7725550001", "@_user_1 add-menu 站点签入 7725550001", "@_user_1 add_menu 站点签入 7725550001"):
+        r = route(t)
+        assert r.feature == GRANT and r.phones == ("7725550001",) and r.words == ("站点签入",), t
+    assert route("@_user_1 add 7725550001 LDJ-M88 driver").feature != GRANT              # roles stay roles
