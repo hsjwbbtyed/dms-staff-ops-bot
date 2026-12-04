@@ -367,8 +367,8 @@ def test_menu_without_system_and_employee_numbers(tmp_path):
     s, _ = svc(tmp_path, fake)
     out, plan = s.prepare("", "站点签入", CTX, phones=("7725550002",))                 # unique name, found in 站点PDA
     assert out.kind == CONFIRM and plan.target.system_label == "站点PDA" and [w.user_no for w in plan.single] == ["2002"]
-    out, plan = s.prepare("", "一键卸", CTX, phones=("7725550002",))                   # a part of a name, still one menu
-    assert out.kind == CONFIRM and plan.target.menu_id == 16805
+    out, plan = s.prepare("", "一键卸", CTX, phones=("7725550002",))                   # only part of a name: list it, grant nothing
+    assert out.kind == INVALID and plan is None and "没有授权" in out.text and fake.binds == []
     out, _ = s.prepare("", "集包签入", CTX, phones=("7725550002",))                    # two menus of that name: say which
     assert out.kind == INVALID and "站点PDA / 入库/集包签入" in out.text and "站点揽收/集包签入" in out.text
     assert s.prepare("", "没有这个菜单", CTX, phones=("7725550002",))[0].kind == INVALID

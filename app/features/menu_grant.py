@@ -302,10 +302,11 @@ class MenuGrantService:
             if not hits:
                 self.audit.log(event="not_found", detail=f"menu={rest}", **base)
                 return None, bad                  # "没有识别到菜单系统。可选：…"
-            if len(hits) > 1:
+            exact = self._hits_anywhere(rest, exact_only=True)
+            if len(hits) > 1 or not exact:        # several, or only a partial name: never guess, ask for the exact one
                 opts = "\n".join(f"· {h[0][1]} / {'/'.join(h[2])}" for h in hits[:10])
                 more = f"\n…等共 {len(hits)} 个" if len(hits) > 10 else ""
-                return None, Outcome(INVALID, f"「{rest}」匹配到 {len(hits)} 个菜单，请写具体的菜单名或完整路径：\n{opts}{more}")
+                return None, Outcome(INVALID, f"「{rest}」匹配到 {len(hits)} 个菜单，没有授权。请写完整的菜单名或路径：\n{opts}{more}")
             system, node, path, anc = hits[0]
             return (system, {"node": node, "path": "/".join(path), "anc": anc}), None
         menu, bad = self._find_menu(system, menu_text)
