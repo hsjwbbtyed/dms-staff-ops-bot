@@ -148,3 +148,14 @@ def test_a_command_word_stuck_to_a_long_number_is_split():
     assert r.targets == (("5550100123", ""), ("5550100124", ""))
     r = route("@_user_1 add 5550100123 DEL01 driver")                     # DEL01 is an organisation, not the word "del"
     assert r.feature == "fleet_add" and "DEL01" in r.words
+
+
+def test_asking_who_a_number_is_means_query():
+    for t, phone, job in (("@_user_1 7725550004 这个是谁", "7725550004", ""), ("@_user_1 7725550004", "7725550004", ""),
+                          ("@_user_1 who is 7725550004", "7725550004", ""), ("@_user_1 (772) 555-0004 是谁的号码", "7725550004", ""),
+                          ("@_user_1 这个是谁 7725550004？", "7725550004", ""), ("@_user_1 7725550004 什么情况", "7725550004", ""),
+                          ("@_user_1 700001 是谁", "700001", "700001"), ("@_user_1 20250000001 是谁", "20250000001", "")):
+        r = route(t)
+        assert r and r.feature == "query" and r.phone == phone and r.job == job, t
+    assert route("@_user_1 你好") is None and route("@_user_1 112***2600 是谁") is None
+    assert route("@_user_1 7725550004 离职").feature == "status" and route("@_user_1 重置 7725550004 a@gofo.com").feature == "reset_pwd"

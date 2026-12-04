@@ -61,6 +61,9 @@ _RESET_WORD = re.compile(r"重置|重设|重新设置|重新设定|初始化密�
 _CHANGE_PHONE_WORD = re.compile(r"改手机号")
 _CREATE_WORD = re.compile(r"创建|新建|开户|建账号|建账户|建号|开账号|\b(?:create|new\s+accounts?)\b", re.I)
 _CREATE_FILLER = {"账号", "账户", "帐号", "个", "临时工", "account", "accounts", "for", "of"}
+# "<号码> 这个是谁" / "who is <号码>" / "<号码> 是谁的号" / "<号码> 什么情况": asking about a number is a lookup
+_WHO_WORD = re.compile(r"是谁|谁的|哪位|哪个人|什么人|是啥|什么情况|怎么回事|啥情况|信息|资料|详情|账号情况|"
+                       r"\b(?:who|whose|who's|info|details?|belongs?\s+to|owner)\b", re.I)
 _CAPTCHA_WORD = re.compile(r"验证码|captcha", re.I)
 
 
@@ -80,7 +83,7 @@ def _phone_word(w: str) -> str | None:
 
 
 def _long_number_word(w: str) -> str | None:
-    """A number of any length from 7 digits (people make up test numbers like 20251024002): its digits, as typed."""
+    """A number of any length from 7 digits (people make up test numbers like 20250000001): its digits, as typed."""
     if not re.fullmatch(r"\+?[\d\-().]{7,24}", w):
         return None
     d = re.sub(r"\D", "", w)
@@ -355,6 +358,14 @@ def route(text: str) -> Route | None:
         if phone is None or len(re.sub(r"\D", "", phone)) not in (10, 11):
             job = next((w for w in re.split(r"[\s,，、;；]+", t) if re.fullmatch(r"gl\d{4,9}|\d{6}", w, re.I)), "").upper()
         return Route(QUERY, phone, job=job)                          # "查 700001" = employee number (phone is the fallback)
+    if not (reset or left or active) and not _MASKED.search(t) and (
+            _WHO_WORD.search(t) or (not re.search(r"[\r\n]", text) and len(t.split()) == 1
+                                    and re.fullmatch(r"[+\-().,，]*\d[\d+\-().]{5,}", t.strip()))):
+        job = ""                                   # asking about a number ("这个是谁", "who is …") or sending just a number
+        if phone is None or len(re.sub(r"\D", "", phone)) not in (10, 11):
+            job = next((w for w in re.split(r"[\s,，、;；]+", t) if re.fullmatch(r"gl\d{4,9}|\d{6}", w, re.I)), "").upper()
+        if phone or job:
+            return Route(QUERY, phone, job=job)
     if not (reset or left or active) and re.search(r"[\r\n]", text):      # nothing but numbers, one per line = look them up
         lines = [l for l in re.split(r"[\r\n]+", strip_mentions(text)) if l.strip()]
         many = _multi_targets(text)
