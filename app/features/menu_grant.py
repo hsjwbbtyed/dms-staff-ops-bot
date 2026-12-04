@@ -201,12 +201,45 @@ class MenuGrantService:
         names = {_norm(g.name) for g in self.dms.list_groups()}
         return any(_norm(w) in names for w in text.split())
 
-    def names_menu_system(self, rest: str) -> bool:
-        """True if some run of consecutive words in `rest` spells a menu system (站点PDA, Hub PDA, ...), anywhere."""
+    def names_menu_system(self, rest: str, fuzzy: bool = False) -> bool:
+        """True if some run of consecutive words in `rest` spells a menu system (站点PDA, Hub PDA, ...), anywhere.
+        fuzzy=True (加权限 only): a part of a system's name that fits exactly one system also counts (hub, 站点, dsp)."""
         words = rest.split()
+        if fuzzy:
+            return self._system_in(words) is not None
         labels = {_norm(label) for _, label in self.dms.menu_systems()}
         return any(_norm(" ".join(words[i:j])) in labels
                    for i in range(len(words)) for j in range(i + 1, len(words) + 1))
+
+    def menu_found_with_system_hint(self, rest: str) -> bool:
+        """A piece of a system's name (hub, 站点) only counts when the menu is really found inside that system; otherwise
+        the word was something else (a post called DSP ...). Never raises: a hiccup means "no"."""
+        try:
+            hit = self._system_in(rest.split())
+            if not hit:
+                return False
+            menu, bad = self._find_menu(hit[0], " ".join(hit[1]))
+            return bad is None or bad.kind != NOTFOUND
+        except Exception:  # noqa: BLE001
+            log.exception("could not check the system hint")
+            return False
+
+    def _system_in(self, words: list[str]) -> tuple[tuple[int, str], list[str]] | None:
+        """The menu system named somewhere in `words` -> (system, the other words). A run of words that spells a system
+        (Hub PDA) or is a piece of the name of exactly ONE system (hub, 站点, dsp) names it; the longest run wins.
+        Something must be left over for the menu name, unless the run spells the system in full."""
+        labels = [(k, lb, _norm(lb)) for k, lb in self.dms.menu_systems()]
+        n = len(words)
+        for size in range(n, 0, -1):
+            for i in range(0, n - size + 1):
+                q = _norm(" ".join(words[i:i + size]))
+                if not q:
+                    continue
+                exact = [(k, lb) for k, lb, nl in labels if nl == q]
+                cand = exact or ([(k, lb) for k, lb, nl in labels if q in nl] if len(q) >= 2 else [])
+                if len(cand) == 1 and (exact or size < n):
+                    return cand[0], words[:i] + words[i + size:]
+        return None
 
     def _order_words(self, words: list[str], phones: tuple[str, ...]) -> tuple[str, str]:
         """Site, system and menu words in any order -> (site, "<system> <menu>") as prepare() wants them.
@@ -246,14 +279,11 @@ class MenuGrantService:
         return self.prepare(site, rest, ctx, dry, phones)
 
     def _find_system(self, rest: str) -> tuple[tuple[int, str] | None, str, Outcome | None]:
-        """Longest system label that the leading words of `rest` spell out -> (system, remaining text)."""
-        systems = self.dms.menu_systems()
-        words = rest.split()
-        for k in range(len(words), 0, -1):
-            for key, label in systems:
-                if _norm(" ".join(words[:k])) == _norm(label):
-                    return (key, label), " ".join(words[k:]), None
-        names = "、".join(label for _, label in systems)
+        """The menu system named anywhere in `rest` (exact, or a piece of one system's name) -> (system, remaining text)."""
+        hit = self._system_in(rest.split())
+        if hit:
+            return hit[0], " ".join(hit[1]), None
+        names = "、".join(label for _, label in self.dms.menu_systems())
         return None, "", Outcome(INVALID, f"没有识别到菜单系统。可选：{names}。")
 
     def _find_menu(self, system: tuple[int, str], menu_text: str) -> tuple[dict | None, Outcome | None]:
@@ -382,6 +412,11 @@ class MenuGrantService:
             system, node, path, anc = hits[0]
             return (system, {"node": node, "path": "/".join(path), "anc": anc}), None
         menu, bad = self._find_menu(system, menu_text)
+        if bad and bad.kind == NOTFOUND:                     # the word taken for a system may have been part of the menu name
+            hits = self._hits_anywhere(rest)
+            if len(hits) == 1:
+                system, node, path, anc = hits[0]
+                return (system, {"node": node, "path": "/".join(path), "anc": anc}), None
         if bad:
             self.audit.log(event="not_found", detail=f"menu={menu_text}", **base)
             return None, bad

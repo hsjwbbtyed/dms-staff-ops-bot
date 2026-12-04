@@ -672,7 +672,7 @@ class StaffOpsBot:
         if r.feature != GRANT or not r.phones:
             return r
         try:
-            if self.grant.names_menu_system(r.rest) or not all(re.fullmatch(r"\d{10}", p) for p in r.phones):
+            if self.grant.names_menu_system(r.rest) or self.grant.menu_found_with_system_hint(r.rest) or not all(re.fullmatch(r"\d{10}", p) for p in r.phones):
                 return r                                           # a system is named, or an employee number is given
             if not self.grant.names_org(r.rest) and self.grant.menu_known(r.rest):
                 return r                                           # 加权限 <手机号> 中心看板: a menu in some system

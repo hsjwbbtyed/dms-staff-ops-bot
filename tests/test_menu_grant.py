@@ -528,3 +528,24 @@ def test_numbers_of_any_length_are_read_and_looked_up_by_phone_then_employee_num
     assert any("5559999999" in p and "手机号、员工工号都试过" in p for p in plan.problems)
     assert any(p.startswith("12：") and "至少 5 位" in p for p in plan.problems)
     assert fake.binds == []
+
+
+def test_a_piece_of_a_system_name_picks_the_system_and_the_menu_is_searched_level_by_level_inside_it(tmp_path):
+    from app.router import route, GRANT
+    fake = FakeMenuDms()
+    s, _ = svc(tmp_path, fake)
+    P = ("7725550002",)
+    for words in (("站点", "入库集包"), ("入库集包", "站点"), ("pda",)[:0] + ("站点PDA", "入库集包")):    # piece, any order, full name
+        out, plan = s.prepare_words(words, CTX, phones=P)
+        assert out.kind == CONFIRM and plan.target.menu_id == 16816 and plan.target.system_label == "站点PDA", words
+    assert s.names_menu_system("站点 入库集包", fuzzy=True) and not s.names_menu_system("站点 入库集包")
+    assert not s.names_menu_system("PDA 入库集包", fuzzy=True)                    # fits several systems: never a hint
+    # the word taken for a system was really part of the menu: fall back to searching every system
+    out, plan = s.prepare_words(("站点", "到达卸车"), CTX, phones=P)
+    assert out.kind == CONFIRM and plan.target.menu_id == 16805
+    assert fake.binds == []
+    # through the bot: 加权限 <号码> <系统的一部分> <菜单> stays the menu feature (not 添加岗位)
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 加权限 7725550002 站点 入库集包")
+    (_t, card), = lark.sent
+    assert card["header"]["title"]["content"] == "批量加菜单权限" and "入库/集包签入" in card["elements"][0]["text"]["content"]
