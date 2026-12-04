@@ -285,7 +285,7 @@ class StaffOpsBot:
                                message_id=ctx.message_id, detail=" ".join(r.words)[:80])
                 return self.lark.reply(ctx.message_id, self.fleet.org_exists(r.words))
             if r.feature == QUERY:
-                out, card = self.query.run(r.phone, ctx)
+                out, card = self.query.run(r.phone, ctx, r.job)
                 if card:
                     self._send_card(ctx, card)
                 else:
@@ -698,7 +698,11 @@ class StaffOpsBot:
                    .register_p2_card_action_trigger(self.on_card)
                    .register_p2_im_chat_member_bot_added_v1(self.on_chat_added)
                    .register_p2_im_chat_member_bot_deleted_v1(self.on_chat_removed)
-                   .register_p2_im_chat_disbanded_v1(self.on_chat_disbanded).build())
+                   .register_p2_im_chat_disbanded_v1(self.on_chat_disbanded)
+                   # subscribed in the Lark console but of no use to us: swallow them instead of logging "processor not found"
+                   .register_p2_im_message_message_read_v1(lambda _d: None)
+                   .register_p2_im_message_reaction_created_v1(lambda _d: None)
+                   .register_p2_im_message_reaction_deleted_v1(lambda _d: None).build())
         ws = lark.ws.Client(self.cfg.lark_app_id, self.cfg.lark_app_secret, event_handler=handler,
                             domain=self.lark.domain, log_level=lark.LogLevel.INFO)
         ws.start()

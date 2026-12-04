@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import difflib
 import logging
+from concurrent.futures import ThreadPoolExecutor
 import re
 import time
 from dataclasses import dataclass, replace
@@ -505,15 +506,26 @@ class FleetService:
         """What the person belongs to right now: one line per organisation with its post names.
         Never raises: the change is already saved, a failed read-back only shortens the message."""
         try:
-            by_id = {g.group_id: g for g in self.dms.list_groups()}
-            lines = []
-            for g in detail.get("baseUserGroupsInfoVOS") or []:
-                gid = int(g["groupId"])
-                grp = by_id.get(gid)
+            list_groups = getattr(self.dms, "list_groups_cached", self.dms.list_groups)
+            group_posts = getattr(self.dms, "group_posts_cached", self.dms.group_posts)
+            by_id = {g.group_id: g for g in list_groups()}
+            vos = detail.get("baseUserGroupsInfoVOS") or []
+
+            def names_of(gid: int) -> dict:
                 try:
-                    names = {p: n for p, n, _c in self.dms.group_posts(gid)}
+                    return {p: n for p, n, _c in group_posts(gid)}
                 except DmsError:
-                    names = {}
+                    return {}
+            gids = [int(g["groupId"]) for g in vos]
+            if len(gids) > 1:                                  # a few at a time: DMS answers 请求频繁 when hammered
+                with ThreadPoolExecutor(max_workers=4) as ex:
+                    all_names = dict(zip(gids, ex.map(names_of, gids)))
+            else:
+                all_names = {gid: names_of(gid) for gid in gids}
+            lines = []
+            for g in vos:
+                gid = int(g["groupId"])
+                grp, names = by_id.get(gid), all_names.get(gid, {})
                 posts = "、".join(names.get(p, f"岗位#{p}") for p in g.get("postList") or []) or "无岗位"
                 lines.append(f"· {KIND.get(grp.type, '组织') if grp else '组织'} {grp.name if grp else gid}：{posts}")
             return "\n".join(lines) or "（没有组织）"

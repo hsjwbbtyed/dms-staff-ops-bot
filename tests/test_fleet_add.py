@@ -245,7 +245,7 @@ def test_current_list_survives_unknown_posts_and_a_failed_lookup(tmp_path):
     s, _ = svc(tmp_path, fake)
     out = s.execute("E1", 158, 151, "7725550001", False, CTX)
     assert out.kind == DONE and "Driver、岗位#999、DSP Driver Lead" in out.text
-    s.dms.list_groups = lambda: (_ for _ in ()).throw(RuntimeError("boom"))        # read-back must never break the result
+    s.dms.list_groups = s.dms.list_groups_cached = lambda: (_ for _ in ()).throw(RuntimeError("boom"))   # read-back must never break the result
     assert "读取失败" in s._current(fake.detail())
 
 

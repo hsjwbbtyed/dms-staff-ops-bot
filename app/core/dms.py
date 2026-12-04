@@ -296,6 +296,8 @@ class DmsClient:
                  sleep=time.sleep):
         self._tokens = tokens
         self._wait, self._sleep = rate_limit_wait_s, sleep
+        self._cache: dict = {}
+        self._cache_lock = threading.Lock()
         self._http = httpx.Client(base_url=base_url, timeout=15, transport=transport,
                                   headers={"auth-tag-x": auth_tag, "lang": "zh",
                                            "X-Requested-With": "XMLHttpRequest"})
@@ -346,6 +348,17 @@ class DmsClient:
                                 "pageNum": 1, "pageSize": 10})
         return [self._staff(r, EXTERNAL) for r in (body.get("data") or {}).get("records") or []]
 
+    def search_external_by_user_no(self, no: str) -> list[Staff]:
+        """External employee number (员工编号). Exact matches only: if DMS ignores the filter nothing unrelated shows."""
+        body = self._call("POST", "/bas-baseapi/pc/user-info/externalStaffUserPage/desensitize",
+                          json={"exactUserName": "", "phoneNumber": "", "userNo": no, "userType": "01",
+                                "pageNum": 1, "pageSize": 10})
+        return [c for c in (self._staff(r, EXTERNAL) for r in (body.get("data") or {}).get("records") or [])
+                if c.user_no.strip() == no]
+
+    def search_internal_by_user_no(self, no: str) -> list[Staff]:
+        return [c for c in self._search_internal(userNo=no) if c.user_no.strip() == no]
+
     def _search_internal(self, **filters: str) -> list[Staff]:
         payload = {"userNo": "", "jobNumber": "", "userName": "", "phoneNumber": "", "postId": "",
                    "status": "", "userType": "00", "userMold": "", "pageNum": 1, "pageSize": 10}
@@ -390,6 +403,26 @@ class DmsClient:
         body = self._call("GET", f"/bas-baseapi/pc/group-info/listGroupPostLessCurrWeight?groupId={group_id}")
         return [(int(p["postId"]), str(p.get("postName") or ""), str(p.get("postCode") or ""))
                 for p in body.get("data") or [] if p.get("postId") is not None]
+
+    _RENDER_TTL_S = 300
+
+    def _cached(self, key, loader):
+        """Small TTL cache for READ-ONLY rendering (organisation names, post names). Never used to decide a write."""
+        now = time.time()
+        with self._cache_lock:
+            hit = self._cache.get(key)
+            if hit and now - hit[0] < self._RENDER_TTL_S:
+                return hit[1]
+        value = loader()
+        with self._cache_lock:
+            self._cache[key] = (now, value)
+        return value
+
+    def list_groups_cached(self) -> list[Group]:
+        return self._cached("groups", self.list_groups)
+
+    def group_posts_cached(self, group_id: int) -> list[tuple[int, str, str]]:
+        return self._cached(("posts", int(group_id)), lambda: self.group_posts(group_id))
 
     def update_external_groups(self, detail: dict, group_dtos: list[dict]) -> None:
         """Save an external employee with new organisation/post assignments (status unchanged). Same body as the

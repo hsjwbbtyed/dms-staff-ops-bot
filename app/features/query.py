@@ -10,15 +10,17 @@ from __future__ import annotations
 import logging
 import time
 
+from concurrent.futures import ThreadPoolExecutor
+
 from ..core.audit import Audit
-from ..core.dms import STATUS_NAME, DmsAuthError, DmsClient, DmsError, Staff, same_phone
+from ..core.dms import STATUS_NAME, DmsAuthError, DmsClient, DmsError, Staff, digits
 from ..core.outcome import DONE, ESCALATE, INVALID, NOTFOUND, TOKEN_HELP, Ctx, Outcome
-from ..core.security import validate_phone
 from .fleet_add import FleetService
 from .menu_grant import _walk
 
 log = logging.getLogger(__name__)
 FEATURE = "query"
+MIN_DIGITS = 6               # a query number may have any length from here (people make up longer test numbers)
 MAX_MATCHES = 3              # sections per card
 MAX_NAMES = 30               # menu names listed per system
 TREE_TTL_S = 600             # menu trees are big (13 systems): keep the id->name map for a while
@@ -107,24 +109,67 @@ class QueryService:
             body += f"\n\n**菜单权限**\n{self._menus_text(staff.user_id_str)}"
         return f"{head}\n\n{body}"
 
-    def run(self, raw_phone: str, ctx: Ctx) -> tuple[Outcome, dict | None]:
-        phone, err = validate_phone(raw_phone or "")
-        if not phone:
+    @staticmethod
+    def _same(found: str, asked: str) -> bool:
+        """The record's number is the one asked for: all digits equal, or (both 10+ digits) the same last 10, which
+        covers a leading country code."""
+        a, b = digits(found), digits(asked)
+        return bool(a and b) and (a == b or (len(a) >= 10 and len(b) >= 10 and a[-10:] == b[-10:]))
+
+    @staticmethod
+    def _variants(phone: str) -> list[str]:
+        """What to type into DMS's phone box: the number as written, then (11 digits with a leading 1) without the 1."""
+        return [phone] + ([phone[1:]] if len(phone) == 11 and phone[0] == "1" else [])
+
+    def _find(self, phone: str) -> list[tuple[str, Staff]]:
+        """Both searches at once. The number as written first; a US 1+10 number is retried without its leading 1."""
+        for variant in self._variants(phone):
+            with ThreadPoolExecutor(max_workers=2) as ex:
+                ext = ex.submit(self.dms.search_external_by_phone, variant)
+                internal = ex.submit(self.dms.search_internal_by_phone, variant)
+                hits = [("external", s) for s in ext.result()] + [("internal", s) for s in internal.result()]
+            if hits:
+                return hits
+        return []
+
+    def _find_job(self, job: str) -> list[tuple[str, Staff]]:
+        """An employee number as typed (700452 or GL700452): internal 员工工号 with and without the GL prefix, plus the
+        employee number (userNo) of internal and external staff. Every search is exact."""
+        bare = job[2:] if job.upper().startswith("GL") else job
+        out: dict[str, tuple[str, Staff]] = {}
+        calls = [(self.dms.search_internal_by_job_number, "internal", "GL" + bare),
+                 (self.dms.search_internal_by_job_number, "internal", bare),
+                 (self.dms.search_internal_by_user_no, "internal", bare),
+                 (self.dms.search_external_by_user_no, "external", bare)]
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            futures = [(kind, ex.submit(fn, arg)) for fn, kind, arg in calls]
+            for kind, fut in futures:
+                for staff in fut.result():
+                    out.setdefault(staff.user_id_str, (kind, staff))
+        return list(out.values())
+
+    def run(self, raw_phone: str | None, ctx: Ctx, job: str = "") -> tuple[Outcome, dict | None]:
+        if job:
+            out, card = self._run_job(job, ctx)
+            if card or not raw_phone:
+                return out, card                                    # found, or nothing else to try as a phone number
+        phone = digits(raw_phone or "")
+        if len(phone) < MIN_DIGITS:
+            err = (f"手机号 {phone} 只有 {len(phone)} 位，至少要 {MIN_DIGITS} 位，请核对后重发。" if phone
+                   else "没有识别到手机号。")
             self.audit.log(event="invalid_phone", phone=raw_phone or "", detail=err, **self._base(ctx))
-            return Outcome(INVALID, err or "没有识别到手机号。"), None
+            return Outcome(INVALID, err), None
         base = self._base(ctx, phone=phone)
         sections: list[str] = []
         users: list[str] = []
         try:
-            for kind, search in (("external", self.dms.search_external_by_phone),
-                                 ("internal", self.dms.search_internal_by_phone)):
-                for staff in search(phone):
-                    detail = self.dms.get_detail(staff.user_id_str)
-                    if not same_phone(detail.get("phoneNumber", ""), phone):
-                        continue                                    # fuzzy hit on somebody else
-                    users.append(staff.user_no)
-                    if len(sections) < MAX_MATCHES:
-                        sections.append(self._section(kind, staff, detail, phone))
+            for kind, staff in self._find(phone):
+                detail = self.dms.get_detail(staff.user_id_str)
+                if not self._same(detail.get("phoneNumber", ""), phone):
+                    continue                                        # fuzzy hit on somebody else
+                users.append(staff.user_no)
+                if len(sections) < MAX_MATCHES:
+                    sections.append(self._section(kind, staff, detail, phone))
         except DmsAuthError as e:
             self.audit.log(event="auth_error", detail=str(e), **base)
             return Outcome(ESCALATE, "DMS 登录已失效，已通知管理员，请稍后再试。", f"DMS token 失效/无权限：{e}\n{TOKEN_HELP}"), None
@@ -137,6 +182,30 @@ class QueryService:
             return Outcome(NOTFOUND, f"{phone} 不存在（外部和内部员工里都查不到），请核对手机号后重发。"), None
         self.audit.log(event="queried", target_user_no=",".join(users), detail=f"matches={len(users)}", **base)
         return Outcome(DONE, f"{phone} 查到 {len(users)} 人"), _card(sections, len(users))
+
+
+    def _run_job(self, job: str, ctx: Ctx) -> tuple[Outcome, dict | None]:
+        base = self._base(ctx, phone=job)
+        sections: list[str] = []
+        users: list[str] = []
+        try:
+            for kind, staff in self._find_job(job):
+                detail = self.dms.get_detail(staff.user_id_str)
+                users.append(staff.user_no)
+                if len(sections) < MAX_MATCHES:
+                    sections.append(self._section(kind, staff, detail, ""))
+        except DmsAuthError as e:
+            self.audit.log(event="auth_error", detail=str(e), **base)
+            return Outcome(ESCALATE, "DMS 登录已失效，已通知管理员，请稍后再试。", f"DMS token 失效/无权限：{e}\n{TOKEN_HELP}"), None
+        except DmsError as e:
+            log.exception("DMS error")
+            self.audit.log(event="dms_error", detail=str(e), **base)
+            return Outcome(ESCALATE, "DMS 调用失败，已转人工处理。", str(e)), None
+        if not sections:
+            self.audit.log(event="not_found", detail="employee number", **base)
+            return Outcome(NOTFOUND, f"员工号 {job} 在 DMS 里查不到（内部、外部员工都没有），请核对后重发。"), None
+        self.audit.log(event="queried", target_user_no=",".join(users), detail=f"by employee number, matches={len(users)}", **base)
+        return Outcome(DONE, f"员工号 {job} 查到 {len(users)} 人"), _card(sections, len(users))
 
 
 def _card(sections: list[str], total: int) -> dict:
