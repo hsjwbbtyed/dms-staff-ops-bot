@@ -64,9 +64,15 @@ class ResetService:
                 self.audit.log(event="not_found", **base)
                 return Outcome(NOTFOUND, f"{phone} 不存在，请核对手机号后重发。"), None
             if len(found) > 1:
-                reason = f"匹配到 {len(found)} 个账号（内部/外部）"
-                self.audit.log(event="escalate", detail=reason, **base)
-                return Outcome(ESCALATE, f"{reason}，已转人工处理。", reason), None
+                active = [c for c in found if c.status == ACTIVE]
+                if len(active) == 1:                      # the others are 离职: obviously not the one to reset
+                    skipped = ", ".join(f"{c.kind}:{c.user_no}" for c in found if c is not active[0])
+                    self.audit.log(event="skip_inactive", detail=f"skipped non-active: {skipped}"[:200], **base)
+                    found = active
+                else:
+                    reason = f"匹配到 {len(found)} 个账号（内部/外部），其中在职的有 {len(active)} 个"
+                    self.audit.log(event="escalate", detail=reason, **base)
+                    return Outcome(ESCALATE, f"{reason}，已转人工处理。", reason), None
             staff = found[0]
             if staff.status != ACTIVE:
                 self.audit.log(event="not_active", target_kind=staff.kind,

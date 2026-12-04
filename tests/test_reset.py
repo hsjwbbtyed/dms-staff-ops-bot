@@ -161,3 +161,13 @@ def test_reset_by_employee_number_routing():
         assert (r.feature, r.job, r.phone, r.kind_hint) == (RESET, "512951", None, "internal"), t
     assert route("@_user_1 reset gl700509").job == "GL700509"
     assert route("@_user_1 reset 7725550001").job == "" and route("@_user_1 reset 7725550001").phone == "7725550001"
+
+
+def test_same_phone_in_two_accounts_skips_the_one_who_left(tmp_path):
+    left_external = FakeDms(records=1, status="1", phone="8575550009", internal=[STAFF])   # external 离职, internal 在职
+    out, staff = real(tmp_path, left_external).prepare("8575550009", None, CTX)
+    assert out.kind == CONFIRM and staff.kind == "internal" and staff.user_id_str == "I1"
+    both_left = FakeDms(records=1, status="1", phone="8575550009", internal=[dict(STAFF, status="1")])
+    assert real(tmp_path, both_left).prepare("8575550009", None, CTX)[0].kind == ESCALATE     # nobody to pick
+    two_active = FakeDms(records=1, phone="8575550009", internal=[STAFF])
+    assert real(tmp_path, two_active).prepare("8575550009", None, CTX)[0].kind == ESCALATE    # still ambiguous
