@@ -107,3 +107,12 @@ def test_mailto_link_only_visible_text_is_parsed():
     assert (r.phone, r.email) == ("1121202600", "a@gofo.com")
     r = route("@_user_1 reset 1121202600 [a@gofo.com](mailto:evil@evil.com)")
     assert (r.phone, r.email) == ("1121202600", "a@gofo.com")
+
+
+def test_pasted_numbers_with_odd_dashes_invisible_marks_and_fullwidth_still_parse():
+    """"(470) 563‑5757" showed up as a 6-digit number: the dash was a non-breaking hyphen."""
+    for t in ("@_user_1 改在职 (470) 563‑5757", "@_user_1 改在职 (470) 563–5757", "@_user_1 改在职 ‎(470) 563-5757‎",
+              "@_user_1 改在职 (470)‎ 563-5757", "@_user_1 改在职 (470) 563-5757", "@_user_1 改在职 （470） 563－5757",
+              "@_user_1 改在职 ４７０５６３５７５７"):
+        r = route(t)
+        assert r and r.feature == "status" and r.phone == "4705635757", repr(t)

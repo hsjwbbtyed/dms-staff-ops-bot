@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import threading
+import unicodedata
 import time
 from collections import defaultdict, deque
 
@@ -12,8 +13,19 @@ _MENTION = re.compile(r"@_user_\d+|@\S+")
 PHONE_RE = re.compile(r"\+?\d[\d\s\-()]{2,18}\d")
 
 
+_DASHES = {ord(c): "-" for c in "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d\u00ad"}
+_INVISIBLE = {ord(c): None for c in "\u200b\u200c\u200d\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2060\ufeff"}
+
+
+def clean_text(text: str) -> str:
+    """What people paste is not what they see: non-breaking hyphens / en dashes in "(470) 563\u20115757", invisible
+    left-to-right marks Lark puts around numbers, no-break spaces, full-width digits and brackets. Turn all of that
+    into the plain characters the parsers expect (full-width -> ASCII via NFKC, every dash -> "-", invisibles gone)."""
+    return unicodedata.normalize("NFKC", text).translate(_INVISIBLE).translate(_DASHES)
+
+
 def strip_mentions(text: str) -> str:
-    return _MENTION.sub(" ", text)
+    return _MENTION.sub(" ", clean_text(text))
 
 
 def extract_phone_digits(text: str) -> str | None:
