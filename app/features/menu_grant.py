@@ -34,8 +34,8 @@ SHOW = 20                    # people listed in a message
 SHOW_MENUS_FOR = 5           # up to this many people get their full menu list in the result
 MAX_NAMES = 40               # menu names listed per person
 
-USAGE = ("格式：加权限 <站点> <菜单系统> <菜单名>，或 加权限 <菜单名> <手机号或工号>…（菜单系统可省，如：加权限 中心看板 7725550001），"
-         "如：加权限 DFW01 站点PDA 站点签入")
+USAGE = ("格式：加权限 <手机号或工号…> <菜单名>，如：加权限 7725550001 路区集包。菜单名说个大概就行，机器人会翻遍所有菜单系统的整棵树去找，"
+         "不用写菜单系统（站点PDA 等）、也不用写站点，菜单权限是全局生效的。想给某个站点所有单站点临时工一起开：加权限 <站点> <菜单名>")
 TREE_TTL_S = 600                                   # every system's menu tree, kept for name look-ups without a system
 _JOB = re.compile(r"gl\d{4,9}|\d{6}", re.I)        # an employee number as typed: 700001 / GL700001
 

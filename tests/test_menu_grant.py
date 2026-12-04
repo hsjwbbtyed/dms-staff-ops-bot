@@ -442,3 +442,15 @@ def test_menu_not_spelled_level_by_level_is_found_by_looking_through_the_tree(tm
     # no system named: the same search runs across every system
     out, plan = s.prepare("", "入库集包", CTX, phones=P)
     assert out.kind == CONFIRM and plan.target.menu_id == 16816
+
+
+def test_phones_plus_a_menu_name_need_no_site_and_no_system(tmp_path):
+    from app.features.menu_grant import USAGE
+    fake = FakeMenuDms()
+    s, _ = svc(tmp_path, fake)
+    out, plan = s.prepare_words(("入库集包",), CTX, phones=("7725550002",))            # no site, no system, partial menu name
+    assert out.kind == CONFIRM and plan.target.menu_id == 16816 and plan.target.group is None
+    out, plan = s.prepare_words(("DFW01", "入库集包"), CTX, phones=("7725550002",))    # a stray site word is ignored
+    assert out.kind == CONFIRM and plan.target.menu_id == 16816
+    assert "不用写菜单系统" in USAGE and "不用写站点" in USAGE and "全局" in USAGE
+    assert fake.binds == []
