@@ -13,6 +13,7 @@ Two steps like reset: prepare() -> confirm card -> execute() (re-reads everythin
 """
 from __future__ import annotations
 
+import dataclasses
 import logging
 import re
 import time
@@ -52,6 +53,17 @@ class Target:
     menu_id: int
     menu_path: str                          # 入库/站点签入
     entries: tuple[tuple[int, int | None], ...]   # (menuId, parentNode) as userBindMenu wants them
+
+
+@dataclass(frozen=True)
+class ChoiceOutcome(Outcome):
+    """Several menus fit the words: `options` = ((system_key, system_label, "分拣/路区集包", menu_id), ...). Nothing is
+    granted; the bot shows a card with one button per option (at most MAX_CHOICES), the text is the fallback."""
+    options: tuple = ()
+    site: str = ""           # the site words of a batch-by-site request ("" when phone numbers were given)
+
+
+MAX_CHOICES = 10
 
 
 @dataclass(frozen=True)
@@ -263,7 +275,9 @@ class MenuGrantService:
         if len(hits) > 1:
             paths = "\n".join(f"· {'/'.join(p)}" for _, p, _ in hits[:10])
             more = f"\n…等共 {len(hits)} 处" if len(hits) > 10 else ""
-            return None, Outcome(INVALID, f"「{menu_text}」在「{system[1]}」里匹配到 {len(hits)} 处，没有授权。请再写具体一点（可写上一级的名字）：\n{paths}{more}")
+            opt = tuple((system[0], system[1], "/".join(p), int(n["menuId"])) for n, p, _ in hits[:MAX_CHOICES]) \
+                if len(hits) <= MAX_CHOICES else ()
+            return None, ChoiceOutcome(INVALID, f"「{menu_text}」在「{system[1]}」里匹配到 {len(hits)} 处，没有授权。请再写具体一点（可写上一级的名字）：\n{paths}{more}", options=opt)
         node, path, anc = hits[0]
         return {"node": node, "path": "/".join(path), "anc": anc}, None
 
@@ -350,7 +364,9 @@ class MenuGrantService:
             if len(hits) > 1:                     # several: never guess; ONE fuzzy hit goes to the card, which shows its full path
                 opts = "\n".join(f"· {h[0][1]} / {'/'.join(h[2])}" for h in hits[:10])
                 more = f"\n…等共 {len(hits)} 个" if len(hits) > 10 else ""
-                return None, Outcome(INVALID, f"「{rest}」匹配到 {len(hits)} 个菜单，没有授权。请写完整的菜单名或路径：\n{opts}{more}")
+                opt = tuple((h[0][0], h[0][1], "/".join(h[2]), int(h[1]["menuId"])) for h in hits[:MAX_CHOICES]) \
+                    if len(hits) <= MAX_CHOICES else ()
+                return None, ChoiceOutcome(INVALID, f"「{rest}」匹配到 {len(hits)} 个菜单，没有授权。请写完整的菜单名或路径：\n{opts}{more}", options=opt)
             system, node, path, anc = hits[0]
             return (system, {"node": node, "path": "/".join(path), "anc": anc}), None
         menu, bad = self._find_menu(system, menu_text)
@@ -360,11 +376,21 @@ class MenuGrantService:
         return (system, menu), None
 
     # ------------------------------------------------------------------ step 1
+    def _pick(self, system_key: int, menu_id: int, base: dict) -> tuple[tuple[tuple[int, str], dict] | None, Outcome | None]:
+        """The menu a person tapped on the choice card, found again by id (the tree may have changed since)."""
+        label = next((lb for k, lb in self.dms.menu_systems() if k == system_key), None)
+        if label is not None:
+            for node, path, anc in _walk(self.dms.menu_tree(system_key)):
+                if int(node["menuId"]) == int(menu_id):
+                    return ((system_key, label), {"node": node, "path": "/".join(path), "anc": anc}), None
+        self.audit.log(event="not_found", detail=f"picked menu {system_key}/{menu_id}", **base)
+        return None, Outcome(NOTFOUND, "选的这个菜单已经不存在了，请重新发起。")
+
     def prepare(self, site: str, rest: str, ctx: Ctx, dry: bool = False,
-                phones: tuple[str, ...] = ()) -> tuple[Outcome, Plan | None]:
+                phones: tuple[str, ...] = (), picked: tuple[int, int] | None = None) -> tuple[Outcome, Plan | None]:
         dry = dry or self.dry_run
         base = self._base(ctx, dry)
-        if not rest.strip() or not (site or phones):
+        if (not rest.strip() and not picked) or not (site or phones):
             return Outcome(INVALID, USAGE), None
         if len(phones) > MAX_PHONES:
             return Outcome(INVALID, f"一次最多 {MAX_PHONES} 个手机号，你给了 {len(phones)} 个，请分批发。"), None
@@ -375,8 +401,10 @@ class MenuGrantService:
                 if bad:
                     self.audit.log(event="not_found", detail=f"site={site}", **base)
                     return bad, None
-            resolved, bad = self._resolve_menu(rest, base)
+            resolved, bad = self._pick(picked[0], picked[1], base) if picked else self._resolve_menu(rest, base)
             if bad:
+                if isinstance(bad, ChoiceOutcome):
+                    bad = dataclasses.replace(bad, site=site if not phones else "")
                 return bad, None
             system, menu = resolved
             target = self._target(group, system, menu)
@@ -562,3 +590,20 @@ def _confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str, phones: tuple[str
 
 def confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str, phones: tuple[str, ...] = ()) -> dict:
     return with_cancel(_confirm_card(plan, ctx, dry, nonce, phones), ctx.requester, "grant", nonce)
+
+
+def choice_card(out: "ChoiceOutcome", ctx: Ctx, dry: bool, nonce: str,
+                phones: tuple[str, ...] = (), asked: str = "") -> dict:
+    """One button per candidate menu. A tap only continues to the usual confirm card; nothing is granted here."""
+    site = out.site
+    who = f"给 {len(phones)} 个号码" if phones else (f"给站点 {site} 的单站点临时工" if site else "")
+    els = [{"tag": "div", "text": {"tag": "lark_md", "content":
+            f"**{asked or '这个菜单名'}** 匹配到 {len(out.options)} 个菜单{('，' + who) if who else ''}。\n**点你要开的那一个**，点完还会再弹确认卡，确认后才会授权："}}]
+    for key, label, path, mid in out.options:
+        els.append({"tag": "action", "actions": [{
+            "tag": "button", "type": "default", "text": {"tag": "plain_text", "content": f"{label} / {path}"},
+            "value": {"act": "grant_pick", "requester": ctx.requester, "st": key, "mid": mid, "site": site,
+                      "phones": list(phones), "dry": dry, "nonce": nonce, "ts": int(time.time())}}]})
+    return {"config": {"wide_screen_mode": True},
+            "header": {"title": {"tag": "plain_text", "content": "要开哪个菜单？"}, "template": "blue"},
+            "elements": els}

@@ -454,3 +454,38 @@ def test_phones_plus_a_menu_name_need_no_site_and_no_system(tmp_path):
     assert out.kind == CONFIRM and plan.target.menu_id == 16816
     assert "不用写菜单系统" in USAGE and "不用写站点" in USAGE and "全局" in USAGE
     assert fake.binds == []
+
+
+def test_several_matching_menus_become_a_choice_card_and_a_tap_goes_to_the_confirm_card(tmp_path):
+    fake = FakeMenuDms()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 add menu 集包 7725550002")                      # 站点PDA has two menus called 集包签入
+    (msg_type, card), = lark.sent
+    assert msg_type == "interactive" and card["header"]["title"]["content"] == "要开哪个菜单？" and fake.binds == []
+    btns = [e["actions"][0] for e in card["elements"] if e["tag"] == "action"]
+    assert len(btns) == 2 and {x["text"]["content"] for x in btns} == {"站点PDA / 入库/集包签入", "站点PDA / 站点揽收/集包签入"}
+    v = btns[0]["value"]
+    assert v["act"] == "grant_pick" and v["phones"] == ["7725550002"] and v["requester"] == "ou_1"
+    assert b.on_card(_click(v, who="ou_evil")).toast.content.startswith("只有发起人")
+    assert "处理中" in b.on_card(_click(v)).toast.content
+    b._pool.shutdown(wait=True)
+    assert fake.binds == []                                                    # a tap only opens the usual confirm card
+    (_t, confirm) = lark.sent[1]
+    text = confirm["elements"][0]["text"]["content"]
+    assert btns[0]["text"]["content"].split(" / ", 1)[1] in text
+    cv = confirm["elements"][1]["actions"][0]["value"]
+    assert cv["act"] == "grant" and cv["mid"] == v["mid"]
+    assert "已处理过" in b.on_card(_click(v)).toast.content                       # one tap per card
+
+
+def test_choice_card_respects_access_and_gone_menus_and_big_lists_stay_text(tmp_path):
+    fake = FakeMenuDms()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 add menu 集包 7725550002")
+    v = dict(lark.sent[0][1]["elements"][1]["actions"][0]["value"])
+    assert b.on_card(_click(v, chat="oc_other")).toast.type == "error"          # chat not whitelisted for 加权限
+    s, _ = svc(tmp_path, fake)
+    out, plan = s.prepare("", "", CTX, phones=("7725550002",), picked=(4, 999999))   # menu vanished from the tree
+    assert out.kind == NOTFOUND and plan is None
+    out, plan = s.prepare("", "集包", CTX, phones=("7725550002",))
+    assert out.kind == INVALID and len(out.options) == 2 and "没有授权" in out.text
