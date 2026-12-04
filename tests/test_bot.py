@@ -263,3 +263,20 @@ def test_employee_number_not_listed_or_lark_error_means_no(tmp_path):
         assert b._should_handle(_dm("ou_x")) is False
         b._handle(Ctx("ou_x", "oc_dm", "om_9", private=True), "@_user_1 reset 7725550001 a@gofo.com")
         assert not [c for c in lark.sent if c[0] == "interactive"] and fake.resets == []
+
+
+def test_every_reset_use_is_on_record_and_the_report_filters_it(tmp_path, capsys):
+    import sqlite3
+    from app import oplog
+    b, lark, fake = _reset_person_bot(tmp_path)
+    b._handle(Ctx("ou_x", "oc_dm", "om_1", private=True), "@_user_1 reset 7725550001 a@gofo.com")
+    b._handle(Ctx("ou_x", "oc_dm", "om_2", private=True), "@_user_1 重置 内部 7725550001 dry")
+    b._handle(Ctx("ou_x", "oc_dm", "om_3", private=True), "@_user_1 查 7725550001")             # not a reset: not in the report
+    rows = sqlite3.connect(tmp_path / "a.db").execute(
+        "select requester_open_id, chat_id, message_id, ts_et, detail from audit "
+        "where feature='reset_pwd' and event='requested' order by id").fetchall()
+    assert [(r[0], r[1], r[2]) for r in rows] == [("ou_x", "oc_dm", "om_1"), ("ou_x", "oc_dm", "om_2")]
+    assert all(r[3] for r in rows) and "dry=True" in rows[1][4]
+    oplog.main(["oplog", "50", str(tmp_path / "a.db"), "--feature=reset_pwd", "--event=requested", "--days=1"])
+    out = capsys.readouterr().out.strip().splitlines()
+    assert len(out) == 2 and all("ou_x" in line and "reset_pwd/requested" in line for line in out)

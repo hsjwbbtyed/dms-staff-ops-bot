@@ -314,6 +314,9 @@ class StaffOpsBot:
                 else:
                     self._deliver(out, ctx, r, what="创建账号")
                 return
+            if r.feature == RESET:                # every use of 重置密码 is on record: who, when, where (app.oplog)
+                self.audit.log(feature="reset_pwd", event="requested", requester=ctx.requester, chat_id=ctx.chat_id,
+                               message_id=ctx.message_id, detail=f"kind={r.kind_hint or '-'} dry={bool(r.dry)}")
             if r.feature == UNDO:
                 out, card = self.undo.prepare(r.phone, ctx, self._sender_allowed(ctx.requester) or self._it_member(ctx.requester))
                 if card:
