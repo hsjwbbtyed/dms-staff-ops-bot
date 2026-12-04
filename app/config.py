@@ -64,6 +64,8 @@ class Config:
     query: FeatureCfg = field(default_factory=FeatureCfg)
     change_phone: FeatureCfg = field(default_factory=FeatureCfg)
     reset_email_domains: list[str] = field(default_factory=list)
+    # extra domains accepted for the mailbox TYPED in a reset command (external staff have no company mailbox)
+    reset_target_email_domains: list[str] = field(default_factory=lambda: ["gmail.com", "outlook.com"])
     # open_id -> work mailbox, maintained by admins (RESET_EMAIL_MAP=ou_x=a@gofo.com,ou_y=b@gofo.com).
     # When non-empty it is the ONLY source of the requester's mailbox: unlisted people are refused.
     reset_email_map: dict[str, str] = field(default_factory=dict)
@@ -107,6 +109,9 @@ class Config:
             query=FeatureCfg.from_env("QUERY"),
             change_phone=FeatureCfg.from_env("CHANGE_PHONE"),
             reset_email_domains=[d.lower() for d in _csv("RESET_EMAIL_DOMAINS")],
+            reset_target_email_domains=([d.lower() for d in _csv("RESET_TARGET_EMAIL_DOMAINS")]
+                                        if os.getenv("RESET_TARGET_EMAIL_DOMAINS") is not None
+                                        else ["gmail.com", "outlook.com"]),
             bot_allowed_open_ids=[i.lower() for i in _csv("BOT_ALLOWED_OPEN_IDS")],
             reset_email_map={k.strip().lower(): v.strip().lower() for k, _, v in
                              (x.partition("=") for x in _csv("RESET_EMAIL_MAP")) if k.strip() and v.strip()},

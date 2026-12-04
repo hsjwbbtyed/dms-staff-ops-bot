@@ -197,3 +197,15 @@ def test_choice_card_shows_plain_text_one_click_only_and_requester_only(tmp_path
     assert "已处理过" in b.on_card(click(actions[0]["value"])).toast.content          # the other button is dead now
     b._pool.shutdown(wait=True)
     assert fake.resets == ["I1"] and fake.sends == []                                  # only the internal one was reset
+
+
+def test_typed_mailbox_may_be_gmail_or_outlook_but_not_other_domains(tmp_path):
+    s = make(tmp_path, FakeDms())
+    for ok in ("a@gmail.com", "B@Outlook.com", "c@gofo.com"):
+        assert s.check_target_email(ok, "7725550001", CTX) is None
+    out = s.check_target_email("x@evil.com", "7725550001", CTX)
+    assert out.kind == DENIED and "gmail.com" in out.text and "outlook.com" in out.text
+    # the extra domains only apply to a mailbox typed in the command; set empty they switch off
+    only = ResetService(FakeDms().client(), Audit(str(tmp_path / "b.db")), dry_run=False, internal_enabled=False,
+                        email_domains=["gofo.com"], employee_no_of=lambda o: "E1", target_email_domains=[])
+    assert only.check_target_email("a@gmail.com", "7725550001", CTX).kind == DENIED

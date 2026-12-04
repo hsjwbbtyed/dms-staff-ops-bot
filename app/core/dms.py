@@ -404,6 +404,21 @@ class DmsClient:
         return [(int(p["postId"]), str(p.get("postName") or ""), str(p.get("postCode") or ""))
                 for p in body.get("data") or [] if p.get("postId") is not None]
 
+    def group_suppliers(self, names: list[str]) -> dict[str, tuple[str, str]]:
+        """Organisation name (casefolded) -> (supplierId, supplierName), for the 启用 ones that have a supplier (车队).
+        HAR: POST group-info/listAllWeb/desensitize {"groupNameList": [...], "status": "0"}. Live read: it decides writes."""
+        names = sorted({n.strip() for n in names if n and n.strip()})
+        if not names:
+            return {}
+        body = self._call("POST", "/bas-baseapi/pc/group-info/listAllWeb/desensitize",
+                          json={"groupNameList": names, "status": "0"})
+        out: dict[str, tuple[str, str]] = {}
+        for g in body.get("data") or []:
+            sid = str(g.get("supplierId") or "").strip()
+            if sid and g.get("groupName"):
+                out[str(g["groupName"]).strip().casefold()] = (sid, str(g.get("supplierName") or sid))
+        return out
+
     _RENDER_TTL_S = 300
 
     def _cached(self, key, loader):

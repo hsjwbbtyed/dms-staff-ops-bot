@@ -26,6 +26,7 @@ FEATURE = "reset_pwd"
 KIND_NAME = {EXTERNAL: "外部员工", INTERNAL: "内部员工"}
 
 
+DEFAULT_TARGET_EMAIL_DOMAINS = ["gmail.com", "outlook.com"]
 RESET_NEED_EMAIL = "重置密码必须在指令里写收新密码的邮箱，例如：重置 <手机号> <邮箱>（顺序不限）。"
 
 
@@ -33,8 +34,11 @@ class ResetService:
     def __init__(self, dms: DmsClient, audit: Audit, *, dry_run: bool, internal_enabled: bool,
                  email_domains: list[str], employee_no_of: Callable[[str], str | None],
                  profile_email_of: Callable[[str], str | None] | None = None,
-                 email_map: dict[str, str] | None = None):
+                 email_map: dict[str, str] | None = None,
+                 target_email_domains: list[str] | None = None):
         self.dms, self.audit, self.dry_run = dms, audit, dry_run
+        # Mailboxes TYPED in the command (external staff have no company mailbox) may also use these public domains.
+        self.target_email_domains = DEFAULT_TARGET_EMAIL_DOMAINS if target_email_domains is None else target_email_domains
         self.internal_enabled, self.email_domains = internal_enabled, email_domains
         self.employee_no_of = employee_no_of      # Lark open_id -> employee_no
         self.email_map = email_map or {}
@@ -144,10 +148,11 @@ class ResetService:
 
     def check_target_email(self, email: str, phone: str, ctx: Ctx) -> Outcome | None:
         """Mailbox typed in the command: must be inside the allowed domains. None = fine."""
-        if email_allowed(self.email_domains, email):
+        allowed = list(self.email_domains) + [d for d in self.target_email_domains if d not in self.email_domains]
+        if email_allowed(allowed if self.email_domains else [], email):
             return None
         self.audit.log(event="email_domain_denied", email=email, **self._base(ctx, phone=phone))
-        return Outcome(DENIED, f"邮箱域名不在允许范围内（允许：{', '.join(self.email_domains) or '无'}）。")
+        return Outcome(DENIED, f"邮箱域名不在允许范围内（允许：{', '.join(allowed) or '无'}）。")
 
     # ------------------------------------------------------------------ step 2
     def execute(self, kind: str, user_id_str: str, user_no: str, phone: str, ctx: Ctx,

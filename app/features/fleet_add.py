@@ -7,7 +7,9 @@ Command: `添加 <手机号> <组织名> <岗位名>`, the three in any order, e
 Effect = what the 修改 dialog sends (HAR): the person's baseUserGroupsDTOList plus this assignment.
   * not in the group yet  -> group joins the list with [post]
   * already in the group  -> post is appended to that group's postList (already there = no-op)
-A second 车队 (type 2) is NOT refused up front (people hold many); if DMS refuses ("所属组织不能有多个供应商") its message is relayed.
+A second 车队 is fine when it has the SAME 供应商 as the ones he holds (people hold many *-TGD). A different supplier is
+checked up front (group-info/listAllWeb supplierId): the card then offers a TRANSFER (drop the other-supplier 车队, add this
+one) that needs its own click; DMS's own refusal ("所属组织不能有多个供应商") is still relayed if the check could not run.
 `移除 <手机号> <组织名> <岗位>` (also 移出 / 去掉 / 删除 / remove: all the same) is the reverse, ONE post at a time
 (HAR-verified: the dialog sends the group's postList without that post, `groups` untouched). Taking out the last
 post of a group is refused: no HAR shows how DMS treats an empty postList.
@@ -56,6 +58,8 @@ class Plan:
     dtos: tuple[dict, ...]       # the full baseUserGroupsDTOList to save
     phone: str
     remove: bool = False
+    drop: tuple[tuple[int, str, str], ...] = ()   # transfer: (groupId, name, supplier) of the other-supplier 车队 to leave
+    new_supplier: str = ""
 
 
 @dataclass(frozen=True)
@@ -211,10 +215,27 @@ class FleetService:
         held = "、".join(n for p, n, _c in posts if p in have) or "无"
         return None, None, Outcome(NOOP, f"{who} 在 {group.name} 里没有名字含「{text}」的岗位，无需移除。现有岗位：{held}。")
 
-    def _fleet_conflict(self, dtos: list[dict], group: Group, who: str) -> Outcome | None:
-        """No up-front refusal for a second 车队: real staff hold a dozen of them (*-TGD), so DMS decides. If it does
-        refuse ("所属组织不能有多个供应商") execute() relays its own message and nothing has been written."""
-        return None
+    def _supplier_conflicts(self, dtos: list[dict], group: Group) -> tuple[list[tuple[int, str, str]], str]:
+        """His current organisations whose supplier differs from `group`'s -> ([(gid, name, supplier)], new supplier).
+        Organisations without a supplier (站点) never conflict. If the lookup fails DMS decides (its refusal is relayed)."""
+        lookup = getattr(self.dms, "group_suppliers", None)
+        if lookup is None:
+            return [], ""
+        try:
+            by_id = {g.group_id: g for g in self.dms.list_groups()}
+            cur = [(int(d["groupId"]), by_id[int(d["groupId"])].name) for d in dtos
+                   if int(d["groupId"]) in by_id and int(d["groupId"]) != group.group_id]
+            sup = lookup([group.name] + [n for _, n in cur])
+        except DmsAuthError:
+            raise
+        except Exception:  # noqa: BLE001 - a pre-check only: if it cannot run, DMS still refuses a bad add itself
+            log.exception("supplier lookup failed, leaving the decision to DMS")
+            return [], ""
+        mine = sup.get(group.name.casefold())
+        if not mine:
+            return [], ""
+        return [(gid, n, sup[n.casefold()][1]) for gid, n in cur
+                if n.casefold() in sup and sup[n.casefold()][0] != mine[0]], mine[1]
 
     def _plan(self, detail: dict, staff: Staff, group: Group, post: tuple[int, str], phone: str
               ) -> tuple[Plan | None, Outcome | None]:
@@ -227,9 +248,13 @@ class FleetService:
             mine["postList"].append(post[0])
             kind = "add_post"
         else:
-            bad = self._fleet_conflict(dtos, group, who)
-            if bad:
-                return None, bad
+            conf, new_sup = self._supplier_conflicts(dtos, group)
+            if conf:                                  # other supplier: only a transfer can work, and it asks separately
+                gone = {c[0] for c in conf}
+                kept = [d for d in dtos if int(d["groupId"]) not in gone]
+                kept.append({"groupId": group.group_id, "postList": [post[0]]})
+                return Plan(staff, group, post[0], post[1], "transfer", tuple(kept), phone,
+                            drop=tuple(conf), new_supplier=new_sup), None
             dtos.append({"groupId": group.group_id, "postList": [post[0]]})
             kind = "add_group"
         return Plan(staff, group, post[0], post[1], kind, tuple(dtos), phone), None
@@ -364,9 +389,11 @@ class FleetService:
             return None, Outcome(INVALID, f"{who} 在 {group.name} 里移除这些岗位后就没有任何岗位了，这种情况没有验证过，机器人不处理。"
                                           "请在同一条指令里同时写上要添加的新岗位。")
         if mine is None:                                       # joining a new organisation
-            bad = self._fleet_conflict(dtos, group, who)
-            if bad:
-                return None, bad
+            conf, new_sup = self._supplier_conflicts(dtos, group)
+            if conf:
+                held = "、".join(f"{n}（{sp}）" for _, n, sp in conf)
+                return None, Outcome(INVALID, f"{who} 现在挂在 {held}，和 {group.name}（{new_sup}）不是同一供应商，DMS 不允许直接加入。"
+                                              f"需要转移请单独发：添加 <手机号> {group.name} <岗位>，会出转移确认卡。")
             mine = {"groupId": group.group_id, "postList": []}
             dtos.append(mine)
         mine["postList"] = final
@@ -535,7 +562,7 @@ class FleetService:
 
     # ------------------------------------------------------------------ step 2
     def execute(self, user_id_str: str, group_id: int, post_id: int, phone: str, dry: bool, ctx: Ctx,
-                remove: bool = False) -> Outcome:
+                remove: bool = False, drop: tuple[int, ...] = ()) -> Outcome:
         dry = dry or self.dry_run
         base = self._base(ctx, dry, phone=phone)
         user_no = ""
@@ -557,7 +584,11 @@ class FleetService:
                 self.audit.log(event="noop" if bad.kind == NOOP else "refused", target_user_no=user_no,
                                detail=f"{group.name}/{post[1]}", **base)
                 return bad
-            what = f"{group.name}/{post[1]} {plan.kind}"
+            if {c[0] for c in plan.drop} != {int(x) for x in drop}:     # what is dropped must be what the card showed
+                self.audit.log(event="refused", target_user_no=user_no, detail=f"{group.name} transfer differs from card", **base)
+                return Outcome(INVALID, f"该员工的车队情况与确认时不一致（现在{'需要转移' if plan.drop else '不需要转移'}），"
+                                        "没有做任何修改，请重新发起。")
+            what = f"{group.name}/{post[1]} {plan.kind}" + (f" drop={[c[1] for c in plan.drop]}" if plan.drop else "")
             if dry:
                 self.audit.log(event="dry_run", target_user_no=user_no, detail=what, **base)
                 return Outcome(DRY, f"[试运行] 工号 {user_no} 将{_describe(plan)}，未写入 DMS。")
@@ -567,6 +598,8 @@ class FleetService:
             mine = next((g for g in after.get("baseUserGroupsInfoVOS") or [] if int(g["groupId"]) == group_id), None)
             ok = {"add_group": mine is not None and post_id in (mine.get("postList") or []),
                   "add_post": mine is not None and post_id in (mine.get("postList") or []),
+                  "transfer": mine is not None and post_id in (mine.get("postList") or []) and not (
+                      {c[0] for c in plan.drop} & {int(g["groupId"]) for g in after.get("baseUserGroupsInfoVOS") or []}),
                   "remove_post": mine is not None and post_id not in (mine.get("postList") or [])}[plan.kind]
             if not ok:
                 reason = "保存后员工详情里的组织/岗位与预期不符"
@@ -595,6 +628,8 @@ def _describe(plan: Plan, done: bool = False) -> str:
     g = f"{KIND.get(plan.group.type, '组织')} {plan.group.name}"
     if plan.kind == "add_group":
         return f"加入 {g}，岗位「{plan.post_name}」"
+    if plan.kind == "transfer":
+        return f"转到 {g}（供应商 {plan.new_supplier}），退出原车队 {'、'.join(n for _, n, _s in plan.drop)}，岗位「{plan.post_name}」"
     if plan.kind == "remove_post":
         return f"从 {g} 里移除岗位「{plan.post_name}」"
     return f"在 {g} 里追加岗位「{plan.post_name}」"
@@ -640,9 +675,35 @@ def _choice_card(plan: RemoveChoice, ctx: Ctx, dry: bool, nonce: str) -> dict:
     return with_cancel(card, ctx.requester, "fleet_rm", nonce)
 
 
+def _transfer_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
+    s = plan.staff
+    held = "\n".join(f"· {n}（供应商 {sp}）" for _, n, sp in plan.drop)
+    body = (f"**员工**：{s.name or s.name_masked}（工号 {s.user_no}，外部员工）\n**手机**：{s.phone or plan.phone}\n"
+            f"**现有组织**：{s.group_names or '-'}\n\n"
+            f"他现在挂在其他供应商的车队：\n{held}\n"
+            f"和目标 **{plan.group.name}**（供应商 {plan.new_supplier}）不是同一供应商，DMS 不允许一个人跨供应商，**不能直接追加**。\n\n"
+            f"⚠️ 转 = **退出上面 {len(plan.drop)} 个车队的全部授权**，加入 {plan.group.name}，岗位「{plan.post_name}」"
+            "（其它同供应商车队和站点保留）。只想加权限、不想丢原车队，请点取消并联系 IT。")
+    if dry:
+        body += "\n**【试运行】点确认只预览，不会写入 DMS。**"
+    card = {"config": {"wide_screen_mode": True},
+            "header": {"title": {"tag": "plain_text", "content": "跨供应商，需转移确认"}, "template": "red"},
+            "elements": [
+                {"tag": "div", "text": {"tag": "lark_md", "content": body}},
+                {"tag": "action", "actions": [{
+                    "tag": "button", "type": "danger",
+                    "text": {"tag": "plain_text", "content": f"转 · {plan.post_name}"},
+                    "value": {"act": "fleet", "requester": ctx.requester, "uid": s.user_id_str, "gid": plan.group.group_id,
+                              "pid": plan.post_id, "phone": plan.phone, "dry": dry, "nonce": nonce, "rm": False,
+                              "drop": [c[0] for c in plan.drop]}}]}]}
+    return with_cancel(card, ctx.requester, "fleet", nonce)
+
+
 def confirm_card(plan: "Plan | RemoveChoice", ctx: Ctx, dry: bool, nonce: str) -> dict:
     if isinstance(plan, RemoveChoice):
         return _choice_card(plan, ctx, dry, nonce)
+    if plan.kind == "transfer":
+        return _transfer_card(plan, ctx, dry, nonce)
     return with_cancel(_confirm_card(plan, ctx, dry, nonce), ctx.requester, "fleet_rm" if plan.remove else "fleet", nonce)
 
 

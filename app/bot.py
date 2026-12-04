@@ -59,7 +59,8 @@ class StaffOpsBot:
                                   email_domains=cfg.reset_email_domains,
                                   employee_no_of=self.lark.employee_no,
                                   profile_email_of=self.lark.profile_email,
-                                  email_map=cfg.reset_email_map)
+                                  email_map=cfg.reset_email_map,
+                                  target_email_domains=cfg.reset_target_email_domains)
         self.grant = MenuGrantService(dms, audit, cfg.grant.dry_run)
         self.fleet = FleetService(dms, audit, cfg.fleet.dry_run)
         self.query = QueryService(dms, audit)
@@ -615,7 +616,7 @@ class StaffOpsBot:
         try:
             out = self.fleet.execute(value["uid"], int(value["gid"]),
                                      int(value["pid"]), value.get("phone", ""), bool(value.get("dry")), ctx,
-                                     bool(value.get("rm")))
+                                     bool(value.get("rm")), tuple(value.get("drop") or ()))
         except Exception:  # noqa: BLE001
             log.exception("fleet add failed")
             out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "fleet execute raised, see log")

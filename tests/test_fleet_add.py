@@ -23,7 +23,11 @@ POSTS = {158: [(115, "Driver", "000152"), (151, "DSP Driver Lead", "000191"), (2
 class FakeFleetDms:
     """Stateful fake of the external-staff endpoints; shapes from the HAR (detail / update bodies)."""
 
-    def __init__(self, groups=None, status="0", unknown_types=False, update_works=True, strict_supplier=False):
+    SUPPLIERS = {2: ("1", "S-ONE"), 158: ("1", "S-ONE"), 159: ("2", "S-TWO")}      # 站点 118 has none
+
+    def __init__(self, groups=None, status="0", unknown_types=False, update_works=True, strict_supplier=False,
+                 suppliers=False):
+        self.with_suppliers = suppliers
         self.vos = groups if groups is not None else [{"groupId": 118, "postList": [259]}]
         self.status, self.update_works, self.strict = status, update_works, strict_supplier
         self.unknown_types, self.updates, self.phone = unknown_types, [], "7725550001"
@@ -46,6 +50,13 @@ class FakeFleetDms:
             return ok([{"postId": p, "postName": n, "postCode": c, "postLevel": 3, "weight": 0}
                        for p, n, c in POSTS.get(gid, [])])
         body = json.loads(req.content) if req.content else {}
+        if path.endswith("/listAllWeb/desensitize"):
+            if not self.with_suppliers:
+                return httpx.Response(404)
+            names = {n.casefold() for n in body["groupNameList"]}
+            return ok([{"groupId": g["groupId"], "groupName": g["groupName"], "supplierId": self.SUPPLIERS[g["groupId"]][0],
+                        "supplierName": self.SUPPLIERS[g["groupId"]][1]}
+                       for g in GROUPS if g["groupName"].casefold() in names and g["groupId"] in self.SUPPLIERS])
         if path.endswith("/externalStaffUserPage/desensitize"):
             recs = [{"userIdStr": "E1", "userNo": "496358", "userName": "***** test", "phoneNumber": "772***0001",
                      "groupNames": "X", "postName": "Driver", "status": self.status}] if body["phoneNumber"] == self.phone else []
@@ -425,3 +436,52 @@ def test_glued_filler_suffix_is_dropped_from_words():
     r = route("@_user_1 添加 3135559998 LDJ-M88 DSP Driver Lead")                     # real post words stay untouched
     assert r.words == ("LDJ-M88", "DSP", "Driver", "Lead")
     assert route("@_user_1 添加 3135559998 LDJ-M88 权限").words == ("LDJ-M88",)         # a lone 权限 was already dropped
+
+
+def test_other_supplier_gets_a_transfer_card_and_nothing_is_written(tmp_path):
+    fake = FakeFleetDms(groups=[{"groupId": 118, "postList": [259]}, {"groupId": 159, "postList": [115]}],
+                        suppliers=True, strict_supplier=True)
+    s, db = svc(tmp_path, fake)
+    out, plan = s.prepare("7725550001", ("LDJ-M88", "Driver"), CTX)               # 159 is S-TWO, target 158 is S-ONE
+    assert out.kind == CONFIRM and plan.kind == "transfer" and fake.updates == []
+    assert [(g, n, sp) for g, n, sp in plan.drop] == [(159, "LDJ-LGT", "S-TWO")] and plan.new_supplier == "S-ONE"
+    assert plan.dtos == ({"groupId": 118, "postList": [259]}, {"groupId": 158, "postList": [115]})   # 站点 kept, 159 dropped
+    from app.features.fleet_add import confirm_card
+    card = confirm_card(plan, CTX, False, "n1")
+    text = card["elements"][0]["text"]["content"]
+    assert "不能直接追加" in text and "LDJ-LGT" in text and "S-TWO" in text and "S-ONE" in text
+    value = card["elements"][1]["actions"][0]["value"]
+    assert value["drop"] == [159] and card["header"]["title"]["content"] == "跨供应商，需转移确认"
+
+
+def test_transfer_needs_its_own_click_and_drops_only_the_other_supplier(tmp_path):
+    fake = FakeFleetDms(groups=[{"groupId": 118, "postList": [259]}, {"groupId": 159, "postList": [115]}],
+                        suppliers=True, strict_supplier=True)
+    s, db = svc(tmp_path, fake)
+    out = s.execute("E1", 158, 115, "7725550001", False, CTX)                      # a plain "add" click: refused
+    assert out.kind == INVALID and "不一致" in out.text and fake.updates == []
+    out = s.execute("E1", 158, 115, "7725550001", False, CTX, drop=(159,))
+    assert out.kind == DONE and "转到 车队 LDJ-M88" in out.text and "LDJ-LGT" in out.text
+    assert fake.updates[0]["baseUserGroupsDTOList"] == [{"groupId": 118, "postList": [259]}, {"groupId": 158, "postList": [115]}]
+    assert fake.vos == [{"groupId": 118, "postList": [259]}, {"groupId": 158, "postList": [115]}]
+    out = s.execute("E1", 158, 151, "7725550001", False, CTX, drop=(159,))        # card is stale: nothing to drop any more
+    assert out.kind == INVALID and len(fake.updates) == 1
+
+
+def test_same_supplier_and_supplierless_station_need_no_transfer(tmp_path):
+    fake = FakeFleetDms(groups=[{"groupId": 2, "postList": [115]}], suppliers=True, strict_supplier=False)   # both S-ONE
+    s, _ = svc(tmp_path, fake)
+    out, plan = s.prepare("7725550001", ("LDJ-M88", "Driver"), CTX)
+    assert out.kind == CONFIRM and plan.kind == "add_group" and plan.drop == ()
+    out, plan = s.prepare("7725550001", ("LDJ01", "站点路区集包"), CTX)
+    assert plan.kind == "add_group"
+
+
+def test_dry_run_of_a_transfer_writes_nothing_and_multi_op_points_to_the_card(tmp_path):
+    fake = FakeFleetDms(groups=[{"groupId": 159, "postList": [115]}], suppliers=True)
+    s, _ = svc(tmp_path, fake, dry=True)
+    out = s.execute("E1", 158, 115, "7725550001", False, CTX, drop=(159,))
+    assert out.kind == DRY and "转到" in out.text and fake.updates == []
+    s2, _ = svc(tmp_path, fake)
+    out, plan = s2.prepare_multi("7725550001", ("LDJ-M88",), (("add", ("Driver",)), ("add", ("DSP Driver Lead",))), CTX)
+    assert out.kind == INVALID and plan is None and "S-TWO" in out.text and "单独发" in out.text
