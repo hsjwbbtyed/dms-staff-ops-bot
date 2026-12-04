@@ -214,3 +214,52 @@ def test_reset_with_email_any_order_and_new_keywords_gives_a_card(tmp_path):
         b, lark = bot(tmp_path, fake)
         b._handle(CTX, text)
         assert [k for k, _ in lark.sent] == ["interactive"], text
+
+
+def _reset_person_bot(tmp_path, employee_no="GL502212", fail=False):
+    fake = FakeDms()
+    cfg = Config(status=FeatureCfg(True, False, ["oc_1"], []), reset=FeatureCfg(True, False, ["oc_1"], []),
+                 query=FeatureCfg(True, False, ["oc_1"], []), reset_email_domains=["gofo.com"],
+                 bot_allowed_open_ids=["ou_it_member"], reset_allowed_employee_nos=["GL502212"])
+    lark = FakeLark(employee_no)
+    if fail:
+        def boom(open_id):
+            raise RuntimeError("lark down")
+        lark.employee_no = boom
+    return StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "a.db")), lark), lark, fake
+
+
+def _dm(sender, chat_type="p2p"):
+    from types import SimpleNamespace as NS
+    return NS(event=NS(sender=NS(sender_id=NS(open_id=sender)),
+                       message=NS(chat_type=chat_type, chat_id="oc_dm", message_id="m1", mentions=[])))
+
+
+def test_a_person_listed_by_employee_number_may_reset_and_nothing_else(tmp_path):
+    b, lark, fake = _reset_person_bot(tmp_path)
+    assert b._should_handle(_dm("ou_x")) is True                       # answered in a DM although not on the bot-wide list
+    ctx = Ctx("ou_x", "oc_dm", "om_9", private=True)
+    b._handle(ctx, "@_user_1 reset 7725550001 a@gofo.com")
+    assert [c for c in lark.sent if c[0] == "interactive"]              # he gets the confirm card
+    value = [c for c in lark.sent if c[0] == "interactive"][0][1]["elements"][1]["actions"][0]["value"]
+    from types import SimpleNamespace as NS
+    click = NS(event=NS(action=NS(value=value), operator=NS(open_id="ou_x"),
+                        context=NS(open_chat_id="oc_dm", open_message_id="cardR")))
+    assert "处理中" in b.on_card(click).toast.content                    # and may click it
+    b._pool.shutdown(wait=True)
+    assert fake.sends == [{"email": "a@gofo.com", "userId": "E0"}]
+    n = len(lark.sent)
+    b2, lark2, fake2 = _reset_person_bot(tmp_path)
+    for text in ("@_user_1 查 7725550001", "@_user_1 离职 7725550001", "@_user_1 添加 7725550001 LDJ-M88 driver"):
+        b2._handle(Ctx("ou_x", "oc_dm", "om_8", private=True), text)
+    assert not [c for c in lark2.sent if c[0] == "interactive"] and fake2.resets == []      # every other feature stays shut
+    assert "reset" in b2._help("ou_x", True) or "重置" in b2._help("ou_x", True)
+    assert "离职" not in b2._help("ou_x", True)
+
+
+def test_employee_number_not_listed_or_lark_error_means_no(tmp_path):
+    for kw in ({"employee_no": "E100"}, {"fail": True}):
+        b, lark, fake = _reset_person_bot(tmp_path, **kw)
+        assert b._should_handle(_dm("ou_x")) is False
+        b._handle(Ctx("ou_x", "oc_dm", "om_9", private=True), "@_user_1 reset 7725550001 a@gofo.com")
+        assert not [c for c in lark.sent if c[0] == "interactive"] and fake.resets == []

@@ -149,6 +149,8 @@ class StaffOpsBot:
                              ("status", c.status), ("change_phone", c.change_phone), ("create", c.create)) if f.enabled}
         if open_id and not self._sender_allowed(open_id):          # everyone else sees only what is open to them
             on &= (set(c.open_features) - IT_ONLY) | (IT_ONLY if self._it_member(open_id) else set())
+            if self._reset_person(open_id):
+                on |= {"reset"} & {k for k, f in (("reset", c.reset),) if f.enabled}
         return help_text(on, private=private and self._sender_allowed(open_id))
 
     _IT_TTL_S = 600
@@ -178,11 +180,36 @@ class StaffOpsBot:
             self._it_cache = (now if ok else now - self._IT_TTL_S + 30, members)     # a failure is retried after 30 s
         return open_id in members
 
+    def _reset_person(self, open_id: str) -> bool:
+        """A person named by employee number in RESET_ALLOWED_EMPLOYEE_NOS (looked up in Lark, cached 10 min). Such a
+        person may use 重置密码 and nothing else. Fails closed: a Lark error means "no"."""
+        nos = self.cfg.reset_allowed_employee_nos
+        if not (open_id and nos):
+            return False
+        now = time.time()
+        with self._lock:
+            hit = getattr(self, "_reset_cache", {}).get(open_id)
+            if hit and now < hit[0]:
+                return hit[1]
+        try:
+            ok = (self.lark.employee_no(open_id) or "").upper() in nos
+            ttl = self._IT_TTL_S
+        except Exception:  # noqa: BLE001
+            log.exception("could not look up the employee number of %s", open_id)
+            ok, ttl = False, 30
+        with self._lock:
+            if not hasattr(self, "_reset_cache"):
+                self._reset_cache = {}
+            self._reset_cache[open_id] = (now + ttl, ok)
+        return ok
+
     def _chat_open(self, chat_id: str) -> bool:
         """A group the bot is in, when AUTO_WHITELIST_GROUPS is on."""
         return self.cfg.auto_open_groups and self.chats.is_open(chat_id)
 
     def _access(self, fcfg, chat_id: str, open_id: str, key: str = "") -> str | None:
+        if key == "reset" and not self._sender_allowed(open_id) and self._reset_person(open_id):
+            return None                                            # RESET_ALLOWED_EMPLOYEE_NOS: 重置密码 only, anywhere
         if self._sender_allowed(open_id):                          # the owner / BOT_ALLOWED_OPEN_IDS
             if self._chat_open(chat_id):                           # a group the bot was pulled into: whitelisted for them
                 if fcfg.allowed_open_ids and open_id not in fcfg.allowed_open_ids:
@@ -216,7 +243,7 @@ class StaffOpsBot:
         msg, sender = data.event.message, data.event.sender.sender_id.open_id
         if not self._sender_allowed(sender):
             # anyone else gets silence, except an @ to the bot inside a group the bot is in (checked below)
-            if not (msg.chat_type == "group" and self._chat_open(msg.chat_id)):
+            if not (msg.chat_type == "group" and self._chat_open(msg.chat_id)) and not self._reset_person(sender):
                 log.info("ignoring message from a user who may not use the bot chat_type=%s msg=%s",
                          msg.chat_type, msg.message_id)
                 return False
