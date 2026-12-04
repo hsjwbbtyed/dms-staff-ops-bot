@@ -10,14 +10,15 @@ The email is never taken from message text. Two steps: prepare() -> confirm card
 from __future__ import annotations
 
 import logging
-from dataclasses import replace
+import time
+from dataclasses import dataclass, replace
 from typing import Callable
 
 from ..core.audit import Audit
 from ..core.card import with_cancel
-from ..core.dms import (ACTIVE, EXTERNAL, INTERNAL, DmsAuthError, DmsClient, DmsError,
+from ..core.dms import (ACTIVE, STATUS_NAME, EXTERNAL, INTERNAL, DmsAuthError, DmsClient, DmsError,
                         DmsNotSupported, DmsRateLimited, Staff, same_phone)
-from ..core.outcome import CONFIRM, DENIED, DONE, DRY, ESCALATE, INVALID, NOTFOUND, TOKEN_HELP, Ctx, Outcome
+from ..core.outcome import CHOOSE, CONFIRM, DENIED, DONE, DRY, ESCALATE, INVALID, NOTFOUND, TOKEN_HELP, Ctx, Outcome
 from ..core.security import email_allowed, validate_phone
 
 log = logging.getLogger(__name__)
@@ -70,9 +71,7 @@ class ResetService:
                     self.audit.log(event="skip_inactive", detail=f"skipped non-active: {skipped}"[:200], **base)
                     found = active
                 else:
-                    reason = f"匹配到 {len(found)} 个账号（内部/外部），其中在职的有 {len(active)} 个"
-                    self.audit.log(event="escalate", detail=reason, **base)
-                    return Outcome(ESCALATE, f"{reason}，已转人工处理。", reason), None
+                    return self._several(found, active, phone, base)
             staff = found[0]
             if staff.status != ACTIVE:
                 self.audit.log(event="not_active", target_kind=staff.kind,
@@ -90,6 +89,32 @@ class ResetService:
             return Outcome(CONFIRM, ""), staff
         except Exception as e:  # noqa: BLE001
             return self._error(e, base), None
+
+    def _described(self, found: list[Staff]) -> list["Cand"]:
+        """Real name, number, phone and mailbox from each record's detail (nothing masked)."""
+        out = []
+        for c in found:
+            d = self.dms.get_detail(c.user_id_str)
+            out.append(Cand(replace(c, name=d.get("userName") or "", phone=d.get("phoneNumber") or ""),
+                            str(d.get("email") or "")))
+        return out
+
+    def _several(self, found: list[Staff], active: list[Staff], phone: str, base: dict):
+        """One number, several accounts and not exactly one of them in service: show everything in plain text and, when
+        two or more can be reset, let the requester pick which (nothing is guessed)."""
+        everyone = self._described(found)
+        mine = [c for c in everyone if c.staff.status == ACTIVE and same_phone(c.staff.phone, phone)]
+        if len(mine) == 1:                                # the other active ones carry a different real phone: fuzzy hits
+            self.audit.log(event="search", target_kind=mine[0].staff.kind, target_user_no=mine[0].staff.user_no, **base)
+            return Outcome(CONFIRM, ""), mine[0].staff
+        listing = "\n".join(c.line() for c in everyone)
+        if not mine:
+            self.audit.log(event="not_active", detail=f"{len(found)} matches, none usable", **base)
+            return Outcome(DENIED, f"{phone} 匹配到 {len(found)} 个账号，没有可重置的在职账号：\n{listing}"), None
+        self.audit.log(event="choose", detail=f"{len(mine)} active candidates", **base)
+        left = [c for c in everyone if c not in mine]
+        note = ("\n".join(["已跳过（不可重置）："] + [c.line() for c in left])) if left else ""
+        return Outcome(CHOOSE, note), mine
 
     def prepare_job(self, job: str, ctx: Ctx) -> tuple[Outcome, Staff | None]:
         """`重置 <工号>`: find the INTERNAL employee by 员工工号 (exact) and ask for confirmation. Same checks as by phone."""
@@ -207,6 +232,45 @@ class ResetService:
         except Exception:  # noqa: BLE001
             log.exception("audit also failed")
         return Outcome(ESCALATE, "机器人内部错误，已转人工处理。", repr(e))
+
+
+@dataclass(frozen=True)
+class Cand:
+    """A reset candidate with its real (unmasked) details."""
+    staff: Staff
+    email: str = ""
+
+    def line(self) -> str:
+        s = self.staff
+        mail = f"，邮箱 {self.email}" if self.email else ""
+        return (f"· {KIND_NAME[s.kind]} {s.name or s.name_masked}，工号 {s.job_number or s.user_no}，手机 {s.phone}，"
+                f"{STATUS_NAME.get(s.status, s.status)}，{s.group_names} {s.post_name}{mail}")
+
+
+def choice_card(cands: list[Cand], ctx: Ctx, phone: str, email: str, dry: bool, nonce: str, note: str = "") -> dict:
+    """One block per account, real names and numbers, and one button each. The buttons share a nonce: one click only."""
+    now = int(time.time())
+    blocks, buttons = [], []
+    for c in cands:
+        s = c.staff
+        blocks.append(f"**{KIND_NAME[s.kind]}**　{s.name or s.name_masked}\n工号 {s.job_number or s.user_no}　手机 {s.phone}"
+                      f"　{STATUS_NAME.get(s.status, s.status)}\n{s.group_names} {s.post_name}"
+                      + (f"\n邮箱 {c.email}（新密码由 DMS 发到这里）" if s.kind == INTERNAL and c.email else ""))
+        buttons.append({"tag": "button", "type": "danger",
+                        "text": {"tag": "plain_text", "content": f"重置这个：{KIND_NAME[s.kind]} {s.job_number or s.user_no}"},
+                        "value": {"act": "reset", "kind": s.kind, "uid": s.user_id_str, "no": s.user_no,
+                                  "requester": ctx.requester, "phone": phone, "dry": dry, "nonce": nonce, "ts": now,
+                                  "email": email if s.kind == EXTERNAL else ""}})
+    tail = ("**【试运行】点按钮只预览，不会真的重置。**\n" if dry else "") + \
+           "这个手机号对应多个在职账号，请选要重置的那一个（点一次即执行）。"
+    if email:
+        tail += f"外部员工的新密码会发到你指定的 **{email}**。"
+    body = "\n\n".join(blocks) + (f"\n\n{note}" if note else "") + f"\n\n{tail}"
+    card = {"config": {"wide_screen_mode": True},
+            "header": {"title": {"tag": "plain_text", "content": "重置密码：选择账号"}, "template": "orange"},
+            "elements": [{"tag": "div", "text": {"tag": "lark_md", "content": body}},
+                         {"tag": "action", "actions": buttons}]}
+    return with_cancel(card, ctx.requester, "reset", nonce)
 
 
 def _confirm_card(staff: Staff, ctx: Ctx, phone: str, email: str = "", dry: bool = False) -> dict:

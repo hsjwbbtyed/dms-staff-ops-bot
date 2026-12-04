@@ -20,10 +20,10 @@ from .core.card import CANCEL_ACT, cancelled_card
 from .core.chats import ChatRegistry
 from .core.dms import INTERNAL, STATUS_NAME, DmsClient
 from .core.lark import Lark
-from .core.outcome import CONFIRM, DONE, ESCALATE, INVALID, NOOP, TOKEN_HELP, Ctx, Outcome
+from .core.outcome import CHOOSE, CONFIRM, DONE, ESCALATE, INVALID, NOOP, TOKEN_HELP, Ctx, Outcome
 from .core.security import RateLimiter, check_access, mask_phone, validate_phone
 from .features.change_phone import ChangePhoneService
-from .features.reset_pwd import RESET_NEED_EMAIL, ResetService, confirm_card
+from .features.reset_pwd import RESET_NEED_EMAIL, ResetService, choice_card, confirm_card
 from .features.fleet_add import FleetService
 from .features.fleet_add import confirm_card as fleet_card
 from .features.fleet_add import confirm_card_multi as fleet_multi_card
@@ -350,6 +350,10 @@ class StaffOpsBot:
                 if out.kind == CONFIRM and staff:
                     phone = validate_phone(r.phone)[0] or r.phone
                     self._send_card(ctx, confirm_card(staff, ctx, phone, r.email, r.dry))
+                elif out.kind == CHOOSE and staff:
+                    phone = validate_phone(r.phone)[0] or r.phone
+                    self._send_card(ctx, choice_card(staff, ctx, phone, r.email, r.dry or self.cfg.reset.dry_run,
+                                                     uuid.uuid4().hex, out.text))
                 else:
                     self._deliver(out, ctx, r)
         except Exception:  # noqa: BLE001
@@ -395,7 +399,7 @@ class StaffOpsBot:
             phone = phone or (r.phone if r and r.phone else "")
             what = what or (f"{r.feature} " + (STATUS_NAME.get(r.status, "") if r.feature == STATUS else "") if r else "")
             self.lark.dm_owner(
-                f"⚠️ 需人工处理：{out.owner_note}\n功能：{what.strip()} 手机 {mask_phone(phone) if phone else '-'}\n"
+                f"⚠️ 需人工处理：{out.owner_note}\n功能：{what.strip()} 手机 {phone or '-'}\n"
                 f"{self.lark.who(ctx.requester, ctx.chat_id)}\n消息 ID：{ctx.message_id}")
 
     # ------------------------------------------------------------------ card callback
@@ -424,7 +428,7 @@ class StaffOpsBot:
         issued = float(value.get("ts") or 0)                 # a card without a timestamp predates this rule: expired
         if self.cfg.card_ttl_s > 0 and time.time() - issued > self.cfg.card_ttl_s:
             return toast("error", f"这张卡片已过期（超过 {max(1, self.cfg.card_ttl_s // 60)} 分钟），请重新发起。")
-        key = f"{card_msg}:{value.get('nonce') if act in ('grant', 'fleet', 'fleet_rm', 'fleet_multi', 'status', 'undo') else value['uid']}"
+        key = f"{card_msg}:{value.get('nonce') if act in ('grant', 'fleet', 'fleet_rm', 'fleet_multi', 'status', 'undo') or value.get('nonce') else value['uid']}"
         with self._lock:
             if key in self._cancelled:
                 return toast("info", "这个请求已经取消，没有执行。")
@@ -619,7 +623,7 @@ class StaffOpsBot:
         self._ack(out, value)
         if out.kind == ESCALATE:
             self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：重置密码 工号 {value.get('no', '')} "
-                               f"手机 {mask_phone(value.get('phone', ''))}\n{self.lark.who(requester, chat_id)}")
+                               f"手机 {value.get('phone', '') or '-'}\n{self.lark.who(requester, chat_id)}")
 
     # ------------------------------------------------------------------ run
     # ------------------------------------------------------------------ groups the bot is in

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 DONE, NOOP, DRY = "done", "noop", "dry"                # success-like
 INVALID, NOTFOUND, DENIED = "invalid", "notfound", "denied"   # requester can fix; owner not bothered
 ESCALATE = "escalate"                                  # anomaly -> DM the owner
+CHOOSE = "choose"                                      # several candidates: a card lets the person pick one
 CONFIRM = "confirm"                                    # needs a confirmation card
 
 

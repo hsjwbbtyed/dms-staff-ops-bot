@@ -1,7 +1,7 @@
 import pytest
 
 from app.core.audit import Audit
-from app.core.outcome import CONFIRM, DENIED, DONE, DRY, ESCALATE, INVALID, NOTFOUND, Ctx
+from app.core.outcome import CHOOSE, CONFIRM, DENIED, DONE, DRY, ESCALATE, INVALID, NOTFOUND, Ctx
 from app.features.reset_pwd import ResetService
 from tests.helpers import FakeDms
 
@@ -23,7 +23,7 @@ def test_prepare_find_one_active(tmp_path):
 def test_prepare_rejections(tmp_path):
     assert make(tmp_path, FakeDms()).prepare("77255", None, CTX)[0].kind == INVALID
     assert make(tmp_path, FakeDms(records=0)).prepare("7725550001", None, CTX)[0].kind == NOTFOUND
-    assert make(tmp_path, FakeDms(records=2)).prepare("7725550001", None, CTX)[0].kind == ESCALATE
+    assert make(tmp_path, FakeDms(records=2)).prepare("7725550001", None, CTX)[0].kind == CHOOSE        # two active: pick one
     assert make(tmp_path, FakeDms(status="1")).prepare("7725550001", None, CTX)[0].kind == DENIED
     assert make(tmp_path, FakeDms()).prepare("7725550001", "internal", CTX)[0].kind == DENIED
 
@@ -91,7 +91,7 @@ def test_internal_prepare_and_reset_has_no_send_step(tmp_path):
 def test_internal_search_off_by_default_and_ambiguity(tmp_path):
     assert real(tmp_path, FakeDms(records=0, internal=[STAFF]), internal=False).prepare("8575550009", None, CTX)[0].kind == NOTFOUND
     both = FakeDms(records=1, phone="8575550009", internal=[STAFF])        # same phone in external AND internal
-    assert real(tmp_path, both).prepare("8575550009", None, CTX)[0].kind == ESCALATE
+    assert real(tmp_path, both).prepare("8575550009", None, CTX)[0].kind == CHOOSE
 
 
 def test_prepare_rejects_fuzzy_phone_mismatch(tmp_path):
@@ -168,6 +168,32 @@ def test_same_phone_in_two_accounts_skips_the_one_who_left(tmp_path):
     out, staff = real(tmp_path, left_external).prepare("8575550009", None, CTX)
     assert out.kind == CONFIRM and staff.kind == "internal" and staff.user_id_str == "I1"
     both_left = FakeDms(records=1, status="1", phone="8575550009", internal=[dict(STAFF, status="1")])
-    assert real(tmp_path, both_left).prepare("8575550009", None, CTX)[0].kind == ESCALATE     # nobody to pick
+    out, _ = real(tmp_path, both_left).prepare("8575550009", None, CTX)
+    assert out.kind == DENIED and "没有可重置的在职账号" in out.text and "8575550009" in out.text    # listed in plain text
     two_active = FakeDms(records=1, phone="8575550009", internal=[STAFF])
-    assert real(tmp_path, two_active).prepare("8575550009", None, CTX)[0].kind == ESCALATE    # still ambiguous
+    out, cands = real(tmp_path, two_active).prepare("8575550009", None, CTX)
+    assert out.kind == CHOOSE and [c.staff.kind for c in cands] == ["external", "internal"]    # nothing guessed: pick
+    assert all("*" not in c.staff.phone and c.staff.phone for c in cands)                    # real numbers, no stars
+
+
+def test_choice_card_shows_plain_text_one_click_only_and_requester_only(tmp_path):
+    from tests.test_bot import bot
+    fake = FakeDms(records=1, phone="8575550009", internal=[STAFF])
+    b, lark = bot(tmp_path, fake)
+    b.reset.internal_enabled = True
+    b._handle(CTX, "@_user_1 reset 8575550009 me@gofo.com")
+    (kind, card), = lark.sent
+    assert kind == "interactive" and card["header"]["title"]["content"] == "重置密码：选择账号"
+    body = card["elements"][0]["text"]["content"]
+    assert "8575550009" in body and "*" not in body.replace("**", "")            # real number, no masking stars
+    actions = card["elements"][1]["actions"]
+    assert [a["value"]["kind"] for a in actions[:2]] == ["external", "internal"] and actions[2]["value"]["act"] == "cancel"
+    assert len({a["value"]["nonce"] for a in actions[:2]}) == 1 and all(a["value"]["ts"] for a in actions[:2])
+    click = lambda v, who="ou_1": __import__("types").SimpleNamespace(event=__import__("types").SimpleNamespace(   # noqa: E731
+        action=__import__("types").SimpleNamespace(value=v), operator=__import__("types").SimpleNamespace(open_id=who),
+        context=__import__("types").SimpleNamespace(open_chat_id="oc_1", open_message_id="cardC")))
+    assert "只有发起人" in b.on_card(click(actions[1]["value"], "ou_evil")).toast.content
+    assert "处理中" in b.on_card(click(actions[1]["value"])).toast.content
+    assert "已处理过" in b.on_card(click(actions[0]["value"])).toast.content          # the other button is dead now
+    b._pool.shutdown(wait=True)
+    assert fake.resets == ["I1"] and fake.sends == []                                  # only the internal one was reset
