@@ -257,8 +257,10 @@ class MenuGrantService:
         for raw in phones:
             job = bool(_JOB.fullmatch(raw))
             phone, err = ("", "") if job else validate_phone(raw)
+            if not (job or phone) and len(digits(raw)) >= 7:        # not a US number, but a number all the same (test accounts)
+                phone = digits(raw)
             if not (job or phone):
-                problems.append(f"{raw}：不是 10 位手机号")
+                problems.append(f"{raw}：不是手机号或工号（至少 7 位数字）")
                 continue
             tag = raw.upper() if job else phone
             try:

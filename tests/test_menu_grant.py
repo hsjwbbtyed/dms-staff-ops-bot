@@ -285,7 +285,7 @@ def test_phone_mode_classifies_every_number(tmp_path):
     assert [w.mold for w in plan.single] == ["0", "1"]
     text = " | ".join(plan.problems)
     for needle in ("7725550003：已离职", "7725550004：详情里的手机号与查询不一致", "7725550005：匹配到 2 个员工",
-                   "7725550009：内部员工里查不到", "123：不是 10 位手机号"):
+                   "7725550009：内部员工里查不到", "123：不是手机号或工号"):
         assert needle in text, needle
 
 
@@ -394,3 +394,20 @@ def test_add_menu_keyword_in_every_spelling():
         r = route(t)
         assert r.feature == GRANT and r.phones == ("7725550001",) and r.words == ("站点签入",), t
     assert route("@_user_1 add 7725550001 LDJ-M88 driver").feature != GRANT              # roles stay roles
+
+
+def test_a_long_made_up_number_is_a_person_not_part_of_the_menu_name(tmp_path):
+    """`add menu 20251024002 dfw01 站点pda 站点签入`: the number is the person (no site, no 10-digit rule)."""
+    r = route("@_user_1 add menu 20251024002 dfw01 站点pda 站点签入")
+    assert r.feature == GRANT and r.phones == ("20251024002",) and r.words == ("dfw01", "站点pda", "站点签入")
+    fake = FakeMenuDms()
+    fake.people.append({"idstr": "P9", "no": "2009", "phone": "20251024002", "groups": "LBB01", "status": "0", "mold": "1"})
+    s, _ = svc(tmp_path, fake)
+    out, plan = s.prepare("", "站点PDA 站点签入", CTX, phones=r.phones)
+    assert out.kind == CONFIRM and [w.user_no for w in plan.single] == ["2009"]
+    # several people, one menu, one command (long and short numbers, an employee number, commas)
+    r = route("@_user_1 加权限 站点pda 站点签入 20251024002, 7725550002 GL2002")
+    assert r.phones == ("20251024002", "7725550002", "GL2002")
+    out, plan = s.prepare("", "站点PDA 站点签入", CTX, phones=r.phones)
+    assert out.kind == CONFIRM and sorted(w.user_no for w in plan.single) == ["2002", "2009"]
+    assert len(plan.problems) == 1 and "GL2002" in plan.problems[0] and "同一个人" in plan.problems[0]   # same person twice

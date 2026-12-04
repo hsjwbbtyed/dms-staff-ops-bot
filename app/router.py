@@ -79,6 +79,14 @@ def _phone_word(w: str) -> str | None:
     return d if len(d) == 10 else None
 
 
+def _long_number_word(w: str) -> str | None:
+    """A number of any length from 7 digits (people make up test numbers like 20251024002): its digits, as typed."""
+    if not re.fullmatch(r"\+?[\d\-().]{7,24}", w):
+        return None
+    d = re.sub(r"\D", "", w)
+    return d if 7 <= len(d) <= 15 else None
+
+
 @dataclass(frozen=True)
 class Route:
     feature: str
@@ -267,7 +275,7 @@ def route(text: str) -> Route | None:
     if g:
         words = re.sub(r"试运行|\bdry\b", " ", t[:g.start()] + " " + t[g.end():], flags=re.I).split()
         words = [w for w in re.sub(r"[,，、;；]", " ", " ".join(words)).split()]
-        who = lambda w: _phone_word(w) or _job_word(w)        # noqa: E731  (a phone number or an employee number)
+        who = lambda w: _phone_word(w) or _job_word(w) or _long_number_word(w)   # noqa: E731  (phone / employee number / test number)
         phones = tuple(dict.fromkeys(d for w in words if (d := who(w))))
         plain = tuple(w for w in words if not who(w))      # site / system / menu words, any order (the service sorts them out)
         if phones:                                # "加权限 站点PDA 站点签入 7725550001 7725550002"
