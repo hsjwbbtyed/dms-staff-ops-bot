@@ -585,3 +585,42 @@ def test_bot_swap_card_click_and_access(tmp_path):
     assert b2.on_card(_click(val2, who="ou_ok")).toast.content
     b2._pool.shutdown(wait=True)
     assert len(fake2.updates) == 1
+
+
+# ---------------------------------------------------------------- 功能菜单
+def test_menu_word_routes_and_card_lists_only_what_the_person_may_use(tmp_path):
+    from app.router import MENU_CMD
+    for t in ("菜单", "@_user_1 功能", "有哪些功能", "menu"):
+        assert route(t).feature == MENU_CMD, t
+    assert route("查 7725550001").feature != MENU_CMD
+    b, lark = _bot(tmp_path, FakeFleetDms(), allowed=["ou_1"])
+    b._handle(CTX, "@_user_1 菜单")
+    (msg_type, card), = lark.sent
+    labels = [e["actions"][0]["text"]["content"] for e in card["elements"] if e["tag"] == "action"]
+    assert msg_type == "interactive" and any("换车队" in x for x in labels) and any("添加" in x for x in labels)
+    assert not any("加菜单" in x for x in labels)                                           # 加权限 is private-chat only
+
+
+def test_menu_for_an_outsider_shows_only_open_features(tmp_path):
+    b, lark = _bot(tmp_path, FakeFleetDms(), allowed=["ou_ok"])
+    b._handle(Ctx("ou_x", "oc_1", "om_1"), "@_user_1 菜单")
+    labels = [e["actions"][0]["text"]["content"] for e in lark.sent[0][1]["elements"] if e["tag"] == "action"]
+    assert not any("换车队" in x or "添加" in x for x in labels)
+    forged = {"act": "menu_pick", "requester": "ou_x", "key": "fleet_swap"}
+    assert b.on_card(_click(forged, who="ou_x")).toast.type == "error" and lark.replies == []
+
+
+def test_menu_click_shows_usage_only_for_the_requester_and_writes_nothing(tmp_path):
+    fake = FakeFleetDms()
+    b, lark = _bot(tmp_path, fake, allowed=["ou_1"])
+    b._handle(CTX, "@_user_1 菜单")
+    btn = next(e["actions"][0] for e in lark.sent[0][1]["elements"] if e["tag"] == "action" and "换车队" in e["actions"][0]["text"]["content"])
+    assert btn["value"]["act"] == "menu_pick"
+    assert b.on_card(_click(btn["value"], who="ou_evil")).toast.content.startswith("这是别人的菜单")
+    assert "用法已发" in b.on_card(_click(btn["value"])).toast.content
+    b._pool.shutdown(wait=True)
+    assert fake.updates == [] and any("换车队 <手机号> <新车队>" in str(x) for x in lark.replies)
+    b2, _ = _bot(tmp_path, fake, allowed=["ou_1"])
+    r = b2.on_card(_click({"act": "menu_pick", "requester": "ou_1", "key": "reset"}))
+    assert r.toast.type == "error" and "用法已发" not in r.toast.content           # reset is not switched on for this chat
+    assert b2.on_card(_click({"act": "menu_pick", "requester": "ou_1", "key": "nope"})).toast.content == "未知操作"

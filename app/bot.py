@@ -37,7 +37,7 @@ from .features.query import QueryService
 from .features.menu_grant import confirm_card as grant_card
 from .features.status import StatusService
 from .features.status import confirm_card as status_card
-from .router import (MAX_QUERY_TARGETS, CHANGE_PHONE, CREATE, FLEET_SWAP, CHANGE_PHONE_CONFIRM, FLEET, FLEET_MULTI, FLEET_REMOVE, GRANT, HELP_CMD, QUERY, QUERY_ORG, RESET, UNDO, STATUS,
+from .router import (MAX_QUERY_TARGETS, CHANGE_PHONE, CREATE, FLEET_SWAP, CHANGE_PHONE_CONFIRM, FLEET, FLEET_MULTI, FLEET_REMOVE, GRANT, HELP_CMD, MENU_CMD, MENU_ITEMS, QUERY, QUERY_ORG, RESET, UNDO, STATUS,
                      UNKNOWN, Route, help_text, route)
 
 log = logging.getLogger(__name__)
@@ -143,7 +143,7 @@ class StaffOpsBot:
             return list(c.bot_allowed_open_ids)
         return [c.owner_open_id.lower()]
 
-    def _help(self, open_id: str = "", private: bool = False) -> str:
+    def _features_on(self, open_id: str = "") -> set[str]:
         c = self.cfg
         on = {k for k, f in (("query", c.query), ("fleet", c.fleet), ("fleet_swap", c.fleet), ("undo", c.fleet), ("grant", c.grant), ("reset", c.reset),
                              ("status", c.status), ("change_phone", c.change_phone), ("create", c.create)) if f.enabled}
@@ -151,7 +151,49 @@ class StaffOpsBot:
             on &= (set(c.open_features) - IT_ONLY) | (IT_ONLY if self._it_member(open_id) else set())
             if self._reset_person(open_id):
                 on |= {"reset"} & {k for k, f in (("reset", c.reset),) if f.enabled}
-        return help_text(on, private=private and self._sender_allowed(open_id))
+        return on
+
+    def _help(self, open_id: str = "", private: bool = False) -> str:
+        return help_text(self._features_on(open_id), private=private and self._sender_allowed(open_id))
+
+    def _menu_card(self, ctx: Ctx) -> dict:
+        on = self._features_on(ctx.requester)
+        els = [{"tag": "div", "text": {"tag": "plain_text", "content": "请选择要办的事（点按钮会告诉你怎么发指令）："}}]
+        for k, (label, _usage) in MENU_ITEMS.items():
+            if k in on and (ctx.private or k != "grant"):
+                els.append({"tag": "action", "actions": [{
+                    "tag": "button", "type": "primary" if k == "query" else "default",
+                    "text": {"tag": "plain_text", "content": label},
+                    "value": {"act": "menu_pick", "requester": ctx.requester, "key": k}}]})
+        els.append({"tag": "note", "elements": [{"tag": "plain_text", "content":
+                    "点按钮只显示用法，不会修改任何数据；真正修改前都会先弹确认卡。发「帮助」看完整说明。"}]})
+        return {"config": {"wide_screen_mode": True},
+                "header": {"title": {"tag": "plain_text", "content": "DMS 员工运维：功能菜单"}, "template": "blue"},
+                "elements": els}
+
+    def _on_menu_pick(self, value: dict, clicker: str, chat_id: str, card_msg: str, toast) -> P2CardActionTriggerResponse:
+        key = value.get("key")
+        if key not in MENU_ITEMS:
+            return toast("error", "未知操作")
+        if clicker != value.get("requester"):
+            return toast("error", "这是别人的菜单，请自己发「菜单」。")
+        fcfg = {"query": self.cfg.query, "fleet": self.cfg.fleet, "fleet_swap": self.cfg.fleet, "undo": self.cfg.fleet,
+                "grant": self.cfg.grant, "reset": self.cfg.reset, "status": self.cfg.status,
+                "change_phone": self.cfg.change_phone, "create": self.cfg.create}[key]
+        denied = self._access(fcfg, chat_id, clicker, _ACT_KEY.get(key, key))
+        if denied or not fcfg.enabled or key not in self._features_on(clicker):
+            return toast("error", denied or "该功能暂未开通，或你没有使用权限。")
+        if not self.limiter.allow(clicker):
+            return toast("error", "操作过于频繁，请稍后再试。")
+        label, usage = MENU_ITEMS[key]
+        self._pool.submit(self._safe_reply, card_msg, f"【{label}】\n发给我（@我 + 下面的格式，< > 里换成真实内容）：\n{usage}")
+        return toast("info", "用法已发到对话里。")
+
+    def _safe_reply(self, message_id: str, text: str) -> None:
+        try:
+            self.lark.reply(message_id, text)
+        except Exception:  # noqa: BLE001
+            log.exception("menu reply failed")
 
     _IT_TTL_S = 600
 
@@ -286,6 +328,8 @@ class StaffOpsBot:
             r = route(text)
             if not r:
                 return self.lark.reply(ctx.message_id, self._help(ctx.requester, ctx.private))     # not a command -> the help
+            if r.feature == MENU_CMD:                           # "菜单" -> the feature menu card
+                return self._send_card(ctx, self._menu_card(ctx))
             if r.feature == HELP_CMD:
                 return self.lark.reply(ctx.message_id, self._help(ctx.requester, ctx.private))
             r = self._reroute(r, ctx)
@@ -490,6 +534,8 @@ class StaffOpsBot:
         act = value.get("act")
         if act == CANCEL_ACT:
             return self._on_cancel(value, clicker, chat_id, card_msg, toast)
+        if act == "menu_pick":
+            return self._on_menu_pick(value, clicker, chat_id, card_msg, toast)
         if act == "undo_open":
             return self._on_undo_open(value, clicker, chat_id, card_msg, toast)
         if act not in ("reset", "grant", "fleet", "fleet_rm", "fleet_multi", "fleet_swap", "status", "undo", "create"):

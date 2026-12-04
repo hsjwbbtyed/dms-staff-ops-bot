@@ -8,6 +8,7 @@ from .core.dms import ACTIVE, EXTERNAL, INTERNAL, LEFT
 from .core.security import extract_phone_digits, strip_mentions
 
 HELP_CMD = "help"
+MENU_CMD = "menu"                  # 功能菜单卡片: one button per feature, shows how to type it
 FLEET_MULTI = "fleet_multi"        # one message that adds and removes posts of the same person in the same group
 UNDO = "undo"                      # put an employee back to the state before the bot's last change
 QUERY_ORG = "query_org"            # "does fleet X exist?" (read-only, same switch as 查询)
@@ -46,6 +47,7 @@ _QUERY_WORD = re.compile(r"查询|查看|查一下|查找|查查|搜索|检索|�
 # "772 555 0001", "(772) 555-0001", "+1 772-555-0001" -> "7725550001" (11 digits with a leading 1 lose it, as in validate_phone)
 # the separators after a country code are only consumed when there really is a "1" / "+1" (never the space before the number)
 _SPACED_PHONE = re.compile(r"(?<![\d*])(?:\+?1[\s\-.]*)?\(?(\d{3})\)?[\s\-.]*(\d{3})[\s\-.]*(\d{4})(?!\d)")
+_MENU_WORD = re.compile(r"^\W*(?:菜单|功能菜单|功能|功能列表|有哪些功能|有什么功能|能做什么|你能做什么|能干什么|menu|features|what can you do)\W*$", re.I)
 _HELP_WORD = re.compile(r"^\W*(?:帮助|help|用法|怎么用|\?|？)\W*$", re.I)     # the whole message is just "帮助"
 _MASKED = re.compile(r"\d[\d\-]*\*{2,}[\d\-]*\d")      # "112***2600": a number copied from a masked display
 _CJK_NO = r"(?<![\u4e00-\u9fff]){}(?![\u4e00-\u9fff])"                 # a lone character, not inside a word
@@ -127,13 +129,25 @@ HELP_LINES = {          # the bot lists only the features that are switched on (
     "status": "· 在职状态：离职 / resign / terminate / inactive <手机号>；在职 / 复职 / activate / reactivate / active <手机号>",
     "change_phone": "· 改手机号 <旧号> <新号>：改司机手机号（顺序不限，可用「旧」「新」标出），之后回复 验证码 <码>",
 }
+# 功能菜单: key (same keys as HELP_LINES) -> (button text, what to type). The button only shows the usage; it runs nothing.
+MENU_ITEMS = {
+    "query": ("查询某人 / 查询车队（站点、岗位、权限）", "查 <手机号或6位工号>\n这个号码是谁 <手机号>\n查车队 <车队名>"),
+    "fleet": ("添加 / 移除岗位", "添加 <手机号> <组织或车队> <岗位>\n移除 <手机号> <组织或车队> <岗位>\n顺序不限，一条里可以同时加和移除"),
+    "fleet_swap": ("换车队（岗位不变）", "换车队 <手机号> <新车队>\n原车队自动识别；他挂着多个车队时把要换掉的也写上"),
+    "grant": ("批量加菜单权限（仅私聊）", "加权限 <手机号…> <菜单名>\n菜单名说个大概就行，机器人会在整棵菜单树里找；找到多个只列出来不授予"),
+    "create": ("创建临时工账号", "创建 <组织/车队> <岗位> <部门> <手机号…> <邮箱>\n一个手机号一个账号，最多 5 个，初始密码发到该邮箱；创建后不能撤回"),
+    "reset": ("重置密码", "重置 <手机号> <邮箱>\n内部员工：重置 内部 <手机号>"),
+    "status": ("离职 / 复职", "离职 <手机号>\n复职 <手机号>"),
+    "change_phone": ("改司机手机号", "改手机号 <旧号> <新号>\n之后回复：验证码 <码>"),
+    "undo": ("撤回上一步修改", "撤回 [<手机号>]\n可连续撤回"),
+}
 UNKNOWN = "没看懂这条指令。发「帮助」查看用法。"
 
 
 def help_text(enabled=None, private: bool = False) -> str:
     lines = [v for k, v in HELP_LINES.items() if (enabled is None or k in enabled) and (private or k != "grant")]
     return "\n".join(["用法（@我 + 指令，中英文都行，手机号写完整 10 位）：", *lines,
-                      "· 帮助：帮助 / help / 用法", "\n后面加 dry / 试运行 只预览，不修改。"])
+                      "· 功能列表：发「功能」弹出按钮卡片，点哪个功能就告诉你怎么发\n· 帮助：帮助 / help / 用法", "\n后面加 dry / 试运行 只预览，不修改。"])
 
 
 HELP = help_text()
@@ -262,6 +276,8 @@ def route(text: str) -> Route | None:
     if m:                                   # keep the email's digits out of phone extraction
         text = text[:m.start()] + " " + text[m.end():]
     t = _squash(strip_mentions(text))
+    if _MENU_WORD.match(t):
+        return Route(MENU_CMD, None)
     if _HELP_WORD.match(t):
         return Route(HELP_CMD, None)
     u = _UNDO_WORD.match(t)
