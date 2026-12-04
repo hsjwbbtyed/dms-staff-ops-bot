@@ -18,7 +18,7 @@ _INVISIBLE = {ord(c): None for c in "\u200b\u200c\u200d\u200e\u200f\u202a\u202b\
 
 
 def clean_text(text: str) -> str:
-    """What people paste is not what they see: non-breaking hyphens / en dashes in "(470) 563\u20115757", invisible
+    """What people paste is not what they see: non-breaking hyphens / en dashes in "(555) 010\u20111234", invisible
     left-to-right marks Lark puts around numbers, no-break spaces, full-width digits and brackets. Turn all of that
     into the plain characters the parsers expect (full-width -> ASCII via NFKC, every dash -> "-", invisibles gone)."""
     return unicodedata.normalize("NFKC", text).translate(_INVISIBLE).translate(_DASHES)

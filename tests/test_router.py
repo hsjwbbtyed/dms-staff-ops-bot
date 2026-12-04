@@ -110,9 +110,24 @@ def test_mailto_link_only_visible_text_is_parsed():
 
 
 def test_pasted_numbers_with_odd_dashes_invisible_marks_and_fullwidth_still_parse():
-    """"(470) 563‑5757" showed up as a 6-digit number: the dash was a non-breaking hyphen."""
-    for t in ("@_user_1 改在职 (470) 563‑5757", "@_user_1 改在职 (470) 563–5757", "@_user_1 改在职 ‎(470) 563-5757‎",
-              "@_user_1 改在职 (470)‎ 563-5757", "@_user_1 改在职 (470) 563-5757", "@_user_1 改在职 （470） 563－5757",
-              "@_user_1 改在职 ４７０５６３５７５７"):
+    """"(555) 010‑1234" showed up as a 6-digit number: the dash was a non-breaking hyphen."""
+    for t in ("@_user_1 改在职 (555) 010‑1234", "@_user_1 改在职 (555) 010–1234", "@_user_1 改在职 ‎(555) 010-1234‎",
+              "@_user_1 改在职 (555)‎ 010-1234", "@_user_1 改在职 (555) 010-1234", "@_user_1 改在职 （555） 010－1234",
+              "@_user_1 改在职 ５５５０１０１２３４"):
         r = route(t)
-        assert r and r.feature == "status" and r.phone == "4705635757", repr(t)
+        assert r and r.feature == "status" and r.phone == "5550101234", repr(t)
+
+
+def test_fuzzy_status_requests_vs_questions():
+    """A request phrased as a question still changes ("可以改成在职吗"); a plain question only looks ("现在是在职吗")."""
+    P = "\u202a+1 (555) 010\u20111234\u202c"
+    change = {"可以改成在职吗": "0", "能不能恢复在职": "0", "麻烦激活": "0", "重新启用": "0", "账号被停用了，帮忙开通": "0",
+              "账号被停用了，帮忙恢复": "0", "离职了，帮忙处理一下": "1", "这个人要离职，帮忙改下": "1", "办理离职": "1",
+              "改成离职吗": "1", "please reactivate": "0", "set to inactive": "1", "can you set it back to active?": "0"}
+    for text, status in change.items():
+        r = route(f"@_user_1 {P} {text}")
+        assert r and r.feature == "status" and r.status == status and r.phone == "5550101234", text
+    for text in ("现在是在职吗", "是不是离职了", "还在职吗", "查一下是不是在职", "is he still active?"):
+        r = route(f"@_user_1 {P} {text}")
+        assert r and r.feature == "query" and r.phone == "5550101234", text
+    assert route("@_user_1 离职 7725550001").status == "1" and route("@_user_1 在职 7725550001").status == "0"

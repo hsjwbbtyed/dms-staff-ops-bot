@@ -133,7 +133,7 @@ class QueryService:
         return []
 
     def _find_job(self, job: str) -> list[tuple[str, Staff]]:
-        """An employee number as typed (700452 or GL700452): internal 员工工号 with and without the GL prefix, plus the
+        """An employee number as typed (700001 or GL700001): internal 员工工号 with and without the GL prefix, plus the
         employee number (userNo) of internal and external staff. Every search is exact."""
         bare = job[2:] if job.upper().startswith("GL") else job
         out: dict[str, tuple[str, Staff]] = {}

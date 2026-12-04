@@ -42,13 +42,13 @@ def test_query_accepts_any_number_length_and_searches_the_number_as_written(tmp_
         def search_external_by_phone(self, p): return []
         def search_internal_by_phone(self, p):
             asked.append(p)
-            return [Staff("internal", "U1", "512940", "N", "", "", "", "0")] if p == "12032026001" else []
-        def get_detail(self, uid): return {"phoneNumber": "12032026001", "userName": "Test", "status": "0", "baseUserGroupsInfoVOS": []}
+            return [Staff("internal", "U1", "512001", "N", "", "", "", "0")] if p == "15550100001" else []
+        def get_detail(self, uid): return {"phoneNumber": "15550100001", "userName": "Test", "status": "0", "baseUserGroupsInfoVOS": []}
         def user_bind_menus(self, uid): return []
         def list_groups(self): return []
     svc = QueryService(D(), Audit(str(tmp_path / "q.db")))
-    out, card = svc.run("12032026001", Ctx("ou_1", "oc_1", "om_1"))
-    assert out.kind == DONE and card and asked[0] == "12032026001"        # as written, 11 digits starting with 1
+    out, card = svc.run("15550100001", Ctx("ou_1", "oc_1", "om_1"))
+    assert out.kind == DONE and card and asked[0] == "15550100001"        # as written, 11 digits starting with 1
     assert svc.run("99999999999999", Ctx("ou_1", "oc_1", "om_1"))[0].kind == NOTFOUND       # 14 digits is fine, just not found
     assert svc.run("12345", Ctx("ou_1", "oc_1", "om_1"))[0].kind == INVALID                  # too short is still a typo
 
@@ -60,8 +60,8 @@ def test_query_by_employee_number_six_digits_without_gl(tmp_path):
     from app.features.query import QueryService
     from app.router import QUERY, route
 
-    for text, job, phone in (("@_user_1 查 700452", "700452", "700452"), ("@_user_1 查 GL700452", "GL700452", "700452"),
-                             ("@_user_1 查 8572669979", "", "8572669979"), ("@_user_1 查 12032026001", "", "12032026001")):
+    for text, job, phone in (("@_user_1 查 700001", "700001", "700001"), ("@_user_1 查 GL700001", "GL700001", "700001"),
+                             ("@_user_1 查 5550100002", "", "5550100002"), ("@_user_1 查 15550100001", "", "15550100001")):
         r = route(text)
         assert (r.feature, r.job, r.phone) == (QUERY, job, phone), text
 
@@ -70,7 +70,7 @@ def test_query_by_employee_number_six_digits_without_gl(tmp_path):
     class D:
         def search_internal_by_job_number(self, j):
             calls.append(("job", j))
-            return [Staff("internal", "U7", "454001", "N", "", "", "", "0", job_number="GL700452")] if j == "GL700452" else []
+            return [Staff("internal", "U7", "454000", "N", "", "", "", "0", job_number="GL700001")] if j == "GL700001" else []
         def search_internal_by_user_no(self, n): calls.append(("uno", n)); return []
         def search_external_by_user_no(self, n): calls.append(("ext", n)); return []
         def search_external_by_phone(self, p): return []
@@ -79,8 +79,8 @@ def test_query_by_employee_number_six_digits_without_gl(tmp_path):
         def user_bind_menus(self, uid): return []
         def list_groups(self): return []
     svc = QueryService(D(), Audit(str(tmp_path / "q.db")))
-    out, card = svc.run("700452", Ctx("ou_1", "oc_1", "om_1"), "700452")
+    out, card = svc.run("700001", Ctx("ou_1", "oc_1", "om_1"), "700001")
     assert out.kind == DONE and card                                       # found through GL + the bare number
-    assert ("job", "GL700452") in calls and ("job", "700452") in calls and ("ext", "700452") in calls
+    assert ("job", "GL700001") in calls and ("job", "700001") in calls and ("ext", "700001") in calls
     out, card = svc.run(None, Ctx("ou_1", "oc_1", "om_1"), "123456")
     assert out.kind == NOTFOUND and "员工号 123456" in out.text and card is None

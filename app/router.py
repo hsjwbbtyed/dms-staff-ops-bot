@@ -29,6 +29,16 @@ _ORG_WORD = re.compile(r"车队|组织|站点|\b(?:fleet|org|organi[sz]ation|sta
 _EXIST_WORD = re.compile(r"是否存在|存不存在|存在吗|存在不|存在么|有没有|是否有|有吗|有没|\b(?:exists?|existing)\b", re.I)
 # read-only; only when nothing else matched. A lone 查 counts ("查 1121202600", "查1121202600") but not inside a
 # word (检查 / 排查): no CJK character right before or after it.
+_LEFT_WORD = re.compile(r"离职|停用|禁用|\b(?:resign(?:ed)?|terminate[d]?|deactivate[d]?|disable[d]?|inactive|offboard|quit)\b", re.I)
+_ACTIVE_WORD = re.compile(r"在职|在岗|复职|复工|恢复|激活|启用|开通|\b(?:reactivate[d]?|activate[d]?|active|enable[d]?|reinstate[d]?|rehire[d]?|restore[d]?)\b", re.I)
+_STRONG_ACTIVE = re.compile(r"恢复|复职|复工|激活|启用|开通|\b(?:reactivate|activate|enable|reinstate|rehire|restore)\b", re.I)
+# "改成在职" / "set to inactive": the status named after the verb is the goal
+_GOAL = re.compile(r"(?:改|变|设|置|调|换|办理?)(?:成|为|到|回)?\s*(在职|离职|在岗)|"
+                   r"(?:to|as)\s+(?:(active|enabled?)|(inactive|resigned|left|disabled?))\b", re.I)
+_ACT_VERB = re.compile(r"改|变更|变成|设为|设置|置为|调成|调为|恢复|复职|复工|激活|启用|开通|办理|处理|标记|更新|修改|"
+                       r"\b(?:set|change|make|mark|update|reactivate|activate|enable|reinstate|rehire|restore|"
+                       r"deactivate|disable|terminate|offboard)\b", re.I)
+_QUESTION = re.compile(r"吗|么|是不是|是否|有没有|还在|还是|现在是|什么状态|[?？]|\b(?:is|are|does|did|still|status)\b", re.I)
 _QUERY_WORD = re.compile(r"查询|查看|查一下|查找|查查|搜索|检索|看看|看下|(?<![\u4e00-\u9fff])[查搜](?![\u4e00-\u9fff])"
                          r"|\b(?:query|select|search|find|lookup)\b", re.I)
 # "772 555 0001", "(772) 555-0001", "+1 772-555-0001" -> "7725550001" (11 digits with a leading 1 lose it, as in validate_phone)
@@ -80,7 +90,7 @@ class Route:
 
 
 HELP_LINES = {          # the bot lists only the features that are switched on (and, for 加权限, only in a private chat)
-    "query": "· 查询：查 / 查询 / query / select / search / find / lookup <手机号>，看这个人的站点、岗位和权限（也可以写 6 位员工号，如 查 700452）\n"
+    "query": "· 查询：查 / 查询 / query / select / search / find / lookup <手机号>，看这个人的站点、岗位和权限（也可以写 6 位员工号，如 查 700001）\n"
              "· 查车队：查车队 / check fleet <名称>（也可写 是否存在 / exists），看这个组织/车队在不在 DMS",
     "fleet": "· 添加岗位：添加 / 新增 / 加入 / add / assign / append <手机号> <组织或车队> <岗位>\n"
              "· 移除岗位：移除 / 移出 / 删除 / 去掉 / remove / delete / del / drop / revoke <手机号> <组织或车队> <岗位>\n"
@@ -190,7 +200,7 @@ def _compound(t: str, dry: bool) -> "Route":
 
 
 def _squash(s: str) -> str:
-    """"(203) 202-6001" / "1 203 202 6001" -> 2032026001. A plain run of digits is left exactly as typed: an 11-digit
+    """"(203) 202-6001" / "1 203 202 6001" -> 5550100001. A plain run of digits is left exactly as typed: an 11-digit
     number starting with 1 may be a made-up test number, not a US number with a country code."""
     return _SPACED_PHONE.sub(lambda m: m.group(0) if m.group(0).isdigit() else m.group(1) + m.group(2) + m.group(3), s)
 
@@ -247,9 +257,15 @@ def route(text: str) -> Route | None:
         return Route(FLEET, phones[0] if phones else None, dry=dry, phones=phones,
                      words=tuple(_trim_suffix(w) for w in ws if not _phone_word(w) and w not in _FILLER))
     reset = bool(_RESET_WORD.search(t))
-    left = "离职" in t or bool(re.search(r"\b(?:resign(?:ed)?|terminate[d]?|deactivate[d]?|inactive|offboard|quit)\b", t, re.I))
-    active = any(k in t for k in ("在职", "复职", "恢复")) or bool(
-        re.search(r"\b(?:reactivate[d]?|activate[d]?|active|reinstate[d]?|rehire[d]?)\b", t, re.I))
+    left = bool(_LEFT_WORD.search(t))
+    active = bool(_ACTIVE_WORD.search(t))
+    if left and active:                            # "账号被停用了，帮忙恢复": the words describe the state, the verb says the goal
+        goal = _GOAL.search(t)
+        if goal:
+            zh, en_active, en_left = goal.groups()
+            left, active = (zh == "离职", zh != "离职") if zh else (bool(en_left), bool(en_active))
+        elif _STRONG_ACTIVE.search(t):
+            left = False
     phone = extract_phone_digits(t)                # t: mentions stripped first, then spaced numbers squashed
     if phone is None and email:
         # "1121202600shijie@gofo.com" (no space): the mailbox regex swallowed the phone. Only peel the
@@ -274,6 +290,8 @@ def route(text: str) -> Route | None:
         hint = (INTERNAL if "内部" in t or re.search(r"\binternal\b", t, re.I) else
                 EXTERNAL if "外部" in t or re.search(r"\bexternal\b", t, re.I) else None)
         return Route(RESET, phone, dry=dry, kind_hint=hint, email=email)
+    if not reset and left != active and _QUESTION.search(t) and not _ACT_VERB.search(t):
+        return Route(QUERY, phone)                  # "他现在是在职吗" / "is he still active?" asks, it does not change anything
     if not reset and left != active:
         return Route(STATUS, phone, status=LEFT if left else ACTIVE, dry=dry)
     if not reset and not left and not active and _QUERY_WORD.search(t):
@@ -282,5 +300,5 @@ def route(text: str) -> Route | None:
         job = ""
         if phone is None or len(re.sub(r"\D", "", phone)) not in (10, 11):
             job = next((w for w in re.split(r"[\s,，、;；]+", t) if re.fullmatch(r"gl\d{4,9}|\d{6}", w, re.I)), "").upper()
-        return Route(QUERY, phone, job=job)                          # "查 700452" = employee number (phone is the fallback)
+        return Route(QUERY, phone, job=job)                          # "查 700001" = employee number (phone is the fallback)
     return None
