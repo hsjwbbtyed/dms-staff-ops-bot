@@ -239,3 +239,15 @@ def test_reset_request_from_outsiders_is_routed_to_the_owner_not_executed(tmp_pa
     say(b, "@_user_1 菜单", sender=STRANGER, mid="om_m")
     labels = [e["actions"][0]["text"]["content"] for e in lark.sent[-1][1]["elements"] if e["tag"] == "action"]
     assert any("重置密码" in x for x in labels) and not any("添加" in x for x in labels)
+
+
+def test_the_same_reset_request_is_forwarded_once(tmp_path):
+    b, lark = make(tmp_path, FakeDms())
+    b.on_chat_added(added())
+    lark.owner.clear()
+    for i in range(3):
+        say(b, "@_user_1 重置 7725550001 me@gmail.com", sender=STRANGER, mid=f"om_d{i}")
+    assert len([x for x in lark.owner if "请求重置密码" in x]) == 1
+    assert "转给管理员" in lark.replies[-3] and "刚刚已经转给" in lark.replies[-1]
+    say(b, "@_user_1 重置 7725550002 other@gmail.com", sender=STRANGER, mid="om_d9")      # a different request goes through
+    assert len([x for x in lark.owner if "请求重置密码" in x]) == 2

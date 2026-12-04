@@ -256,7 +256,7 @@ class StaffOpsBot:
         opt = OPTIONAL_FIELDS.get(key, set())
         vals: dict[str, str] = {}
         for name, label, hint in fields:
-            raw = str((form or {}).get(name) or "").strip()
+            raw = str((form or {}).get(name) or "").strip()[:500]      # the input box limits length only in the client
             if isinstance(hint, tuple) and raw not in hint:
                 return toast("error", f"请选择「{label}」。")
             if not raw and name not in opt:
@@ -283,6 +283,15 @@ class StaffOpsBot:
             self.audit.log(event="rate_limited", **who)
             return self.lark.reply(ctx.message_id, "操作过于频繁，请稍后再试。")
         said = " ".join(re.sub(r"@_user_\d+", " ", text).split())[:300]
+        now = time.time()
+        with self._lock:                                    # the same person asking the same thing again: no second DM
+            fwd = self.__dict__.setdefault("_fwd_seen", {})
+            for k in [k for k, t in fwd.items() if now - t > 600]:
+                del fwd[k]
+            again = (ctx.requester, said) in fwd
+            fwd.setdefault((ctx.requester, said), now)
+        if again:
+            return self.lark.reply(ctx.message_id, "这个请求刚刚已经转给管理员了，请耐心等对方联系你，不用重复发。")
         try:
             self.lark.dm_owner(f"🔑 有人请求重置密码（对方没有重置权限，机器人没有执行任何操作）\n"
                                f"{self.lark.who(ctx.requester, ctx.chat_id)}\n原话：{said or '（只点了重置按钮，没写内容）'}\n"
