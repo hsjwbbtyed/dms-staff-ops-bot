@@ -131,3 +131,20 @@ def test_fuzzy_status_requests_vs_questions():
         r = route(f"@_user_1 {P} {text}")
         assert r and r.feature == "query" and r.phone == "5550101234", text
     assert route("@_user_1 离职 7725550001").status == "1" and route("@_user_1 在职 7725550001").status == "0"
+
+
+def test_a_command_word_stuck_to_a_long_number_is_split():
+    """"find9296342631" must read as find + number; identifiers with a few digits (DEL01, GL700001) stay whole."""
+    for word, feature in (("find", "query"), ("search", "query"), ("query", "query"), ("lookup", "query"),
+                          ("reset", "reset_pwd"), ("undo", "undo"), ("active", "status")):
+        text = f"@_user_1 {word}5550100123" + (" a@gofo.com" if word == "reset" else "")
+        r = route(text)
+        assert r and r.feature == feature and r.phone == "5550100123", text
+    for text, feature in (("@_user_1 add5550100123 LDJ-M88 driver", "fleet_add"), ("@_user_1 remove5550100123 LDJ-M88 driver", "fleet_remove"),
+                          ("@_user_1 5550100123find", "query")):
+        r = route(text)
+        assert r and r.feature == feature and r.phone == "5550100123", text
+    r = route("@_user_1 find5550100123\nfind5550100124")
+    assert r.targets == (("5550100123", ""), ("5550100124", ""))
+    r = route("@_user_1 add 5550100123 DEL01 driver")                     # DEL01 is an organisation, not the word "del"
+    assert r.feature == "fleet_add" and "DEL01" in r.words

@@ -24,8 +24,17 @@ def clean_text(text: str) -> str:
     return unicodedata.normalize("NFKC", text).translate(_INVISIBLE).translate(_DASHES)
 
 
+_GLUED = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]{3,})(\d{6,})|(\d{6,})([A-Za-z]{3,})(?![A-Za-z0-9])")
+
+
+def _unglue(text: str) -> str:
+    """"find9296342631" / "reset9296342631" / "9296342631find": a word (3+ letters) stuck to a long number gets a space.
+    Short prefixes (GL700001) and ids with a few digits (DFW01, LDJ-M88) are left alone."""
+    return _GLUED.sub(lambda m: f"{m.group(1)} {m.group(2)}" if m.group(1) else f"{m.group(3)} {m.group(4)}", text)
+
+
 def strip_mentions(text: str) -> str:
-    return _MENTION.sub(" ", clean_text(text))
+    return _unglue(_MENTION.sub(" ", clean_text(text)))
 
 
 def extract_phone_digits(text: str) -> str | None:
