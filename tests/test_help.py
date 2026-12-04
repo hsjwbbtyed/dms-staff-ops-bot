@@ -83,3 +83,13 @@ def test_grant_line_only_in_a_private_chat_with_an_allowed_person():
     from app.router import help_text
     assert "加权限" in help_text(None, private=True) and "加权限" not in help_text(None)
     assert "加权限" not in help_text({"query"}, private=True)          # switched off -> not listed even in a DM
+
+
+def test_help_and_menu_shortcuts_are_easy_to_type():
+    from app.router import MENU_CMD
+    for t in ("help", "/help", "/h", "h", "H", "@_user_1 /help", "@_user_1 /h", "?", "/?", "命令", "commands", "帮助", "/帮助"):
+        assert route(t).feature == HELP_CMD, t
+    for t in ("menu", "/menu", "/m", "m", "@_user_1 /m", "功能", "/功能", "features"):
+        assert route(t).feature == MENU_CMD, t
+    for t in ("help me 7725550001", "h 7725550001", "查 7725550001", "hello", "/hello", "添加 7725550001 LDJ-M88 Driver"):
+        assert route(t) is None or route(t).feature not in (HELP_CMD, MENU_CMD), t

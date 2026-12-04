@@ -174,7 +174,7 @@ class StaffOpsBot:
                     "text": {"tag": "plain_text", "content": label},
                     "value": {"act": "menu_pick", "requester": ctx.requester, "key": k, "private": ctx.private}}]})
         els.append({"tag": "note", "elements": [{"tag": "plain_text", "content":
-                    "点按钮只显示用法，不会修改任何数据；真正修改前都会先弹确认卡。发「帮助」看完整说明。"}]})
+                    "点按钮只显示用法，不会修改任何数据；真正修改前都会先弹确认卡。发「帮助」或 help、/h 看完整说明。"}]})
         return {"config": {"wide_screen_mode": True},
                 "header": {"title": {"tag": "plain_text", "content": "DMS 员工运维：功能菜单"}, "template": "blue"},
                 "elements": els}

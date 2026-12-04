@@ -49,8 +49,8 @@ _QUERY_WORD = re.compile(r"查询|查看|查一下|查找|查查|搜索|检索|�
 # "772 555 0001", "(772) 555-0001", "+1 772-555-0001" -> "7725550001" (11 digits with a leading 1 lose it, as in validate_phone)
 # the separators after a country code are only consumed when there really is a "1" / "+1" (never the space before the number)
 _SPACED_PHONE = re.compile(r"(?<![\d*])(?:\+?1[\s\-.]*)?\(?(\d{3})\)?[\s\-.]*(\d{3})[\s\-.]*(\d{4})(?!\d)")
-_MENU_WORD = re.compile(r"^\W*(?:菜单|功能菜单|功能|功能列表|有哪些功能|有什么功能|能做什么|你能做什么|能干什么|menu|features|what can you do)\W*$", re.I)
-_HELP_WORD = re.compile(r"^\W*(?:帮助|help|用法|怎么用|\?|？)\W*$", re.I)     # the whole message is just "帮助"
+_MENU_WORD = re.compile(r"^\W*(?:菜单|功能菜单|功能|功能列表|有哪些功能|有什么功能|能做什么|你能做什么|能干什么|menu|m|features?|what can you do)\W*$", re.I)
+_HELP_WORD = re.compile(r"^\W*(?:帮助|help|h|命令|指令|commands?|用法|怎么用|\?|？)\W*$", re.I)     # the whole message is just "帮助"
 _MASKED = re.compile(r"\d[\d\-]*\*{2,}[\d\-]*\d")      # "112***2600": a number copied from a masked display
 _CJK_NO = r"(?<![\u4e00-\u9fff]){}(?![\u4e00-\u9fff])"                 # a lone character, not inside a word
 _REMOVE_WORD = re.compile(r"移出|移除|去掉|删除|删掉|移走|撤掉|" + _CJK_NO.format("删")
@@ -169,7 +169,7 @@ UNKNOWN = "没看懂这条指令。发「帮助」查看用法。"
 def help_text(enabled=None, private: bool = False) -> str:
     lines = [v for k, v in HELP_LINES.items() if (enabled is None or k in enabled) and (private or k != "grant")]
     return "\n".join(["用法（@我 + 指令，中英文都行，手机号写完整 10 位）：", *lines,
-                      "· 功能列表：发「功能」弹出按钮卡片，点哪个功能就告诉你怎么发\n· 帮助：帮助 / help / 用法", "\n后面加 dry / 试运行 只预览，不修改。"])
+                      "· 功能列表：发「功能」/ menu / /m 弹出按钮卡片，点哪个功能就告诉你怎么发\n· 帮助：帮助 / help / /help / /h / ? / 用法", "\n后面加 dry / 试运行 只预览，不修改。"])
 
 
 HELP = help_text()
