@@ -166,6 +166,9 @@ class MenuGrantService:
         (it may contain a space: Hub PDA); whatever is left, in the order written, is the menu."""
         words = list(words)
         site = ""
+        if phones:                                # each person already has his own 所属组织 and menus are global: a site word is noise
+            names = {_norm(g.name) for g in self.dms.list_groups()}
+            words = [w for w in words if _norm(w) not in names] or words
         if not phones:
             names = {_norm(g.name) for g in self.dms.list_groups()}
             idx = next((i for i, w in enumerate(words) if _norm(w) in names), None)

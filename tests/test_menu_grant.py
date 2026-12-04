@@ -411,3 +411,13 @@ def test_a_long_made_up_number_is_a_person_not_part_of_the_menu_name(tmp_path):
     out, plan = s.prepare("", "站点PDA 站点签入", CTX, phones=r.phones)
     assert out.kind == CONFIRM and sorted(w.user_no for w in plan.single) == ["2002", "2009"]
     assert len(plan.problems) == 1 and "GL2002" in plan.problems[0] and "同一个人" in plan.problems[0]   # same person twice
+
+
+def test_a_site_word_next_to_phone_numbers_is_ignored(tmp_path):
+    """People carry their own 所属组织 and menu grants are global, so `add menu <号码> DFW01 站点PDA 站点签入` works."""
+    fake = FakeMenuDms()
+    s, _ = svc(tmp_path, fake)
+    for words in (("DFW01", "站点PDA", "站点签入"), ("dfw01", "站点pda", "站点签入"), ("站点PDA", "站点签入", "DFW01"),
+                  ("站点PDA", "站点签入")):
+        out, plan = s.prepare_words(words, CTX, False, ("7725550002",))
+        assert out.kind == CONFIRM and plan.target.menu_id == 16790 and [w.user_no for w in plan.single] == ["2002"], words
