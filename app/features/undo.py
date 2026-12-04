@@ -69,9 +69,16 @@ class UndoService:
                     return Outcome(NOTFOUND, f"{phone} 没有找到唯一的外部员工。"), None
                 uid = found[0].user_id_str
             else:
-                last = self.store.last_by(ctx.requester)
+                last = self.store.latest_by(ctx.requester)
                 if not last:
                     return Outcome(NOOP, NOTHING), None
+                if last.state == "noundo":                # my newest change is one the bot cannot take back: say so, never
+                    self.audit.log(event="not_undoable", detail=f"latest is {last.feature}: {last.label}"[:200], **base)   # undo an OLDER one
+                    return Outcome(NOOP, f"你最近一次操作是「{last.label}」（{last.when}），这类操作机器人还不能撤回，"
+                                         "所以没有动你更早的任何修改。\n"
+                                         + ("菜单权限请到 DMS「菜单分配」里手动取消，或找 IT。" if last.feature == "menu_grant" else
+                                            "请找 IT 处理。")
+                                         + "\n要撤回某个人更早的「添加/移除岗位」「在职/离职」，请发：撤回 <手机号>。"), None
                 uid, phone = last.user_id_str, ""
             steps = self.store.steps(uid, 2)
             if not steps:

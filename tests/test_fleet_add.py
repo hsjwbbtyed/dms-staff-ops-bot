@@ -760,3 +760,22 @@ def test_menu_keeps_the_typed_command_list_one_click_away(tmp_path):
     b2, lark2 = _bot(tmp_path, FakeFleetDms(), allowed=["ou_1"])
     b2._handle(CTX, "@_user_1 帮助")                      # and 帮助 / help still print the same list
     assert lark2.replies == [b2._help("ou_1")]
+
+
+def test_bare_undo_never_reaches_past_a_change_it_cannot_take_back(tmp_path):
+    fake = _swap_fake()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 换车队 7725550001 LDJ-M88")                              # an undoable step by ou_1
+    v = lark.sent[0][1]["elements"][1]["actions"][0]["value"]
+    b.on_card(_click(v))
+    b._pool.shutdown(wait=True)
+    assert len(fake.updates) == 1
+    b2, lark2 = _bot(tmp_path, fake)                                                   # same store file (same tmp_path audit db)
+    b2.undo_store.note("menu_grant", "ou_1", "批量加菜单权限")                          # then a menu grant, which cannot be undone
+    n_sent = len(lark2.sent)
+    b2._handle(CTX, "@_user_1 撤回")
+    assert len(lark2.sent) == n_sent and "批量加菜单权限" in lark2.replies[-1] and "还不能撤回" in lark2.replies[-1]
+    assert "撤回 <手机号>" in lark2.replies[-1] and "菜单分配" in lark2.replies[-1]
+    b2._handle(CTX, "@_user_1 撤回 7725550001")                                         # naming the person still offers the older step
+    assert lark2.sent[-1][1]["header"]["title"]["content"] == "撤回上一步操作"
+    assert fake.updates and len(fake.updates) == 1                                      # nothing was written by any of this

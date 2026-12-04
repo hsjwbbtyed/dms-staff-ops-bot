@@ -125,3 +125,24 @@ class UndoStore:
                 f"SELECT {self._COLS} FROM undo WHERE requester=? AND state='applied' ORDER BY id DESC LIMIT 1",
                 (requester,)).fetchone()
         return self._entry(r) if r else None
+
+    # ---- changes the bot made that cannot be undone (加菜单权限 / 重置密码 / 创建账号): remembered so that a bare 撤回
+    # never reaches past them to an OLDER step ("my last change" must mean my last change)
+    def note(self, feature: str, requester: str, label: str) -> None:
+        ts = now_utc().strftime("%Y-%m-%d %H:%M:%S")
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO undo (ts, feature, requester, user_id_str, user_no, label, before, after, state) "
+                "VALUES (?,?,?,?,?,?,?,?,?)", (ts, feature, requester, "", "", label[:300], "{}", "{}", "noundo"))
+            self._conn.execute(
+                "DELETE FROM undo WHERE state='noundo' AND requester=? AND id NOT IN "
+                "(SELECT id FROM undo WHERE state='noundo' AND requester=? ORDER BY id DESC LIMIT 20)", (requester, requester))
+            self._conn.commit()
+
+    def latest_by(self, requester: str) -> Entry | None:
+        """The requester's newest change of any kind: an undoable step (applied) or a noted one that cannot be undone."""
+        with self._lock:
+            r = self._conn.execute(
+                f"SELECT {self._COLS} FROM undo WHERE requester=? AND state IN ('applied','noundo') ORDER BY id DESC LIMIT 1",
+                (requester,)).fetchone()
+        return self._entry(r) if r else None

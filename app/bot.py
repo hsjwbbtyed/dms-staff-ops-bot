@@ -870,6 +870,15 @@ class StaffOpsBot:
             self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：修改岗位\n"
                                f"{self.lark.who(requester, chat_id)}")
 
+    def _note_not_undoable(self, out: Outcome, feature: str, label: str, requester: str, value: dict) -> None:
+        """A finished change that 撤回 cannot take back: remember it, so a bare 撤回 does not undo an older step instead."""
+        if out.kind != DONE or value.get("dry"):
+            return
+        try:
+            self.undo_store.note(feature, requester, label)
+        except Exception:  # noqa: BLE001 - bookkeeping only
+            log.exception("could not note a change that cannot be undone")
+
     def _do_create(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
         ctx = Ctx(requester, chat_id, card_msg)
         try:
@@ -879,6 +888,7 @@ class StaffOpsBot:
         except Exception:  # noqa: BLE001
             log.exception("create staff failed")
             out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "create_staff execute raised, see log")
+        self._note_not_undoable(out, "create_staff", "创建账号", requester, value)
         self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> {out.text}'})
         self._ack(out, value)
         if out.kind == ESCALATE:
@@ -949,6 +959,7 @@ class StaffOpsBot:
         except Exception:  # noqa: BLE001
             log.exception("grant failed")
             out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "grant execute raised, see log")
+        self._note_not_undoable(out, "menu_grant", "批量加菜单权限", requester, value)
         self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> {out.text}'})
         self._ack(out, value)
         if out.kind == ESCALATE:
@@ -959,6 +970,7 @@ class StaffOpsBot:
         ctx = Ctx(requester, chat_id, card_msg)
         out = self.reset.execute(value["kind"], value["uid"], value.get("no", ""), value.get("phone", ""), ctx,
                                  value.get("email", ""), bool(value.get("dry")))
+        self._note_not_undoable(out, "reset_pwd", "重置密码", requester, value)
         mention = f'<at user_id="{requester}"></at>'
         self.lark.send(chat_id, "text", {"text": f"{mention} {out.text}"})
         self._ack(out, value)
