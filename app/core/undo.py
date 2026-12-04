@@ -128,12 +128,12 @@ class UndoStore:
 
     # ---- changes the bot made that cannot be undone (加菜单权限 / 重置密码 / 创建账号): remembered so that a bare 撤回
     # never reaches past them to an OLDER step ("my last change" must mean my last change)
-    def note(self, feature: str, requester: str, label: str) -> None:
+    def note(self, feature: str, requester: str, label: str, payload: dict | None = None) -> None:
         ts = now_utc().strftime("%Y-%m-%d %H:%M:%S")
         with self._lock:
             self._conn.execute(
                 "INSERT INTO undo (ts, feature, requester, user_id_str, user_no, label, before, after, state) "
-                "VALUES (?,?,?,?,?,?,?,?,?)", (ts, feature, requester, "", "", label[:300], "{}", "{}", "noundo"))
+                "VALUES (?,?,?,?,?,?,?,?,?)", (ts, feature, requester, "", "", label[:300], json.dumps(payload or {}), "{}", "noundo"))
             self._conn.execute(
                 "DELETE FROM undo WHERE state='noundo' AND requester=? AND id NOT IN "
                 "(SELECT id FROM undo WHERE state='noundo' AND requester=? ORDER BY id DESC LIMIT 20)", (requester, requester))

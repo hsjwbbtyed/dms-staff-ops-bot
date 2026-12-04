@@ -28,6 +28,10 @@ _EMAIL = re.compile(r"[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+")
 _MAILTO = re.compile(r"\[([^\]]*)\]\(mailto:[^)]*\)")
 _GRANT_WORD = re.compile(r"加权限|开权限|添加权限|分配权限|开通权限|菜单权限|add\s*权限|grant\s*权限"
                          r"|\b(?:add|assign|give)[\s\-_]*(?:menu[\s\-_]*)?(?:permissions?|perms?|access|menus?)\b|\bgrant(?:\s+(?:menu\s+)?(?:permissions?|perms?|access|menus?))?\b", re.I)
+# 减权限: the verb must sit right next to 权限 / menu / permission ("减权限", "删菜单权限", "remove permission", "revoke access")
+_GRANT_RM_WORD = re.compile(r"(?:减|删除|删掉|删|移除|取消|收回|去掉|撤销|撤掉|回收)\s*(?:菜单)?\s*权限|减\s*菜单|删\s*菜单"
+                            r"|\b(?:remove|revoke|delete|del|drop|take[\s\-_]*away)[\s\-_]*(?:menu[\s\-_]*)?(?:permissions?|perms?|access|menus?)\b"
+                            r"|\b(?:rm|remove|revoke)[\s\-_]*(?:menu|perm|permission)s?\b", re.I)
 _RECALL_MSG_WORD = re.compile(r"^\s*(?:撤回|撤销|撤掉|删除|删掉|recall|delete)\s*(?:机器人)?(?:消息|message|messages|msg)\s*(?:(\d{1,2})\s*条?)?\s*$", re.I)
 _UNDO_WORD = re.compile(r"^\s*(?:撤回|撤销|回滚|恢复上一步|(?:undo|rollback|revert)\b)", re.I)
 _ORG_WORD = re.compile(r"车队|组织|站点|\b(?:fleet|org|organi[sz]ation|station)\b", re.I)
@@ -122,7 +126,7 @@ class Route:
     targets: tuple[tuple[str | None, str], ...] = ()   # query: several (phone, employee number) pairs, one per line
     job: str = ""                 # reset: an internal employee's 员工工号 (no phone given); query: an employee number
     count: int = 0                # recall_msg: how many of the latest bot messages (0 = one)
-    count: int = 0                # recall_msg: how many of the latest bot messages (0 = one)
+    remove: bool = False          # grant: 减权限 (take the menu away instead of adding it)
     captcha: str = ""             # change_phone_confirm: the SMS code the requester typed back
 
 
@@ -134,6 +138,7 @@ HELP_LINES = {          # the bot lists only the features that are switched on (
              "  顺序不限；一条里可同时添加并移除；换岗位写「把A换成B」/ replace / swap",
     # shown only in a private chat with an allowed person (help_text(private=True)); never in groups
     "grant": "· 加权限：加权限 / add menu / add permission / grant <手机号或工号…> <菜单名>，给这几个人加菜单权限。菜单名说个大概就行（如 路区集包），机器人会翻遍所有菜单系统自己找，不用写站点、也不用写菜单系统，顺序不限；想给某站点所有单站点临时工一起开，写 加权限 <站点> <菜单名>",
+    "grant_rm": "· 减权限：减权限 / 删权限 / 取消权限 / remove menu / revoke <手机号或工号…> <菜单名>，去掉这几个人的某个菜单权限（只去掉这个菜单和它的下级，其他权限不动；加错了也可以用它改回来，或直接发「撤回」撤销刚才那次加权限）",
     "create": "· 创建账号：创建 / 新建 / create <组织/车队> <岗位> <部门> <手机号…> <邮箱>，一个手机号一个账号（最多 5 个），顺序不限，初始密码发到该邮箱；创建后不能撤回",
     "fleet_swap": "· 换车队：换车队 / 转车队 / transfer <手机号> <新车队>，司机从现在的车队换到新车队，岗位不变（原车队自动识别）",
     "recall_msg": "· 撤回消息：撤回消息 [条数] / 删除消息 / recall message，删掉机器人刚发的消息（默认 1 条，最多 10 条，只限 24 小时内；也可以引用某条机器人消息再发「撤回消息」）。只删消息，不会撤销已经改了的 DMS 数据",
@@ -148,6 +153,7 @@ MENU_ITEMS = {
     "fleet": ("添加 / 移除岗位", "添加 <手机号> <组织或车队> <岗位>\n移除 <手机号> <组织或车队> <岗位>\n顺序不限，一条里可以同时加和移除"),
     "fleet_swap": ("换车队（岗位不变）", "换车队 <手机号> <新车队>\n原车队自动识别；他挂着多个车队时把要换掉的也写上"),
     "grant": ("批量加菜单权限（仅私聊）", "加权限 7725550001 路区集包\n加权限 7725550001 7725550002 站点签入（多人同一个菜单）\n只写菜单名就行：不用写站点、不用写菜单系统（站点PDA 等），机器人翻遍所有菜单系统的整棵树去找；找到多个只列出来让你选，不会乱授予"),
+    "grant_rm": ("减菜单权限（仅私聊）", "减权限 7725550001 路区集包\n减权限 7725550001 7725550002 站点签入（多人同一个菜单）\n只去掉这一个菜单和它的下级，其他权限不动；必须写手机号或工号"),
     "create": ("创建临时工账号", "创建 <组织/车队> <岗位> <部门> <手机号…> <邮箱>\n一个手机号一个账号，最多 5 个，初始密码发到该邮箱；创建后不能撤回"),
     "reset": ("重置密码", "重置 <手机号> <邮箱>\n内部员工：重置 内部 <手机号>"),
     "status": ("离职 / 复职", "离职 <手机号>\n复职 <手机号>"),
@@ -166,6 +172,8 @@ MENU_FORMS = {
                    "换车队 {phone} {new}"),
     "grant": ("批量加菜单权限", [("phones", "手机号或工号（可多个，不限位数）", "多个用空格或逗号隔开，最多 50 个"),
                            ("menu", "菜单名", "说个大概就行，如 路区集包；不用写站点和菜单系统")], "加权限 {phones} {menu}"),
+    "grant_rm": ("减菜单权限", [("phones", "手机号或工号（可多个，不限位数）", "多个用空格或逗号隔开，最多 50 个"),
+                            ("menu", "要去掉的菜单名", "说个大概就行，如 路区集包；不用写站点和菜单系统")], "减权限 {phones} {menu}"),
     "create": ("创建临时工账号", [("org", "组织 / 车队", "如 TAL-AMG"), ("post", "岗位", "如 DSP Sorter"), ("dept", "部门", "如 NE Team"),
                              ("phones", "手机号（一个号一个账号，最多 5 个）", "多个用空格或逗号隔开"),
                              ("email", "接收初始密码的邮箱", "gmail / outlook 等")], "创建 {org} {post} {dept} {phones} {email}"),
@@ -180,7 +188,7 @@ UNKNOWN = "没看懂这条指令。发「帮助」查看用法。"
 
 
 def help_text(enabled=None, private: bool = False) -> str:
-    lines = [v for k, v in HELP_LINES.items() if (enabled is None or k in enabled) and (private or k != "grant")]
+    lines = [v for k, v in HELP_LINES.items() if (enabled is None or k in enabled) and (private or k not in ("grant", "grant_rm"))]
     return "\n".join(["用法（@我 + 指令，中英文都行，手机号写完整 10 位）：", *lines,
                       "· 功能列表：发「功能」/ menu / /m 弹出按钮卡片，点哪个功能就告诉你怎么发\n· 帮助：帮助 / help / /help / /h / ? / 用法", "\n后面加 dry / 试运行 只预览，不修改。"])
 
@@ -318,6 +326,13 @@ def route(text: str) -> Route | None:
     rm = _RECALL_MSG_WORD.match(t)
     if rm:                                  # "撤回消息 [3]": delete the bot's own messages; NOT the DMS undo below
         return Route(RECALL_MSG, None, count=int(rm.group(1) or 0))
+    if _GRANT_RM_WORD.search(t):            # "减权限 <号码…> <菜单名>" / "remove menu …": before 撤销…, which would be the DMS undo
+        words = re.sub(r"试运行|\bdry\b", " ", _GRANT_RM_WORD.sub(" ", t, count=1), flags=re.I)
+        words = re.sub(r"[,，、;；]", " ", words).split()
+        who = lambda w: _phone_word(w) or _job_word(w) or _any_number_word(w)   # noqa: E731
+        phones = tuple(dict.fromkeys(d for w in words if (d := who(w))))
+        plain = tuple(w for w in words if not who(w) and w not in _FILLER)
+        return Route(GRANT, None, dry="试运行" in t or bool(re.search(r"\bdry\b", t, re.I)), rest=" ".join(plain), phones=phones, words=plain, remove=True)
     u = _UNDO_WORD.match(t)
     if u:                                   # "撤回 7725550001" / "撤回" (= my own last change); only at the start
         return Route(UNDO, extract_phone_digits(t[u.end():]))

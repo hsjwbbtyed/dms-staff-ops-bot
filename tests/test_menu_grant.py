@@ -38,7 +38,8 @@ class FakeMenuDms:
         self.workers = workers if workers is not None else [
             worker(1, ["DFW01"]), worker(2, ["DFW01", "AUS01"]), worker(3, ["DFW01"], status="1"),
             worker(4, ["DFW01"], mold="0"), worker(5, ["DFW01"])]
-        self.have = {k: set(v) for k, v in (have or {}).items()}      # userIdStr -> menuIds
+        # userIdStr -> the menu records DMS holds (userBindMenu REPLACES the whole list, as in the real HAR)
+        self.items = {k: [{"menuId": m, "userId": 1, "systemType": 4} for m in sorted(v)] for k, v in (have or {}).items()}
         self.fail_for, self.binds, self.searches = set(fail_for), [], []
         self.people = [   # internal staff found by phone: a 正式员工, a 临时工, a 离职, a phone mismatch
             {"idstr": "P1", "no": "2001", "phone": "7725550001", "groups": "DFW01,AUS01", "status": "0", "mold": "0"},
@@ -86,15 +87,18 @@ class FakeMenuDms:
             size, page = body["pageSize"], body["pageNum"]
             return ok({"records": rows[(page - 1) * size: page * size], "total": len(rows)})
         if path.endswith("/getUserBindMenu"):
-            ids = self.have.get(body["userIdStr"], set())
-            return ok([{"menuId": m} for m in sorted(ids)])
+            return ok([dict(i, id=n) for n, i in enumerate(self.items.get(body["userIdStr"], []))])
         if path.endswith("/userBindMenu"):
             if body["userIdStr"] in self.fail_for:
                 return httpx.Response(200, json={"code": 500, "msg": "boom", "data": None})
             self.binds.append(body)
-            self.have.setdefault(body["userIdStr"], set()).update(i["menuId"] for i in body["list"])
+            self.items[body["userIdStr"]] = [dict(i) for i in body["list"]]
             return ok(None)
         return httpx.Response(404)
+
+    @property
+    def have(self):
+        return {k: {i["menuId"] for i in v} for k, v in self.items.items()}
 
     def client(self):
         return DmsClient("https://x/prod-api", "tag", StaticTokenProvider("t"),

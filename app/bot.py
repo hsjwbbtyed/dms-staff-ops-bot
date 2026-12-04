@@ -33,6 +33,7 @@ from .features.fleet_add import confirm_card_multi as fleet_multi_card
 from .core.undo import UndoStore
 from .features.undo import UndoService
 from .features.menu_grant import USAGE as grant_usage
+from .features.menu_grant import REMOVE_USAGE as grant_rm_usage
 from .features.menu_grant import MenuGrantService
 from .features.query import QueryService
 from .features.menu_grant import confirm_card as grant_card
@@ -47,7 +48,7 @@ log = logging.getLogger(__name__)
 # route.feature / card act -> the feature key used by BOT_OPEN_FEATURES and the help text
 _KEY = {STATUS: "status", RESET: "reset", GRANT: "grant", FLEET: "fleet", FLEET_REMOVE: "fleet", FLEET_MULTI: "fleet", FLEET_SWAP: "fleet", QUERY: "query", QUERY_ORG: "query", UNDO: "fleet",
         CHANGE_PHONE: "change_phone", CHANGE_PHONE_CONFIRM: "change_phone", CREATE: "create"}
-_ACT_KEY = {"grant_pick": "grant", "undo": "fleet", "reset": "reset", "grant": "grant", "fleet": "fleet", "fleet_rm": "fleet", "fleet_multi": "fleet", "fleet_swap": "fleet",
+_ACT_KEY = {"grant_pick": "grant", "grant_rm": "grant", "undo": "fleet", "reset": "reset", "grant": "grant", "fleet": "fleet", "fleet_rm": "fleet", "fleet_multi": "fleet", "fleet_swap": "fleet",
             "status": "status", "create": "create"}
 ADMIN_ONLY = "这个功能需要管理员权限。"
 IT_ONLY = frozenset({"reset", "status", "create"})      # only the owner and the IT group (RESET_IT_*), whatever BOT_OPEN_FEATURES says
@@ -154,7 +155,7 @@ class StaffOpsBot:
 
     def _features_on(self, open_id: str = "") -> set[str]:
         c = self.cfg
-        on = {k for k, f in (("query", c.query), ("fleet", c.fleet), ("fleet_swap", c.fleet), ("undo", c.fleet), ("grant", c.grant), ("reset", c.reset),
+        on = {k for k, f in (("query", c.query), ("fleet", c.fleet), ("fleet_swap", c.fleet), ("undo", c.fleet), ("grant", c.grant), ("grant_rm", c.grant), ("reset", c.reset),
                              ("status", c.status), ("change_phone", c.change_phone), ("create", c.create)) if f.enabled}
         if open_id and not self._sender_allowed(open_id):          # everyone else sees only what is open to them
             on &= (set(c.open_features) - IT_ONLY) | (IT_ONLY if self._it_member(open_id) else set())
@@ -169,7 +170,7 @@ class StaffOpsBot:
         on = self._menu_features(ctx.requester)
         els = [{"tag": "div", "text": {"tag": "plain_text", "content": "请选择要办的事（点按钮会告诉你怎么发指令）："}}]
         for k, (label, _usage) in MENU_ITEMS.items():
-            if k in on and (ctx.private or k != "grant"):
+            if k in on and (ctx.private or k not in ("grant", "grant_rm")):
                 els.append({"tag": "action", "actions": [{
                     "tag": "button", "type": "primary" if k == "query" else "default",
                     "text": {"tag": "plain_text", "content": label},
@@ -352,7 +353,7 @@ class StaffOpsBot:
 
     def _menu_fcfg(self, key: str):
         return {"query": self.cfg.query, "fleet": self.cfg.fleet, "fleet_swap": self.cfg.fleet, "undo": self.cfg.fleet,
-                "grant": self.cfg.grant, "reset": self.cfg.reset, "status": self.cfg.status,
+                "grant": self.cfg.grant, "grant_rm": self.cfg.grant, "reset": self.cfg.reset, "status": self.cfg.status,
                 "change_phone": self.cfg.change_phone, "create": self.cfg.create}[key]
 
     def _safe_reply(self, message_id: str, text: str) -> None:
@@ -529,6 +530,8 @@ class StaffOpsBot:
             if r.feature == RESET:                # every use of 重置密码 is on record: who, when, where (app.oplog)
                 self.audit.log(feature="reset_pwd", event="requested", requester=ctx.requester, chat_id=ctx.chat_id,
                                message_id=ctx.message_id, detail=f"kind={r.kind_hint or '-'} dry={bool(r.dry)}")
+            if r.feature == UNDO and not r.phone and self._undo_menu_grant(ctx, r):
+                return
             if r.feature == UNDO:
                 out, card = self.undo.prepare(r.phone, ctx, self._sender_allowed(ctx.requester) or self._it_member(ctx.requester))
                 if card:
@@ -573,17 +576,18 @@ class StaffOpsBot:
                 else:
                     self._deliver(out, ctx, r, what="移除岗位" if r.feature == FLEET_REMOVE else "添加组织/岗位")
             elif r.feature == GRANT:
-                out, plan = self.grant.prepare_words(r.words, ctx, r.dry, r.phones)
+                out, plan = self.grant.prepare_words(r.words, ctx, r.dry, r.phones, remove=r.remove)
                 if out.kind == CONFIRM and plan:
-                    card = grant_card(plan, ctx, r.dry or self.cfg.grant.dry_run, uuid.uuid4().hex, r.phones)
+                    card = grant_card(plan, ctx, r.dry or self.cfg.grant.dry_run, uuid.uuid4().hex, r.phones, r.remove)
                     self._send_card(ctx, card)
                 elif getattr(out, "options", ()) and out.kind == INVALID:      # several menus fit: let the person tap one
                     self._send_card(ctx, grant_choice_card(out, ctx, r.dry or self.cfg.grant.dry_run, uuid.uuid4().hex,
                                                            r.phones, asked=" ".join(r.words)))
                 else:
                     if not ctx.private:                       # the usage line of 加权限 is shown in a private chat only
-                        out = dataclasses.replace(out, text=out.text.replace(grant_usage, "").strip() or self._help(ctx.requester, False))
-                    self._deliver(out, ctx, r, what="加菜单权限")
+                        out = dataclasses.replace(out, text=out.text.replace(grant_usage, "").replace(grant_rm_usage, "").strip()
+                                                  or self._help(ctx.requester, False))
+                    self._deliver(out, ctx, r, what="减菜单权限" if r.remove else "加菜单权限")
             elif r.feature == STATUS:
                 out, plan = self.status.prepare(r.phone, r.status, ctx, r.dry, log_prepared=True)
                 if out.kind == CONFIRM and plan:
@@ -651,9 +655,33 @@ class StaffOpsBot:
         summary = f"共 {len(r.targets)} 个号码，查到 {found} 个。" + ("\n没查到 / 有问题的：\n" + "\n".join(failed) if failed else "")
         self.lark.reply(ctx.message_id, summary)
 
+    def _undo_menu_grant(self, ctx: Ctx, r: Route) -> bool:
+        """A bare 撤回 whose newest change is a 加菜单权限 the bot remembers: open the 减权限 confirm card for exactly the
+        people it really added the menu to (not for those who already had it). True = handled."""
+        try:
+            last = self.undo_store.latest_by(ctx.requester)
+        except Exception:  # noqa: BLE001
+            return False
+        p = last.before if last and last.state == "noundo" and last.feature == "menu_grant" else None
+        if not (p and p.get("who") and p.get("mid") and p.get("st") is not None):
+            return False
+        denied = self._access(self.cfg.grant, ctx.chat_id, ctx.requester, "grant")
+        if denied or not self.cfg.grant.enabled or not ctx.private:
+            self._deliver(Outcome(NOOP, denied or "撤销加菜单权限只能在和机器人的私聊里做。"), ctx, r, what="撤回")
+            return True
+        phones = tuple(str(x) for x in p["who"])
+        out, plan = self.grant.prepare("", "", ctx, r.dry, phones, picked=(int(p["st"]), int(p["mid"])), remove=True)
+        if out.kind == CONFIRM and plan:
+            self._send_card(ctx, grant_card(plan, ctx, r.dry or self.cfg.grant.dry_run, uuid.uuid4().hex, phones, True))
+        else:
+            self._deliver(out, ctx, r, what="撤回加菜单权限")
+        return True
+
     def _reroute(self, r: Route, ctx: Ctx | None = None) -> Route:
         """`加权限 <手机号> <组织> <岗位>` means roles, not menus: with phone numbers and no menu system named,
         hand it to the organisation/post feature (that feature's own whitelist then applies)."""
+        if r.feature == GRANT and r.remove:
+            return r                       # 减权限 is never a roles request
         if r.feature in (FLEET, GRANT) and ctx is not None and all(
                 self._access(self._fcfg(f), ctx.chat_id, ctx.requester, _KEY[f]) for f in (FLEET, GRANT)):
             return r                       # allowed for neither: no DMS lookup, the access check below answers
@@ -870,12 +898,13 @@ class StaffOpsBot:
             self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：修改岗位\n"
                                f"{self.lark.who(requester, chat_id)}")
 
-    def _note_not_undoable(self, out: Outcome, feature: str, label: str, requester: str, value: dict) -> None:
+    def _note_not_undoable(self, out: Outcome, feature: str, label: str, requester: str, value: dict,
+                           payload: dict | None = None) -> None:
         """A finished change that 撤回 cannot take back: remember it, so a bare 撤回 does not undo an older step instead."""
         if out.kind != DONE or value.get("dry"):
             return
         try:
-            self.undo_store.note(feature, requester, label)
+            self.undo_store.note(feature, requester, label, payload)
         except Exception:  # noqa: BLE001 - bookkeeping only
             log.exception("could not note a change that cannot be undone")
 
@@ -941,11 +970,12 @@ class StaffOpsBot:
         ctx = Ctx(requester, chat_id, str(value.get("qid") or card_msg), private=bool(value.get("private")))
         phones = tuple(value.get("phones") or ())
         try:
+            rm = bool(value.get("rm"))
             out, plan = self.grant.prepare(value.get("site", ""), "", ctx, bool(value.get("dry")), phones,
-                                           picked=(int(value["st"]), int(value["mid"])))
+                                           picked=(int(value["st"]), int(value["mid"])), remove=rm)
             if out.kind == CONFIRM and plan:
                 return self._send_card(ctx, grant_card(plan, ctx, bool(value.get("dry")) or self.cfg.grant.dry_run,
-                                                       uuid.uuid4().hex, phones))
+                                                       uuid.uuid4().hex, phones, rm))
         except Exception:  # noqa: BLE001
             log.exception("grant pick failed")
             out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "grant prepare(picked) raised, see log")
@@ -955,11 +985,19 @@ class StaffOpsBot:
         ctx = Ctx(requester, chat_id, card_msg)
         try:
             out = self.grant.execute(int(value["gid"]) if value.get("gid") is not None else None, int(value["st"]),
-                                    int(value["mid"]), bool(value.get("dry")), ctx, tuple(value.get("phones") or ()))
+                                    int(value["mid"]), bool(value.get("dry")), ctx, tuple(value.get("phones") or ()),
+                                    remove=bool(value.get("rm")))
         except Exception:  # noqa: BLE001
             log.exception("grant failed")
             out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "grant execute raised, see log")
-        self._note_not_undoable(out, "menu_grant", "批量加菜单权限", requester, value)
+        info = self.grant.run_info.pop(card_msg, None)
+        if info and info["remove"]:
+            self._note_not_undoable(out, "menu_remove", "减菜单权限", requester, value)
+        elif info:                                   # what was really added, so a bare 撤回 can take exactly that back
+            self._note_not_undoable(out, "menu_grant", "批量加菜单权限", requester, value,
+                                    {"st": info["st"], "mid": info["mid"], "who": info["who"]})
+        else:
+            self._note_not_undoable(out, "menu_grant", "批量加菜单权限", requester, value)
         self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> {out.text}'})
         self._ack(out, value)
         if out.kind == ESCALATE:
