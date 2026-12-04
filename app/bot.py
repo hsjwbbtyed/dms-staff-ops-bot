@@ -23,6 +23,8 @@ from .core.lark import Lark
 from .core.outcome import CHOOSE, CONFIRM, DONE, ESCALATE, INVALID, NOOP, TOKEN_HELP, Ctx, Outcome
 from .core.security import RateLimiter, check_access, mask_phone, validate_phone
 from .features.change_phone import ChangePhoneService
+from .features.create_staff import CreateService
+from .features.create_staff import confirm_card as create_card
 from .features.reset_pwd import RESET_NEED_EMAIL, ResetService, choice_card, confirm_card
 from .features.fleet_add import FleetService
 from .features.fleet_add import confirm_card as fleet_card
@@ -35,18 +37,18 @@ from .features.query import QueryService
 from .features.menu_grant import confirm_card as grant_card
 from .features.status import StatusService
 from .features.status import confirm_card as status_card
-from .router import (MAX_QUERY_TARGETS, CHANGE_PHONE, CHANGE_PHONE_CONFIRM, FLEET, FLEET_MULTI, FLEET_REMOVE, GRANT, HELP_CMD, QUERY, QUERY_ORG, RESET, UNDO, STATUS,
+from .router import (MAX_QUERY_TARGETS, CHANGE_PHONE, CREATE, CHANGE_PHONE_CONFIRM, FLEET, FLEET_MULTI, FLEET_REMOVE, GRANT, HELP_CMD, QUERY, QUERY_ORG, RESET, UNDO, STATUS,
                      UNKNOWN, Route, help_text, route)
 
 log = logging.getLogger(__name__)
 
 # route.feature / card act -> the feature key used by BOT_OPEN_FEATURES and the help text
 _KEY = {STATUS: "status", RESET: "reset", GRANT: "grant", FLEET: "fleet", FLEET_REMOVE: "fleet", FLEET_MULTI: "fleet", QUERY: "query", QUERY_ORG: "query", UNDO: "fleet",
-        CHANGE_PHONE: "change_phone", CHANGE_PHONE_CONFIRM: "change_phone"}
+        CHANGE_PHONE: "change_phone", CHANGE_PHONE_CONFIRM: "change_phone", CREATE: "create"}
 _ACT_KEY = {"undo": "fleet", "reset": "reset", "grant": "grant", "fleet": "fleet", "fleet_rm": "fleet", "fleet_multi": "fleet",
-            "status": "status"}
+            "status": "status", "create": "create"}
 ADMIN_ONLY = "这个功能需要管理员权限。"
-IT_ONLY = frozenset({"reset", "status"})      # only the owner and the IT group (RESET_IT_*), whatever BOT_OPEN_FEATURES says
+IT_ONLY = frozenset({"reset", "status", "create"})      # only the owner and the IT group (RESET_IT_*), whatever BOT_OPEN_FEATURES says
 
 
 class StaffOpsBot:
@@ -69,6 +71,9 @@ class StaffOpsBot:
         self.undo = UndoService(dms, audit, self.undo_store)
         self.chats = ChatRegistry(cfg.audit_db_path)      # groups the bot is in (open to anyone for cfg.open_features)
         self.change_phone = ChangePhoneService(dms, audit, dry_run=cfg.change_phone.dry_run)
+        self.create = CreateService(dms, audit, self.fleet, dry_run=cfg.create.dry_run,
+                                    email_domains=cfg.reset_email_domains,
+                                    target_email_domains=cfg.reset_target_email_domains)
         audit.identify = getattr(self.lark, "identity", None)
         self.limiter = RateLimiter(cfg.rate_limit_count, cfg.rate_limit_window_s)
         self._pool = ThreadPoolExecutor(max_workers=4)
@@ -88,6 +93,8 @@ class StaffOpsBot:
             return self.cfg.query
         if feature in (CHANGE_PHONE, CHANGE_PHONE_CONFIRM):
             return self.cfg.change_phone
+        if feature == CREATE:
+            return self.cfg.create
         return self.cfg.reset
 
     # ------------------------------------------------------------------ message event
@@ -139,7 +146,7 @@ class StaffOpsBot:
     def _help(self, open_id: str = "", private: bool = False) -> str:
         c = self.cfg
         on = {k for k, f in (("query", c.query), ("fleet", c.fleet), ("undo", c.fleet), ("grant", c.grant), ("reset", c.reset),
-                             ("status", c.status), ("change_phone", c.change_phone)) if f.enabled}
+                             ("status", c.status), ("change_phone", c.change_phone), ("create", c.create)) if f.enabled}
         if open_id and not self._sender_allowed(open_id):          # everyone else sees only what is open to them
             on &= (set(c.open_features) - IT_ONLY) | (IT_ONLY if self._it_member(open_id) else set())
         return help_text(on, private=private and self._sender_allowed(open_id))
@@ -273,6 +280,13 @@ class StaffOpsBot:
                                chat_id=ctx.chat_id, message_id=ctx.message_id)
                 return self.lark.reply(ctx.message_id, "操作过于频繁，请稍后再试。")
 
+            if r.feature == CREATE:
+                out, plan = self.create.prepare(r.phones, r.words, r.email, ctx, r.dry)
+                if out.kind == CONFIRM and plan:
+                    self._send_card(ctx, create_card(plan, ctx, r.dry or self.cfg.create.dry_run, uuid.uuid4().hex))
+                else:
+                    self._deliver(out, ctx, r, what="创建账号")
+                return
             if r.feature == UNDO:
                 out, card = self.undo.prepare(r.phone, ctx, self._sender_allowed(ctx.requester) or self._it_member(ctx.requester))
                 if card:
@@ -442,19 +456,19 @@ class StaffOpsBot:
             return self._on_cancel(value, clicker, chat_id, card_msg, toast)
         if act == "undo_open":
             return self._on_undo_open(value, clicker, chat_id, card_msg, toast)
-        if act not in ("reset", "grant", "fleet", "fleet_rm", "fleet_multi", "status", "undo"):
+        if act not in ("reset", "grant", "fleet", "fleet_rm", "fleet_multi", "status", "undo", "create"):
             return toast("error", "未知操作")
         if clicker != value.get("requester"):
             return toast("error", "只有发起人本人可以确认。")
         fcfg = {"grant": self.cfg.grant, "fleet": self.cfg.fleet, "fleet_rm": self.cfg.fleet, "fleet_multi": self.cfg.fleet,
-                "undo": self.cfg.fleet, "status": self.cfg.status}.get(act, self.cfg.reset)
+                "undo": self.cfg.fleet, "status": self.cfg.status, "create": self.cfg.create}.get(act, self.cfg.reset)
         denied = self._access(fcfg, chat_id, clicker, _ACT_KEY.get(act, ""))
         if denied or not fcfg.enabled:
             return toast("error", denied or "该功能暂未开通。")
         issued = float(value.get("ts") or 0)                 # a card without a timestamp predates this rule: expired
         if self.cfg.card_ttl_s > 0 and time.time() - issued > self.cfg.card_ttl_s:
             return toast("error", f"这张卡片已过期（超过 {max(1, self.cfg.card_ttl_s // 60)} 分钟），请重新发起。")
-        key = f"{card_msg}:{value.get('nonce') if act in ('grant', 'fleet', 'fleet_rm', 'fleet_multi', 'status', 'undo') or value.get('nonce') else value['uid']}"
+        key = f"{card_msg}:{value.get('nonce') if act in ('grant', 'fleet', 'fleet_rm', 'fleet_multi', 'status', 'undo', 'create') or value.get('nonce') else value['uid']}"
         with self._lock:
             if key in self._cancelled:
                 return toast("info", "这个请求已经取消，没有执行。")
@@ -463,7 +477,8 @@ class StaffOpsBot:
             self._done.add(key)
         # must answer within ~3s
         job = {"grant": self._do_grant, "fleet": self._do_fleet, "fleet_rm": self._do_fleet,
-               "fleet_multi": self._do_fleet_multi, "status": self._do_status, "undo": self._do_undo}.get(act, self._do_reset)
+               "fleet_multi": self._do_fleet_multi, "status": self._do_status, "undo": self._do_undo,
+               "create": self._do_create}.get(act, self._do_reset)
         self._pool.submit(job, chat_id, card_msg, clicker, value)
         return toast("info", "处理中，结果稍后在群里通知。")
 
@@ -490,7 +505,7 @@ class StaffOpsBot:
 
     _OF = {"reset": ("reset_pwd", "重置密码"), "grant": ("menu_grant", "批量加菜单权限"), "fleet": ("fleet_add", "添加组织/岗位"),
            "fleet_rm": ("fleet_add", "移除岗位"), "fleet_multi": ("fleet_add", "修改岗位"),
-           "status": ("status", "改在职状态"), "undo": ("undo", "撤回操作")}
+           "status": ("status", "改在职状态"), "undo": ("undo", "撤回操作"), "create": ("create_staff", "创建账号")}
 
     def _on_cancel(self, value: dict, clicker: str, chat_id: str, card_msg: str, toast) -> P2CardActionTriggerResponse:
         """The requester withdraws a request before confirming it: nothing is executed, the card is replaced."""
@@ -500,7 +515,7 @@ class StaffOpsBot:
         if clicker != value.get("requester"):
             return toast("error", "只有发起人本人可以取消。")
         fcfg = {"grant": self.cfg.grant, "fleet": self.cfg.fleet, "fleet_rm": self.cfg.fleet, "fleet_multi": self.cfg.fleet,
-                "undo": self.cfg.fleet, "status": self.cfg.status}.get(of, self.cfg.reset)
+                "undo": self.cfg.fleet, "status": self.cfg.status, "create": self.cfg.create}.get(of, self.cfg.reset)
         denied = self._access(fcfg, chat_id, clicker, _ACT_KEY.get(of, ""))
         if denied or not fcfg.enabled:
             return toast("error", denied or "该功能暂未开通。")
@@ -583,6 +598,21 @@ class StaffOpsBot:
         self._ack(out, value)
         if out.kind == ESCALATE:
             self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：修改岗位\n"
+                               f"{self.lark.who(requester, chat_id)}")
+
+    def _do_create(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
+        ctx = Ctx(requester, chat_id, card_msg)
+        try:
+            out = self.create.execute(int(value["gid"]), int(value["pid"]), int(value["did"]),
+                                      [str(x) for x in value.get("phones") or []], str(value.get("email", "")),
+                                      bool(value.get("dry")), ctx)
+        except Exception:  # noqa: BLE001
+            log.exception("create staff failed")
+            out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "create_staff execute raised, see log")
+        self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> {out.text}'})
+        self._ack(out, value)
+        if out.kind == ESCALATE:
+            self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：创建账号\n"
                                f"{self.lark.who(requester, chat_id)}")
 
     def _do_undo(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:

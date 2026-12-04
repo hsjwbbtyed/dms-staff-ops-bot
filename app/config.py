@@ -1,6 +1,7 @@
 """Configuration from environment variables (see .env.example)."""
 from __future__ import annotations
 
+import dataclasses
 import os
 from dataclasses import dataclass, field
 
@@ -63,6 +64,7 @@ class Config:
     fleet: FeatureCfg = field(default_factory=FeatureCfg)
     query: FeatureCfg = field(default_factory=FeatureCfg)
     change_phone: FeatureCfg = field(default_factory=FeatureCfg)
+    create: FeatureCfg = field(default_factory=lambda: FeatureCfg(enabled=False))   # 创建账号: off until CREATE_ENABLED=true
     reset_email_domains: list[str] = field(default_factory=list)
     # extra domains accepted for the mailbox TYPED in a reset command (external staff have no company mailbox)
     reset_target_email_domains: list[str] = field(default_factory=lambda: ["gmail.com", "outlook.com"])
@@ -108,6 +110,7 @@ class Config:
             fleet=FeatureCfg.from_env("FLEET"),
             query=FeatureCfg.from_env("QUERY"),
             change_phone=FeatureCfg.from_env("CHANGE_PHONE"),
+            create=dataclasses.replace(FeatureCfg.from_env("CREATE"), enabled=_bool("CREATE_ENABLED", False)),
             reset_email_domains=[d.lower() for d in _csv("RESET_EMAIL_DOMAINS")],
             reset_target_email_domains=([d.lower() for d in _csv("RESET_TARGET_EMAIL_DOMAINS")]
                                         if os.getenv("RESET_TARGET_EMAIL_DOMAINS") is not None

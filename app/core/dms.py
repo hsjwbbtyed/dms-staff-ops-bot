@@ -460,6 +460,41 @@ class DmsClient:
         self._call("POST", "/bas-baseapi/pc/user-info/sendUserPwd",
                    json={"email": email, "userId": user_id_str}, retry_limited=1)
 
+    # -- creating an internal temp worker (HAR: getUserNo -> internalStaffInformalUserAdd -> sendUserPwd) -----------
+    def departments(self) -> list[tuple[int, str]]:
+        """Every department of the 部门 tree as (deptId, deptName). HAR: POST dept-info/treeListV2 {}."""
+        body = self._call("POST", "/bas-baseapi/pc/dept-info/treeListV2", json={})
+        out: list[tuple[int, str]] = []
+
+        def walk(nodes) -> None:
+            for n in nodes or []:
+                if n.get("deptId") is not None and n.get("deptName"):
+                    out.append((int(n["deptId"]), str(n["deptName"]).strip()))
+                walk(n.get("children"))
+        walk(body.get("data"))
+        return out
+
+    def next_user_no(self) -> str:
+        no = str(self._call("GET", "/base/user-info/getUserNo").get("data") or "").strip()
+        if not no:
+            raise DmsError(None, "getUserNo returned nothing")
+        return no
+
+    def add_internal_temp(self, user_no: str, phone: str, group_dtos: list[dict], dept_ids: list[int]) -> str:
+        """Create an internal 临时工 (userMold "1"); the name is the phone number, as the 新增 page does with only a phone.
+        Returns the encrypted userId (what sendUserPwd wants)."""
+        body = self._call("POST", "/bas-baseapi/pc/user-info/internalStaffInformalUserAdd", retry_limited=1, json={
+            "userNo": user_no, "userName": phone, "status": "0", "userMold": "1", "openLogin": 0, "userType": "00",
+            "country": "US", "depts": list(dept_ids), "phoneNumber": phone, "baseUserGroupsDTOList": group_dtos})
+        uid = str((body.get("data") or {}).get("userId") or "")
+        if not uid:
+            raise DmsError(body.get("code"), f"create returned no userId: {body.get('data')!r}")
+        return uid
+
+    def send_user_pwd(self, user_id_str: str, email: str) -> None:
+        self._call("POST", "/bas-baseapi/pc/user-info/sendUserPwd", json={"email": email, "userId": user_id_str},
+                   retry_limited=1)
+
     def send_sms_captcha(self, area_code: str, phone: str) -> None:
         """Ask DMS to text a verification code to `phone` (the NEW number being set)."""
         self._call("POST", "/bas-baseapi/web/sms/sendSmsCaptcha",
