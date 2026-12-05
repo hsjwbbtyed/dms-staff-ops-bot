@@ -697,7 +697,16 @@ class StaffOpsBot:
         phones = tuple(str(x) for x in p["who"])
         out, plan = self.grant.prepare("", "", ctx, r.dry, phones, picked=(int(p["st"]), int(p["mid"])), remove=True)
         if out.kind == CONFIRM and plan:
-            self._send_card(ctx, grant_card(plan, ctx, r.dry or self.cfg.grant.dry_run, uuid.uuid4().hex, phones, True))
+            nonce = uuid.uuid4().hex
+            card = grant_card(plan, ctx, r.dry or self.cfg.grant.dry_run, nonce, phones, True)
+            if p.get("ids"):                         # take away exactly what that add created (kept server-side: card values are small)
+                with self._lock:
+                    self._picks[nonce] = json.dumps(p["ids"])
+                for el in card["elements"]:
+                    for btn in el.get("actions") or []:
+                        if isinstance(btn.get("value"), dict) and btn["value"].get("act") == "grant":
+                            btn["value"]["un"] = nonce
+            self._send_card(ctx, card)
         else:
             self._deliver(out, ctx, r, what="撤回加菜单权限")
         return True
@@ -1042,9 +1051,16 @@ class StaffOpsBot:
     def _do_grant(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
         ctx = Ctx(requester, chat_id, card_msg)
         try:
+            only = None
+            if value.get("un"):
+                raw = self._picks.get(value["un"])
+                if not raw:
+                    return self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> 这张撤回卡片已失效（机器人重启过），'
+                                                                    "没有做任何修改。请重新发「减权限」。"})
+                only = {k: [int(x) for x in v] for k, v in json.loads(raw).items()}
             out = self.grant.execute(int(value["gid"]) if value.get("gid") is not None else None, int(value["st"]),
                                     int(value["mid"]), bool(value.get("dry")), ctx, tuple(value.get("phones") or ()),
-                                    remove=bool(value.get("rm")))
+                                    remove=bool(value.get("rm")), only=only)
         except Exception:  # noqa: BLE001
             log.exception("grant failed")
             out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "grant execute raised, see log")
@@ -1053,7 +1069,7 @@ class StaffOpsBot:
             self._note_not_undoable(out, "menu_remove", "减菜单权限", requester, value)
         elif info:                                   # what was really added, so a bare 撤回 can take exactly that back
             self._note_not_undoable(out, "menu_grant", "批量加菜单权限", requester, value,
-                                    {"st": info["st"], "mid": info["mid"], "who": info["who"]})
+                                    {"st": info["st"], "mid": info["mid"], "who": info["who"], "ids": info["added"]})
         else:
             self._note_not_undoable(out, "menu_grant", "批量加菜单权限", requester, value)
         self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> {out.text}'})

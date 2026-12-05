@@ -297,6 +297,7 @@ class DmsClient:
         self._tokens = tokens
         self._wait, self._sleep = rate_limit_wait_s, sleep
         self._cache: dict = {}
+        self._menu_locks: dict[str, threading.Lock] = {}     # one read-modify-write of a user's menu list at a time
         self._cache_lock = threading.Lock()
         self._http = httpx.Client(base_url=base_url, timeout=15, transport=transport,
                                   headers={"auth-tag-x": auth_tag, "lang": "zh",
@@ -610,25 +611,31 @@ class DmsClient:
                    entries: list[tuple[int, int | None]]) -> None:
         """Add menus. entries = [(menuId, parentNode or None)], child first then ancestors (as the page does).
         Saves existing + new, because the endpoint replaces the whole list."""
-        items = self.user_menu_items(user_id, user_id_str)
-        have = {i["menuId"] for i in items}
-        for menu_id, parent in entries:
-            if menu_id in have:
-                continue
-            it = {"menuId": menu_id, "userId": user_id, "systemType": system_type}
-            if parent is not None:
-                it["parentNode"] = parent
-            items.append(it)
-            have.add(menu_id)
-        self.set_user_menus(user_id_str, items)
+        with self._menu_lock(user_id_str):
+            items = self.user_menu_items(user_id, user_id_str)
+            have = {i["menuId"] for i in items}
+            for menu_id, parent in entries:
+                if menu_id in have:
+                    continue
+                it = {"menuId": menu_id, "userId": user_id, "systemType": system_type}
+                if parent is not None:
+                    it["parentNode"] = parent
+                items.append(it)
+                have.add(menu_id)
+            self.set_user_menus(user_id_str, items)
+
+    def _menu_lock(self, user_id_str: str) -> threading.Lock:
+        with self._cache_lock:
+            return self._menu_locks.setdefault(user_id_str, threading.Lock())
 
     def unbind_menus(self, user_id: int, user_id_str: str, drop: set[int], ancestors: list[int]) -> int:
         """Remove menus `drop` (a node and its sub-menus); then, like the page, also drop each of `ancestors` (nearest
         first) that is left with no child. Everything else is saved unchanged. Returns how many menus were removed."""
-        items = self.user_menu_items(user_id, user_id_str)
-        keep = [i for i in items if i["menuId"] not in drop]
-        for a in ancestors:
-            if not any(i.get("parentNode") == a for i in keep):
-                keep = [i for i in keep if i["menuId"] != a]
-        self.set_user_menus(user_id_str, keep)
-        return len(items) - len(keep)
+        with self._menu_lock(user_id_str):
+            items = self.user_menu_items(user_id, user_id_str)
+            keep = [i for i in items if i["menuId"] not in drop]
+            for a in ancestors:
+                if not any(i.get("parentNode") == a for i in keep):
+                    keep = [i for i in keep if i["menuId"] != a]
+            self.set_user_menus(user_id_str, keep)
+            return len(items) - len(keep)

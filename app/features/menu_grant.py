@@ -77,6 +77,7 @@ class Plan:
     multi: tuple[TempWorker, ...]           # also in other sites: listed only
     left: int                               # inactive (离职) temp workers, skipped
     problems: tuple[str, ...] = ()          # phone mode: numbers that could not be used, with the reason
+    held: frozenset = frozenset()           # user_id_str of people who already have the menu (shown on the confirm card)
 
 
 def _walk(nodes: list[dict], path: tuple[str, ...] = (), ancestors: tuple[int, ...] = ()):
@@ -154,12 +155,16 @@ def _label(t: Target) -> str:
     return " · ".join(([t.group.name] if t.group else []) + [t.system_label, t.menu_path])
 
 
-def _people(ws: tuple[TempWorker, ...]) -> str:
+def _people(ws: tuple[TempWorker, ...], held: frozenset = frozenset(), remove: bool = False) -> str:
     def row(w: TempWorker) -> str:
         who = f"{w.user_no} {w.name or w.name_masked}"
         if w.phone:                                   # full phone; say who it is, incl. 正式/临时
             who += f" {w.phone} {'临时工' if w.mold == '1' else '非临时工'}"
-        return f"· {who}（{'、'.join(w.groups)}）"
+        mark = ""
+        if held:
+            has = w.user_id_str in held
+            mark = (" ✅已有该菜单" if has else " ➖没有该菜单，会跳过") if remove else (" ✅已有该菜单，会跳过" if has else "")
+        return f"· {who}（{'、'.join(w.groups)}）{mark}"
     rows = [row(w) for w in ws[:SHOW]]
     if len(ws) > SHOW:
         rows.append(f"…等共 {len(ws)} 人")
@@ -494,6 +499,16 @@ class MenuGrantService:
                 extra += "\n未处理的号码：\n" + "\n".join(f"· {p}" for p in plan.problems)
             why = "没有可处理的手机号" if phones else f"{t.group.name} 没有可处理的单站点在职临时工"
             return Outcome(NOTFOUND, f"{label}：{why}。{extra}"), None
+        if len(plan.single) <= SHOW:                         # who already has it: shown on the card, so nobody confirms a no-op
+            held = set()
+            try:
+                for w in plan.single:
+                    ids = self.dms.user_menu_ids(w.user_id_str)
+                    if ids is not None and (t.menu_id in ids if remove else all(m in ids for m, _ in t.entries)):
+                        held.add(w.user_id_str)
+                plan = dataclasses.replace(plan, held=frozenset(held) or frozenset({""}))
+            except DmsError:                                 # only a nicety: the real work re-reads everything
+                pass
         self.audit.log(event="prepared", detail=f"{label} single={len(plan.single)} multi={len(plan.multi)} "
                                                 f"problems={len(plan.problems)}", **base)
         return Outcome(CONFIRM, label), plan
@@ -504,7 +519,9 @@ class MenuGrantService:
 
     # ------------------------------------------------------------------ step 2
     def execute(self, group_id: int | None, system_type: int, menu_id: int, dry: bool, ctx: Ctx,
-                phones: tuple[str, ...] = (), remove: bool = False) -> Outcome:
+                phones: tuple[str, ...] = (), remove: bool = False, only: dict | None = None) -> Outcome:
+        """only (撤回 of a 加权限): user_id_str -> the menu ids that add really created for that person; with it, remove
+        takes away exactly those (never a sub-menu the person had before)."""
         dry = dry or self.dry_run
         if remove and not phones:
             return Outcome(INVALID, REMOVE_USAGE)
@@ -528,14 +545,20 @@ class MenuGrantService:
         if len(plan.single) > MAX_TARGETS:
             return Outcome(INVALID, f"单站点临时工 {len(plan.single)} 人，超过一次最多 {MAX_TARGETS} 人，已取消。")
         detail = f"{'REMOVE ' if remove else ''}{t.group.name if t.group else 'phones'}/{t.system_label}/{t.menu_path} ({len(t.entries)} menus)"
-        drop, ancestors = _split(t)
+        all_drop, all_anc = _split(t)
         done, had, would, failed, abort = [], [], [], [], ""
+        added_by: dict[str, list[int]] = {}
         streak = 0
         for w in plan.single:
             wb = dict(base, target_user_no=w.user_no, phone=w.phone)
             try:
                 have = self.dms.user_menu_ids(w.user_id_str)
-                if remove and have is not None and t.menu_id not in have:
+                if only is not None:
+                    mine = list(only.get(w.user_id_str) or ())      # ancestors it created go only if they are childless now
+                    drop, ancestors = {m for m in mine if m in all_drop}, [m for m in mine if m not in all_drop]
+                else:
+                    drop, ancestors = all_drop, all_anc
+                if remove and have is not None and not (drop & have):
                     self.audit.log(event="noop", detail=detail, **wb)
                     had.append(w)
                     continue
@@ -547,7 +570,8 @@ class MenuGrantService:
                     self.audit.log(event="dry_run", detail=detail, **wb)
                     would.append(w)
                     continue
-                self.audit.log(event="attempt", detail=detail, **wb)      # log BEFORE writing
+                before = f" before={sorted(have)}"[:400] if have is not None else ""       # lets a person restore by hand
+                self.audit.log(event="attempt", detail=detail + before, **wb)      # log BEFORE writing
                 if remove:
                     self.dms.unbind_menus(w.user_id, w.user_id_str, drop, ancestors)
                     after = self.dms.user_menu_ids(w.user_id_str)
@@ -560,6 +584,7 @@ class MenuGrantService:
                         raise DmsError(None, "saved but menus not visible afterwards")
                     if have is not None and have - after:
                         raise DmsError(None, "saved but some existing menus disappeared")
+                    added_by[w.user_id_str] = [m for m, _ in t.entries if have is None or m not in have]
                 self.audit.log(event="ok", detail=detail, **wb)
                 done.append(w)
                 streak = 0
@@ -582,7 +607,8 @@ class MenuGrantService:
                 break
         if done and not dry and ctx.message_id:
             self.run_info[ctx.message_id] = {"remove": remove, "st": t.system_type, "mid": t.menu_id,
-                                             "who": [w.user_no if len(digits(w.user_no)) >= 5 else (w.phone or w.user_no) for w in done]}
+                                             "who": [w.user_no if len(digits(w.user_no)) >= 5 else (w.phone or w.user_no) for w in done],
+                                             "added": added_by}
             while len(self.run_info) > 200:                     # never grows: the bot pops what it uses
                 self.run_info.pop(next(iter(self.run_info)))
         current = "" if dry else self._current_menus(tree, plan.target.system_label, done + had)
@@ -660,7 +686,7 @@ def _confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str, phones: tuple[str
     body = (f"**对象**：{'按手机号指定' if t.group is None else '站点 ' + t.group.name}\n"
             f"**菜单系统**：{t.system_label}\n**菜单**：{t.menu_path}"
             f"（含上下级共 {len(t.entries)} 项）\n\n"
-            f"**将{'移除' if remove else '新增'}权限的{who}：{len(plan.single)} 人**\n{_people(plan.single)}")
+            f"**将{'移除' if remove else '新增'}权限的{who}：{len(plan.single)} 人**\n{_people(plan.single, plan.held, remove)}")
     if plan.multi:
         body += f"\n\n**多站点临时工 {len(plan.multi)} 人 —— 不会修改，请人工确认：**\n{_people(plan.multi)}"
     if plan.problems:

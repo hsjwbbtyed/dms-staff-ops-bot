@@ -156,3 +156,44 @@ def test_undo_after_add_needs_the_grant_feature_and_a_private_chat(tmp_path):
 def test_zero_counts_are_not_printed(tmp_path):
     out = svc(tmp_path, FakeMenuDms())[0].execute(None, 4, 16790, False, CTX, ("7725550001",))
     assert "已新增 1 人。" in out.text and "已有" not in out.text and "本来就有" not in out.text and "失败" not in out.text
+
+
+def test_undo_of_an_add_never_removes_a_sub_menu_the_person_already_had(tmp_path):
+    fake = FakeMenuDms()
+    fake.items["P1"] = [item(16805, parent=16791)]            # already had 一键卸车 (child of 到达)
+    b, lark = _bot(tmp_path, fake)
+    b._handle(PRIV, "@_user_1 加权限 7725550001 到达")
+    value = lark.sent[-1][1]["elements"][1]["actions"][0]["value"]
+    b._do_grant("oc_1", "card1", "ou_1", value)
+    assert {16805, 16791, 16789} <= set(ids(fake, "P1"))
+    lark.sent.clear()
+    b._handle(Ctx("ou_1", "oc_1", "om_12", private=True), "@_user_1 撤回")
+    un = lark.sent[-1][1]["elements"][1]["actions"][0]["value"]
+    assert un["un"]
+    b._do_grant("oc_1", "card2", "ou_1", un)
+    assert ids(fake, "P1") == [16805]                          # exactly what the add created is gone, nothing else
+    un2 = dict(un, un="expired")
+    b._do_grant("oc_1", "card3", "ou_1", un2)
+    assert "已失效" in lark.sent[-1][1]["text"]
+
+
+def test_confirm_card_marks_who_already_has_the_menu(tmp_path):
+    fake = FakeMenuDms()
+    fake.items["P1"] = [item(16790, parent=16789), item(16789)]
+    b, lark = _bot(tmp_path, fake)
+    b._handle(PRIV, "@_user_1 加权限 7725550001 7725550002 站点签入")
+    body = lark.sent[-1][1]["elements"][0]["text"]["content"]
+    assert body.count("已有该菜单，会跳过") == 1
+    lark.sent.clear()
+    b._handle(PRIV, "@_user_1 减权限 7725550001 7725550002 站点签入")
+    body = lark.sent[-1][1]["elements"][0]["text"]["content"]
+    assert "已有该菜单" in body and "没有该菜单，会跳过" in body
+
+
+def test_attempt_audit_records_the_menu_list_before_the_write(tmp_path):
+    fake = FakeMenuDms()
+    fake.items["P1"] = [item(5000, st=2)]
+    s, db = svc(tmp_path, fake)
+    s.execute(None, 4, 16790, False, CTX, ("7725550001",))
+    (d,) = sqlite3.connect(db).execute("select detail from audit where event='attempt'").fetchone()
+    assert "before=[5000]" in d
