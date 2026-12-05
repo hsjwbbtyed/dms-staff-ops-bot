@@ -44,20 +44,21 @@ class TaskBackup:
         rows = self.dms.driver_tasks(driver_id)
         return len(rows), sum(int(r.get("waybillCount") or 0) for r in rows)
 
-    def warning(self, driver_id: int, what: str) -> str:
-        """One line for the confirm card ("" when he has no tasks): what he has, and that it may disappear. Display only:
-        a failed lookup never blocks the card (the write step re-reads and refuses when it cannot back up)."""
+    def preview(self, feature: str, requester: str, detail: dict, label: str, what: str) -> tuple[str, int, int, bool]:
+        """Called while the confirm card is being built: copy his tasks and waybills NOW (so they are saved even if the card is
+        cancelled or ignored) and return (card line, tasks, waybills, ok). The line is "" when he has no tasks. A failure never
+        blocks the card (the write step copies again and refuses when it cannot)."""
         try:
-            tasks, waybills = self.count(driver_id)
+            n_tasks, n_way = self.save(feature, requester, detail, f"[确认卡] {label}", store_empty=False)
         except Exception:  # noqa: BLE001
-            log.exception("task count failed")
-            return "⚠️ 暂时查不到他名下的派送任务。点确认时机器人会再查一次，如果还是查不到，就不会做任何修改。"
-        if not tasks:
-            return ""
-        return (f"⚠️ 他名下现有 **{tasks} 个派送任务**（共 **{waybills} 个运单**）。{what}后这些任务在 DMS 里可能看不到。"
-                "机器人会在修改前把任务和运单完整备份下来，请确认已安排好再点确认。")
+            log.exception("task preview backup failed")
+            return ("⚠️ 暂时查不到他名下的派送任务，也没能先备份。点确认时机器人会再试一次，如果还是不行，就不会做任何修改。", 0, 0, False)
+        if not n_tasks:
+            return "", 0, 0, True
+        return (f"⚠️ 他名下现有 **{n_tasks} 个派送任务**（共 **{n_way} 个运单**）。{what}后这些任务在 DMS 里可能看不到。"
+                "机器人已经把任务和运单完整备份下来（点确认时还会再备份一次最新的），请确认已安排好再点确认。", n_tasks, n_way, True)
 
-    def save(self, feature: str, requester: str, detail: dict, label: str) -> tuple[int, int]:
+    def save(self, feature: str, requester: str, detail: dict, label: str, store_empty: bool = True) -> tuple[int, int]:
         try:
             driver_id = int(detail["userId"])
             tasks = self.dms.driver_tasks(driver_id)
@@ -68,6 +69,8 @@ class TaskBackup:
         except Exception as e:  # noqa: BLE001 - whatever went wrong, no backup means no change
             log.exception("task backup failed")
             raise TaskBackupError(str(e)) from e
+        if not tasks and not store_empty:
+            return 0, 0
         waybills = {str(t["id"]): wl for t, wl in zip(fetch, lists)}
         n_way = sum(len(v) for v in waybills.values())
         raw = json.dumps({"driver": {"userId": detail.get("userId"), "userNo": detail.get("userNo"),

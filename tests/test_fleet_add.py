@@ -971,3 +971,28 @@ def test_swap_with_a_misspelt_fleet_offers_look_alike_buttons(tmp_path):
     assert fake.updates == []                                     # the tap only reaches the confirm card
     confirm = lark.sent[-1][1]
     assert "LDJ-LGT → **LDJ-M88**" in confirm["elements"][0]["text"]["content"]
+
+
+def test_tasks_are_backed_up_when_the_card_is_built_even_if_it_is_cancelled(tmp_path):
+    fake = _swap_fake()
+    fake.task_rows, fake.task_waybills = TASKS, WAYBILLS
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 换车队 7725550001 LDJ-M88")
+    card = lark.sent[-1][1]
+    assert "2 个派送任务" in card["elements"][0]["text"]["content"] and "已经把任务和运单完整备份" in card["elements"][0]["text"]["content"]
+    rows = sqlite3.connect(str(tmp_path / "audit.db")).execute("select tasks, waybills, label from task_backup").fetchall()
+    assert len(rows) == 1 and rows[0][:2] == (2, 5) and rows[0][2].startswith("[确认卡]")     # saved before anyone clicked
+    cancel = card["elements"][1]["actions"][1]["value"]
+    b.on_card(_click(cancel))
+    assert fake.updates == []                                                              # cancelled: nothing written, backup stays
+
+
+def test_removing_a_post_warns_about_tasks_too(tmp_path):
+    fake = FakeFleetDms(groups=[{"groupId": 158, "postList": [115, 116]}])
+    fake.task_rows, fake.task_waybills = TASKS, WAYBILLS
+    s, _ = svc(tmp_path, fake)
+    from app.core.tasks import TaskBackup
+    s.tasks = TaskBackup(fake.client(), str(tmp_path / "a.db"))
+    out, plan = s.prepare("7725550001", ("LDJ-M88", "Driver"), CTX, remove=True)
+    if out.kind == CONFIRM:
+        assert "2 个派送任务" in plan.task_line

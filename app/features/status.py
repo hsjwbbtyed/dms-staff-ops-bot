@@ -81,8 +81,14 @@ class StatusService:
                 return Outcome(NOOP, f"{self._who(staff, name)} 已经是「{target}」，无需修改。"), None
             if log_prepared:
                 self.audit.log(event="prepared", target_user_no=user_no, **base)
-            line = (self.tasks.warning(staff.user_id or int(detail.get("userId") or 0), "离职")
-                    if self.tasks and status == LEFT else "")
+            line = ""
+            if self.tasks and status == LEFT:                  # copy his tasks while the card is built (kept even if cancelled)
+                line, n_tasks, n_way, ok = self.tasks.preview(FEATURE, ctx.requester, detail, "在职 → 离职", "离职")
+                if not ok:
+                    self.audit.log(event="task_backup_failed", target_user_no=user_no, detail="at confirm card", **base)
+                elif n_tasks:
+                    self.audit.log(event="task_backup", target_user_no=user_no,
+                                   detail=f"at confirm card tasks={n_tasks} waybills={n_way}", **base)
             return Outcome(CONFIRM, ""), Plan(staff, phone, current, status, name, line)
         except Exception as e:  # noqa: BLE001
             return self._fail(e, base, user_no), None
