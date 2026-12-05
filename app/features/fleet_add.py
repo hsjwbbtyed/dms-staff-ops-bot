@@ -19,6 +19,7 @@ Two steps like reset: prepare() -> confirm card -> execute() (re-reads everythin
 """
 from __future__ import annotations
 
+import contextvars
 import difflib
 import logging
 from concurrent.futures import ThreadPoolExecutor
@@ -40,6 +41,16 @@ KIND = {2: "车队", 3: "站点"}
 USAGE_REMOVE = "格式：移除 <手机号> <组织或车队> <岗位>（一次一个，顺序不限），如：移除 7725550001 LDJ-M88 DSP Driver Lead"
 USAGE_SWAP = "格式：换车队 <手机号> <新车队>（顺序不限，原车队自动识别；他挂着多个车队时把要换掉的也写上），如：换车队 7725550001 LDJ-M88"
 USAGE = "格式：添加 <手机号> <组织或车队> <岗位>（顺序不限），如：添加 7725550001 LDJ-M88 Driver"
+
+
+PICK: contextvars.ContextVar[str] = contextvars.ContextVar("fleet_pick", default="")   # user_id_str the requester tapped
+
+
+@dataclass(frozen=True)
+class StaffChoice(Outcome):
+    """Several ACTIVE employees carry this phone number: `options` are Staff records (name/phone from the detail record);
+    the bot shows one button each and re-runs the command for the one tapped (PICK)."""
+    options: tuple = ()
 
 
 def _norm(s: str) -> str:
@@ -299,6 +310,32 @@ class FleetService:
         if not found:
             self.audit.log(event="not_found", **base)
             return None, Outcome(NOTFOUND, f"{phone} 不存在（外部员工），请核对手机号后重发。")
+        pick = PICK.get()
+        if pick:
+            found = [s for s in found if s.user_id_str == pick]
+            if not found:
+                return None, Outcome(NOTFOUND, "你点选的员工已经查不到了，请重新发起。")
+        elif len(found) > 1:
+            active = [s for s in found if s.status == ACTIVE]
+            if len(active) == 1:                                  # the others are 离职: obviously the active one
+                self.audit.log(event="ignored_inactive", detail=f"{len(found) - 1} inactive duplicate(s)", **base)
+                found = active
+            elif not active:
+                self.audit.log(event="inactive", detail=f"{len(found)} matches, all 离职", **base)
+                return None, Outcome(INVALID, f"{phone} 匹配到 {len(found)} 个外部员工，但都已离职，不能修改。")
+            else:
+                self.audit.log(event="choose", detail=f"{len(active)} active matches", **base)
+                opts = []
+                for s in active[:8]:
+                    try:
+                        d = self.dms.get_detail(s.user_id_str)
+                        s = replace(s, name=d.get("userName") or "", phone=d.get("phoneNumber") or phone)
+                    except DmsAuthError:
+                        raise
+                    except DmsError:
+                        pass
+                    opts.append(s)
+                return None, StaffChoice(INVALID, f"{phone} 匹配到 {len(active)} 个在职外部员工，请点选要处理的那一个。", options=tuple(opts))
         if len(found) > 1:
             reason = f"匹配到 {len(found)} 个外部员工"
             self.audit.log(event="escalate", detail=reason, **base)

@@ -31,6 +31,7 @@ class FakeFleetDms:
         self.vos = groups if groups is not None else [{"groupId": 118, "postList": [259]}]
         self.status, self.update_works, self.strict = status, update_works, strict_supplier
         self.unknown_types, self.updates, self.phone = unknown_types, [], "7725550001"
+        self.dups: list[tuple[str, str, str]] = []              # extra people with the same phone: (idstr, userNo, status)
 
     def detail(self):
         return {"userId": 496358, "userMold": "0", "userNo": "496358", "userName": "reset test",
@@ -60,6 +61,9 @@ class FakeFleetDms:
         if path.endswith("/externalStaffUserPage/desensitize"):
             recs = [{"userIdStr": "E1", "userNo": "496358", "userName": "***** test", "phoneNumber": "772***0001",
                      "groupNames": "X", "postName": "Driver", "status": self.status}] if body["phoneNumber"] == self.phone else []
+            if recs:
+                recs += [{"userIdStr": i, "userNo": n, "userName": "***** dup", "phoneNumber": "772***0001",
+                          "groupNames": "Y", "postName": "Driver", "status": st} for i, n, st in self.dups]
             return ok({"records": recs, "total": len(recs)})
         if path.endswith("/getUserDetail"):
             return ok(self.detail())
@@ -781,3 +785,45 @@ def test_bare_undo_never_reaches_past_a_change_it_cannot_take_back(tmp_path):
     b2._handle(CTX, "@_user_1 撤回 7725550001")                                         # naming the person still offers the older step
     assert lark2.sent[-1][1]["header"]["title"]["content"] == "撤回上一步操作"
     assert fake.updates and len(fake.updates) == 1                                      # nothing was written by any of this
+
+
+def test_same_phone_one_active_one_resigned_uses_the_active_one(tmp_path):
+    fake = FakeFleetDms()
+    fake.dups = [("E0", "111111", "1")]                       # 离职 duplicate
+    s, db = svc(tmp_path, fake)
+    out, plan = s.prepare("7725550001", ("LDJ-M88", "driver"), CTX)
+    assert out.kind == CONFIRM and plan.staff.user_id_str == "E1" and "ignored_inactive" in events(db)
+    fake.status = "1"                                          # now every match is 离职
+    out, plan = svc(tmp_path, fake)[0].prepare("7725550001", ("LDJ-M88", "driver"), CTX)
+    assert out.kind == INVALID and "都已离职" in out.text and plan is None
+
+
+def test_same_phone_two_active_shows_a_pick_card_and_the_tap_continues(tmp_path):
+    fake = FakeFleetDms()
+    fake.dups = [("E2", "222222", "0")]
+    b, lark = _bot(tmp_path, fake)
+    b._handle(Ctx("ou_1", "oc_1", "om_1"), "@_user_1 添加 7725550001 LDJ-M88 driver")
+    (_t, card), = lark.sent
+    assert card["header"]["title"]["content"].startswith("有多个同号员工") and lark.replies == []
+    btns = [a["value"] for e in card["elements"] if e.get("tag") == "action" for a in e["actions"]]
+    assert sorted(v["uid"] for v in btns) == ["E1", "E2"] and all(v["act"] == "staff_pick" for v in btns)
+    assert b.on_card(_click(btns[1], who="ou_evil")).toast.content.startswith("只有发起人")
+    assert "处理中" in b.on_card(_click(btns[1])).toast.content
+    assert "已处理过" in b.on_card(_click(btns[0])).toast.content          # one tap per card
+    b._pool.shutdown(wait=True)
+    (_t2, card2) = lark.sent[-1]
+    assert card2["header"]["title"]["content"] != "有多个同号员工，处理哪一个？" and fake.updates == []     # the usual confirm card
+    assert "222222" in json.dumps(card2, ensure_ascii=False)
+    b3, _ = _bot(tmp_path, fake, allowed=["ou_other"])
+    b3._picks.update(b._picks)
+    assert "没有使用" in b3.on_card(_click(btns[0])).toast.content
+
+
+def test_unhandled_error_tells_the_owner_what_happened(tmp_path):
+    b, lark = _bot(tmp_path, FakeFleetDms())
+    def boom(*a, **k): raise KeyError("boom")
+    b.fleet.prepare = boom
+    b._handle(Ctx("ou_1", "oc_1", "om_1"), "@_user_1 添加 7725550001 LDJ-M88 driver")
+    note = lark.owner[-1]
+    assert "KeyError" in note and "fleet_add.py" not in note.split("位置")[0] and "指令：" in note
+    assert "KeyError" in lark.replies[-1]

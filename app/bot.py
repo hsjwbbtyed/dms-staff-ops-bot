@@ -6,6 +6,8 @@ import json
 import logging
 import re
 import threading
+import traceback
+import contextvars
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -27,7 +29,7 @@ from .features.change_phone import ChangePhoneService
 from .features.create_staff import CreateService
 from .features.create_staff import confirm_card as create_card
 from .features.reset_pwd import RESET_NEED_EMAIL, ResetService, choice_card, confirm_card
-from .features.fleet_add import FleetService
+from .features.fleet_add import FleetService, PICK, StaffChoice
 from .features.fleet_add import confirm_card as fleet_card
 from .features.fleet_add import confirm_card_multi as fleet_multi_card
 from .core.undo import UndoStore
@@ -46,9 +48,10 @@ from .router import (MAX_QUERY_TARGETS, CHANGE_PHONE, CREATE, FLEET_SWAP, CHANGE
 log = logging.getLogger(__name__)
 
 # route.feature / card act -> the feature key used by BOT_OPEN_FEATURES and the help text
+_CUR_TEXT: contextvars.ContextVar[str] = contextvars.ContextVar("cur_text", default="")
 _KEY = {STATUS: "status", RESET: "reset", GRANT: "grant", FLEET: "fleet", FLEET_REMOVE: "fleet", FLEET_MULTI: "fleet", FLEET_SWAP: "fleet", QUERY: "query", QUERY_ORG: "query", UNDO: "fleet",
         CHANGE_PHONE: "change_phone", CHANGE_PHONE_CONFIRM: "change_phone", CREATE: "create"}
-_ACT_KEY = {"grant_pick": "grant", "grant_rm": "grant", "undo": "fleet", "reset": "reset", "grant": "grant", "fleet": "fleet", "fleet_rm": "fleet", "fleet_multi": "fleet", "fleet_swap": "fleet",
+_ACT_KEY = {"staff_pick": "fleet", "grant_pick": "grant", "grant_rm": "grant", "undo": "fleet", "reset": "reset", "grant": "grant", "fleet": "fleet", "fleet_rm": "fleet", "fleet_multi": "fleet", "fleet_swap": "fleet",
             "status": "status", "create": "create"}
 ADMIN_ONLY = "这个功能需要管理员权限。"
 IT_ONLY = frozenset({"reset", "status", "create"})      # only the owner and the IT group (RESET_IT_*), whatever BOT_OPEN_FEATURES says
@@ -86,6 +89,7 @@ class StaffOpsBot:
         self.limiter = RateLimiter(cfg.rate_limit_count, cfg.rate_limit_window_s)
         self._pool = ThreadPoolExecutor(max_workers=4)
         self._seen: set[str] = set()        # Lark may redeliver events
+        self._picks: dict[str, str] = {}    # pick-card nonce -> the command text to re-run for the person tapped
         self._done: set[str] = set()        # card clicks already executed
         self._cancelled: set[str] = set()   # cards the requester cancelled
         self._lock = threading.Lock()
@@ -501,6 +505,7 @@ class StaffOpsBot:
             log.info("handled msg=%s in %d ms", ctx.message_id, (time.monotonic() - t0) * 1000)
 
     def _handle_inner(self, ctx: Ctx, text: str) -> None:
+        _CUR_TEXT.set(text)
         try:
             r = route(text)
             if not r or r.feature == MENU_CMD:                  # "菜单" / a bare @ / anything not a command -> the feature menu card
@@ -638,11 +643,21 @@ class StaffOpsBot:
                                                      uuid.uuid4().hex, out.text))
                 else:
                     self._deliver(out, ctx, r)
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001
             log.exception("unhandled error in handler")
-            self.lark.dm_owner(f"⚠️ 机器人处理消息时出现未捕获错误，消息 ID：{ctx.message_id}，详见日志。")
+            where = ""
+            try:                                           # the innermost frame inside this project: file:line in function
+                fr = [f for f in traceback.extract_tb(e.__traceback__) if "/app/" in f.filename.replace("\\", "/")]
+                if fr:
+                    where = f"{fr[-1].filename.rsplit('/', 1)[-1]}:{fr[-1].lineno} {fr[-1].name}"
+            except Exception:  # noqa: BLE001
+                pass
+            said = " ".join(re.sub(r"@_user_\d+", " ", text).split())[:120]
+            err = f"{type(e).__name__}: {str(e)[:200]}"
+            self.lark.dm_owner(f"⚠️ 机器人处理消息时出现未捕获错误（没有做任何修改）\n错误：{err}\n位置：{where or '-'}\n"
+                               f"指令：{said}\n{self.lark.who(ctx.requester, ctx.chat_id)}\n消息 ID：{ctx.message_id}")
             try:
-                self.lark.reply(ctx.message_id, "机器人处理这条消息时出错了，已通知管理员，没有做任何修改。请稍后再试。")
+                self.lark.reply(ctx.message_id, f"机器人处理这条消息时出错了（{type(e).__name__}），已把详情发给管理员，没有做任何修改。请稍后再试。")
             except Exception:  # noqa: BLE001 - the user notice is best effort
                 log.exception("could not tell the requester about the error")
 
@@ -687,6 +702,37 @@ class StaffOpsBot:
             self._deliver(out, ctx, r, what="撤回加菜单权限")
         return True
 
+    def _staff_pick_card(self, out: StaffChoice, ctx: Ctx) -> dict:
+        """Several active employees share the number: one button per person with what DMS shows for them. A tap re-runs
+        the same command for that person (act staff_pick); nothing is changed by the tap itself."""
+        nonce = uuid.uuid4().hex
+        with self._lock:
+            self._picks[nonce] = _CUR_TEXT.get()
+            while len(self._picks) > 200:
+                self._picks.pop(next(iter(self._picks)))
+        els = [{"tag": "div", "text": {"tag": "lark_md", "content": f"**{out.text}**\n点选后会接着做你刚才发的指令（还会再弹确认卡，确认后才修改）："}}]
+        for s in out.options:
+            els.append({"tag": "div", "text": {"tag": "lark_md", "content":
+                        f"**{s.name or s.name_masked}**　工号 {s.user_no}\n手机 {s.phone or s.phone_masked}\n"
+                        f"组织 {s.group_names or '-'}\n岗位 {s.post_name or '-'}"}})
+            els.append({"tag": "action", "actions": [{
+                "tag": "button", "type": "primary", "text": {"tag": "plain_text", "content": f"处理 {s.user_no}"},
+                "value": {"act": "staff_pick", "requester": ctx.requester, "uid": s.user_id_str, "nonce": nonce,
+                          "private": ctx.private, "ts": int(time.time())}}]})
+        return {"config": {"wide_screen_mode": True},
+                "header": {"title": {"tag": "plain_text", "content": "有多个同号员工，处理哪一个？"}, "template": "blue"},
+                "elements": els}
+
+    def _do_staff_pick(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
+        text = self._picks.get(value.get("nonce", ""))
+        if not text:
+            return self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> 这张卡片已失效，请重新发指令。'})
+        tok = PICK.set(str(value.get("uid") or ""))
+        try:
+            self._handle(Ctx(requester, chat_id, str(value.get("qid") or card_msg), private=bool(value.get("private"))), text)
+        finally:
+            PICK.reset(tok)
+
     def _reroute(self, r: Route, ctx: Ctx | None = None) -> Route:
         """`加权限 <手机号> <组织> <岗位>` means roles, not menus: with phone numbers and no menu system named,
         hand it to the organisation/post feature (that feature's own whitelist then applies)."""
@@ -721,6 +767,8 @@ class StaffOpsBot:
 
     def _deliver(self, out: Outcome, ctx: Ctx, r: Route | None, *, phone: str = "", what: str = "") -> None:
         """Reply to the requester; react on success; DM the owner on anomalies."""
+        if isinstance(out, StaffChoice) and out.options and _CUR_TEXT.get():
+            return self._send_card(ctx, self._staff_pick_card(out, ctx))
         if out.kind in (DONE, NOOP):
             self.lark.react(ctx.message_id)
         self.lark.reply(ctx.message_id, out.text)
@@ -749,19 +797,19 @@ class StaffOpsBot:
             return self._on_menu_form(value, getattr(ev.action, "form_value", None) or {}, clicker, chat_id, card_msg, toast)
         if act == "undo_open":
             return self._on_undo_open(value, clicker, chat_id, card_msg, toast)
-        if act not in ("reset", "grant", "grant_pick", "fleet", "fleet_rm", "fleet_multi", "fleet_swap", "status", "undo", "create"):
+        if act not in ("reset", "grant", "grant_pick", "fleet", "fleet_rm", "fleet_multi", "fleet_swap", "status", "undo", "create", "staff_pick"):
             return toast("error", "未知操作")
         if clicker != value.get("requester"):
             return toast("error", "只有发起人本人可以确认。")
         fcfg = {"grant": self.cfg.grant, "grant_pick": self.cfg.grant, "fleet": self.cfg.fleet, "fleet_rm": self.cfg.fleet, "fleet_multi": self.cfg.fleet, "fleet_swap": self.cfg.fleet,
-                "undo": self.cfg.fleet, "status": self.cfg.status, "create": self.cfg.create}.get(act, self.cfg.reset)
+                "staff_pick": self.cfg.fleet, "undo": self.cfg.fleet, "status": self.cfg.status, "create": self.cfg.create}.get(act, self.cfg.reset)
         denied = self._access(fcfg, chat_id, clicker, _ACT_KEY.get(act, ""))
         if denied or not fcfg.enabled:
             return toast("error", denied or "该功能暂未开通。")
         issued = float(value.get("ts") or 0)                 # a card without a timestamp predates this rule: expired
         if self.cfg.card_ttl_s > 0 and time.time() - issued > self.cfg.card_ttl_s:
             return toast("error", f"这张卡片已过期（超过 {max(1, self.cfg.card_ttl_s // 60)} 分钟），请重新发起。")
-        key = f"{card_msg}:{value.get('nonce') if act in ('grant', 'grant_pick', 'fleet', 'fleet_rm', 'fleet_multi', 'fleet_swap', 'status', 'undo', 'create') or value.get('nonce') else value['uid']}"
+        key = f"{card_msg}:{value.get('nonce') if act in ('grant', 'grant_pick', 'staff_pick', 'fleet', 'fleet_rm', 'fleet_multi', 'fleet_swap', 'status', 'undo', 'create') or value.get('nonce') else value['uid']}"
         with self._lock:
             if key in self._cancelled:
                 return toast("info", "这个请求已经取消，没有执行。")
@@ -771,7 +819,7 @@ class StaffOpsBot:
         # must answer within ~3s
         job = {"grant": self._do_grant, "grant_pick": self._do_grant_pick, "fleet": self._do_fleet, "fleet_rm": self._do_fleet,
                "fleet_multi": self._do_fleet_multi, "fleet_swap": self._do_fleet_swap, "status": self._do_status, "undo": self._do_undo,
-               "create": self._do_create}.get(act, self._do_reset)
+               "create": self._do_create, "staff_pick": self._do_staff_pick}.get(act, self._do_reset)
         self._pool.submit(job, chat_id, card_msg, clicker, value)
         return toast("info", "处理中，结果稍后在群里通知。")
 
