@@ -540,9 +540,13 @@ class StaffOpsBot:
                 done += 1
                 self.sentlog.forget(r["message_id"])
         self.audit.log(event="ok" if done else "failed", detail=f"recalled {done}/{len(rows)} bot messages", **who)
-        self.lark.reply(ctx.message_id, (f"已撤回 {done} 条机器人消息。" if done == len(rows) else
-                                         f"撤回了 {done}/{len(rows)} 条，其余飞书不让撤（可能太久或已删除）。")
-                        + "\n（只删消息，没有改动 DMS 数据。）", track=False)
+        text = ((f"已撤回 {done} 条机器人消息。" if done == len(rows) else
+                 f"撤回了 {done}/{len(rows)} 条，其余飞书不让撤（可能太久或已删除）。")
+                + "\n（只删消息，没有改动 DMS 数据。）")
+        if not ctx.private:                       # in a group the result goes to the person's DM, so it does not add a message there
+            if self.lark.send(ctx.requester, "text", {"text": "你在群里发的「撤回消息」已处理：" + text}, id_type="open_id") is not False:
+                return
+        self.lark.reply(ctx.message_id, text, track=False)
 
     def _menu_fcfg(self, key: str):
         return {"query": self.cfg.query, "fleet": self.cfg.fleet, "fleet_swap": self.cfg.fleet, "undo": self.cfg.fleet,

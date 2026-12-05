@@ -708,7 +708,8 @@ def test_recall_last_and_several_messages_in_this_chat_only(tmp_path):
         b.sentlog.record_sent(f"om_b{i}", "oc_1")
     b.sentlog.record_sent("om_other", "oc_2")
     b._handle(CTX, "@_user_1 撤回消息")
-    assert lark.recalled == ["om_b3"] and "已撤回 1 条" in lark.replies[-1] and "没有改动 DMS" in lark.replies[-1]
+    assert lark.recalled == ["om_b3"] and lark.replies == []                  # nothing new in the group ...
+    assert "已撤回 1 条" in lark.owner[-1] and "没有改动 DMS" in lark.owner[-1]     # ... the result is a DM to the asker
     b._handle(CTX, "@_user_1 撤回消息 2")
     assert lark.recalled == ["om_b3", "om_b2", "om_b1"]
     b._handle(CTX, "@_user_1 撤回消息 99")                      # capped at 10, and only what is left in this chat
@@ -731,7 +732,7 @@ def test_recall_by_quoting_one_message_and_refusals(tmp_path):
     assert lark.recalled == ["om_a"]
     lark.recall_fails.add("om_b")
     b._handle(CTX, "@_user_1 撤回消息")
-    assert "0/1" in lark.replies[-1] and b.sentlog.get("om_b")  # Lark refused: stays on record
+    assert "0/1" in lark.owner[-1] and b.sentlog.get("om_b")   # Lark refused: stays on record (the result went to a DM)
     assert "recall_msg" in [r[0] for r in sqlite3.connect(tmp_path / "r.db").execute("select feature from audit")]
 
 
@@ -854,3 +855,17 @@ def test_number_missing_from_external_but_found_in_internal_says_so(tmp_path):
     assert "internal_only" in events(db) and fake.updates == []
     out, _ = s.prepare("3125550999", ("LDJ-M88", "driver"), CTX)                   # nowhere
     assert out.kind == NOTFOUND and "内部员工里都没有" in out.text
+
+
+def test_recall_result_goes_to_the_group_only_when_the_dm_is_refused_and_stays_in_a_private_chat(tmp_path):
+    b, lark = _recall_bot(tmp_path)
+    b.sentlog.record_sent("om_b0", "oc_1")
+    b.sentlog.record_sent("om_b1", "oc_1")
+    lark.send = lambda *a, **k: False                                          # Lark refused the DM: say it where they are
+    b._handle(CTX, "@_user_1 撤回消息")
+    assert "已撤回 1 条" in lark.replies[-1]
+    from dataclasses import replace
+    b2, lark2 = _recall_bot(tmp_path)
+    b2.sentlog.record_sent("om_p0", "oc_p")
+    b2._handle(replace(CTX, chat_id="oc_p", private=True), "撤回消息")
+    assert "已撤回 1 条" in lark2.replies[-1] and lark2.owner == []              # already a private chat: just reply there
