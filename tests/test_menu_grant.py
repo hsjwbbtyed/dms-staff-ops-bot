@@ -320,7 +320,7 @@ def test_bot_phone_flow_card_and_click(tmp_path):
     b._handle(CTX, "@_user_1 加权限 站点PDA 站点签入 7725550001 7725550002 7725550009")
     (msg_type, card), = lark.sent
     body = card["elements"][0]["text"]["content"]
-    assert msg_type == "interactive" and fake.binds == [] and "按手机号指定" in body and "未处理" in body
+    assert msg_type == "interactive" and fake.binds == [] and "按手机号或工号指定" in body and "未处理" in body
     value = card["elements"][1]["actions"][0]["value"]
     assert value["gid"] is None and value["phones"] == ["7725550001", "7725550002", "7725550009"]
     assert "处理中" in b.on_card(_click(value)).toast.content

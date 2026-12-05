@@ -687,8 +687,8 @@ class MenuGrantService:
 
 def _confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str, phones: tuple[str, ...] = (), remove: bool = False) -> dict:
     t = plan.target
-    who = "指定手机号的内部员工" if t.group is None else "单站点临时工"
-    body = (f"**对象**：{'按手机号指定' if t.group is None else '站点 ' + t.group.name}\n"
+    who = "指定手机号或工号的内部员工" if t.group is None else "单站点临时工"
+    body = (f"**对象**：{'按手机号或工号指定' if t.group is None else '站点 ' + t.group.name}\n"
             f"**菜单系统**：{t.system_label}\n**菜单**：{t.menu_path}"
             f"（含上下级共 {len(t.entries)} 项）\n\n"
             f"**将{'移除' if remove else '新增'}权限的{who}：{len(plan.single)} 人**\n{_people(plan.single, plan.held, remove)}")
