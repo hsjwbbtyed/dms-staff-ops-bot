@@ -89,4 +89,4 @@ def test_card_flow_audit_trail(tmp_path):
     b.on_card(click(card_of(lark)["elements"][1]["actions"][0]["value"]))
     b._pool.shutdown(wait=True)
     ev = [r[0] for r in sqlite3.connect(str(tmp_path / "a.db")).execute("select event from audit order by id")]
-    assert ev == ["prepared", "attempt", "ok"]
+    assert ev == ["prepared", "task_backup", "attempt", "ok"]

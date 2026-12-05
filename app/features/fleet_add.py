@@ -83,6 +83,7 @@ class Plan:
     remove: bool = False
     drop: tuple[tuple[int, str, str], ...] = ()   # transfer: (groupId, name, supplier) of the other-supplier 车队 to leave
     new_supplier: str = ""
+    task_line: str = ""                           # card warning about his 派送任务 ("" = none / unknown)
 
 
 @dataclass(frozen=True)
@@ -116,6 +117,7 @@ class SwapPlan:
     phone: str
     old_supplier: str = ""
     new_supplier: str = ""
+    task_line: str = ""                     # card warning about his 派送任务 ("" = none / unknown)
 
 
 def _describe_multi(plan: MultiPlan) -> str:
@@ -136,6 +138,26 @@ class FleetService:
     def __init__(self, dms: DmsClient, audit: Audit, dry_run: bool):
         self.dms, self.audit, self.dry_run = dms, audit, dry_run
         self.undo = None                      # UndoStore, set by the bot: a snapshot is taken before every write
+        self.tasks = None                     # TaskBackup, set by the bot: his 派送任务 are copied before he loses a 车队/岗位
+
+    def _backup_tasks(self, ctx: Ctx, user_id_str: str, detail: dict, what: str, new_dtos, base: dict) -> Outcome | None:
+        """Before a write that takes a 车队 or a 岗位 away: copy his tasks and waybills. None = done (or nothing to protect);
+        an Outcome = the copy failed, the caller must return it WITHOUT writing."""
+        if not self.tasks:
+            return None
+        have = {(int(g["groupId"]), int(p)) for g in detail.get("baseUserGroupsInfoVOS") or [] for p in g.get("postList") or []}
+        keep = {(int(d["groupId"]), int(p)) for d in new_dtos for p in d.get("postList") or []}
+        if not (have - keep):
+            return None
+        try:
+            n_tasks, n_way = self.tasks.save(FEATURE, ctx.requester, detail, what)
+        except Exception as e:  # noqa: BLE001 - TaskBackupError or anything else
+            self.audit.log(event="task_backup_failed", target_user_no=str(detail.get("userNo", "")), detail=repr(e)[:200], **base)
+            return Outcome(ESCALATE, f"工号 {detail.get('userNo', '')} 名下的任务没能先备份，所以没有做任何修改。请稍后重试，仍不行请找 IT。",
+                           f"task backup failed: {e!r}"[:300])
+        self.audit.log(event="task_backup", target_user_no=str(detail.get("userNo", "")),
+                       detail=f"tasks={n_tasks} waybills={n_way}", **base)
+        return None
 
     def _save(self, ctx: Ctx, user_id_str: str, detail: dict, what: str, write) -> dict:
         """Snapshot, write, read back. A snapshot that cannot be stored stops the write; a failed write marks it failed."""
@@ -579,6 +601,9 @@ class FleetService:
             if dry:
                 self.audit.log(event="dry_run", target_user_no=user_no, detail=what, **base)
                 return Outcome(DRY, f"[试运行] 工号 {user_no} 将在 {group.name} 里{_describe_multi(plan)}，未写入 DMS。")
+            bad = self._backup_tasks(ctx, user_id_str, detail, what, plan.dtos, base)
+            if bad:
+                return bad
             self.audit.log(event="attempt", target_user_no=user_no, detail=what, **base)        # log BEFORE writing
             after = self._save(ctx, user_id_str, detail, what,
                                lambda: self.dms.update_external_groups(detail, list(plan.dtos)))
@@ -639,7 +664,8 @@ class FleetService:
                 old_sup = got.get(old.name.casefold(), ("", ""))[1]
             except Exception:  # noqa: BLE001 - display only
                 log.exception("supplier lookup failed")
-        return SwapPlan(staff, new, old, posts, tuple(rest), phone, old_sup, new_sup), None
+        line = self.tasks.warning(staff.user_id or int(detail.get("userId") or 0), "换车队") if self.tasks else ""
+        return SwapPlan(staff, new, old, posts, tuple(rest), phone, old_sup, new_sup, line), None
 
     def _post_names(self, g: Group, pids) -> list[str]:
         try:
@@ -743,6 +769,9 @@ class FleetService:
             if dry:
                 self.audit.log(event="dry_run", target_user_no=user_no, detail=what, **base)
                 return Outcome(DRY, f"[试运行] 工号 {user_no} 将从 {old.name} 换到 {new.name}，岗位不变，未写入 DMS。")
+            bad = self._backup_tasks(ctx, user_id_str, detail, what, plan.dtos, base)
+            if bad:
+                return bad
             self.audit.log(event="attempt", target_user_no=user_no, detail=what, **base)       # log BEFORE writing
             after = self._save(ctx, user_id_str, detail, what,
                                lambda: self.dms.update_external_groups(detail, list(plan.dtos)))
@@ -831,6 +860,9 @@ class FleetService:
             if dry:
                 self.audit.log(event="dry_run", target_user_no=user_no, detail=what, **base)
                 return Outcome(DRY, f"[试运行] 工号 {user_no} 将{_describe(plan)}，未写入 DMS。")
+            bad = self._backup_tasks(ctx, user_id_str, detail, what, plan.dtos, base)
+            if bad:
+                return bad
             self.audit.log(event="attempt", target_user_no=user_no, detail=what, **base)   # log BEFORE writing
             after = self._save(ctx, user_id_str, detail, what,
                                lambda: self.dms.update_external_groups(detail, list(plan.dtos)))
@@ -879,6 +911,8 @@ def _confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
     body = (f"**员工**：{s.name or s.name_masked}（工号 {s.user_no}，外部员工）\n**手机**：{s.phone or plan.phone}\n"
             f"**现有组织**：{s.group_names or '-'}\n**现有岗位**：{s.post_name or '-'}\n\n"
             f"**将{_describe(plan)}**")
+    if plan.task_line:
+        body += "\n\n" + plan.task_line
     tail = "确认后写入 DMS。"
     if plan.remove:
         tail = "移除后该员工将失去这个岗位对应的权限，请核对无误再确认。\n" + tail
@@ -923,6 +957,8 @@ def _transfer_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
             f"和目标 **{plan.group.name}**（供应商 {plan.new_supplier}）不是同一供应商，DMS 不允许一个人跨供应商，**不能直接追加**。\n\n"
             f"⚠️ 转 = **退出上面 {len(plan.drop)} 个车队的全部授权**，加入 {plan.group.name}，岗位「{plan.post_name}」"
             "（其它同供应商车队和站点保留）。只想加权限、不想丢原车队，请点取消并联系 IT。")
+    if plan.task_line:
+        body += "\n\n" + plan.task_line
     if dry:
         body += "\n**【试运行】点确认只预览，不会写入 DMS。**"
     card = {"config": {"wide_screen_mode": True},
@@ -947,6 +983,8 @@ def _swap_card(plan: SwapPlan, ctx: Ctx, dry: bool, nonce: str) -> dict:
             f"**将换车队**：{plan.old_group.name} → **{plan.new_group.name}**{sup}\n"
             f"**岗位保持不变**：{'、'.join(n for _, n in plan.posts)}\n\n"
             f"⚠️ 换完后他**不再属于 {plan.old_group.name}**，那边的全部授权会移除；其他车队和站点不动。")
+    if plan.task_line:
+        body += "\n\n" + plan.task_line
     if dry:
         body += "\n**【试运行】点确认只预览，不会写入 DMS。**"
     body += "\n确认后写入 DMS。"

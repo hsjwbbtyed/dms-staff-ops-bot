@@ -9,11 +9,11 @@ INVALID / NOTFOUND (requester re-checks) | ESCALATE (anomaly -> owner).
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ..core.audit import Audit
 from ..core.card import with_cancel
-from ..core.dms import per_user, STATUS_NAME, DmsAuthError, DmsClient, DmsError, DmsRateLimited, Staff, same_phone
+from ..core.dms import per_user, LEFT, STATUS_NAME, DmsAuthError, DmsClient, DmsError, DmsRateLimited, Staff, same_phone
 from ..core.outcome import (CONFIRM, DENIED, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, TOKEN_HELP, Ctx,
                             Outcome)
 from ..core.security import validate_phone
@@ -29,12 +29,14 @@ class Plan:
     from_status: str
     to_status: str
     name: str                    # real name from the detail record
+    task_line: str = ""          # card warning about his 派送任务 ("" = none / unknown)
 
 
 class StatusService:
     def __init__(self, dms: DmsClient, audit: Audit, global_dry_run: bool):
         self.dms, self.audit, self.global_dry_run = dms, audit, global_dry_run
         self.undo = None                      # UndoStore, set by the bot: a snapshot is taken before every write
+        self.tasks = None                     # TaskBackup, set by the bot: his 派送任务 are copied before 离职
 
     def _base(self, ctx: Ctx, status: str, dry: bool) -> dict:
         return dict(feature=FEATURE, requester=ctx.requester, chat_id=ctx.chat_id,
@@ -79,7 +81,9 @@ class StatusService:
                 return Outcome(NOOP, f"{self._who(staff, name)} 已经是「{target}」，无需修改。"), None
             if log_prepared:
                 self.audit.log(event="prepared", target_user_no=user_no, **base)
-            return Outcome(CONFIRM, ""), Plan(staff, phone, current, status, name)
+            line = (self.tasks.warning(staff.user_id or int(detail.get("userId") or 0), "离职")
+                    if self.tasks and status == LEFT else "")
+            return Outcome(CONFIRM, ""), Plan(staff, phone, current, status, name, line)
         except Exception as e:  # noqa: BLE001
             return self._fail(e, base, user_no), None
 
@@ -110,6 +114,14 @@ class StatusService:
                 self.audit.log(event="dry_run", target_user_no=user_no, **base)
                 return Outcome(DRY, f"[试运行] {who} 将由「{frm}」改为「{target}」，未写入 DMS。")
 
+            if self.tasks and status == LEFT:          # 离职: his tasks may vanish from his list, copy them first
+                try:
+                    n_tasks, n_way = self.tasks.save(FEATURE, ctx.requester, detail, f"{frm} → {target}")
+                except Exception as e:  # noqa: BLE001
+                    self.audit.log(event="task_backup_failed", target_user_no=user_no, detail=repr(e)[:200], **base)
+                    return Outcome(ESCALATE, f"{who} 名下的任务没能先备份，所以没有做任何修改。请稍后重试，仍不行请找 IT。",
+                                   f"task backup failed: {e!r}"[:300])
+                self.audit.log(event="task_backup", target_user_no=user_no, detail=f"tasks={n_tasks} waybills={n_way}", **base)
             # Log BEFORE writing: if the audit store is broken we refuse to change DMS.
             self.audit.log(event="attempt", target_user_no=user_no, **base)
             sid = self.undo.snapshot(FEATURE, ctx.requester, user_id_str, detail, f"{frm} → {target}") if self.undo else None
@@ -176,6 +188,8 @@ def confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
     body = (f"**员工**：{plan.name or s.name_masked}（工号 {s.user_no}，外部员工）\n**手机**：{plan.phone}\n"
             f"**站点/组织**：{s.group_names or '-'}\n**岗位**：{s.post_name or '-'}\n\n"
             f"**在职状态：{frm} → {target}**")
+    if plan.task_line:
+        body += "\n\n" + plan.task_line
     tail = "确认后写入 DMS。"
     if dry:
         tail = "**【试运行】点确认只预览，不会写入 DMS。**\n" + tail

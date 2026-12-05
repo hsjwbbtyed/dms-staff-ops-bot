@@ -12,6 +12,21 @@ DETAIL = {"userId": 1, "userMold": "0", "userNo": "1", "userName": "A B", "phone
                                     {"groupId": 1420, "postList": [115], "sort": 2}]}
 
 
+def task_endpoints(fake, req: httpx.Request):
+    """The 派送任务 list / waybill endpoints: fake.task_rows (list of task dicts), fake.task_waybills ({taskId: [rows]}),
+    fake.tasks_fail (a 500 from DMS). Returns None for any other path."""
+    path = req.url.path
+    if path.endswith("/hubAssignTask/pageList"):
+        if getattr(fake, "tasks_fail", False):
+            return httpx.Response(500)
+        rows = getattr(fake, "task_rows", [])
+        return httpx.Response(200, json={"code": 200, "rows": rows, "total": len(rows)})
+    if path.endswith("/findWaybillPageList"):
+        rows = getattr(fake, "task_waybills", {}).get(int(req.url.params["taskId"]), [])
+        return httpx.Response(200, json={"code": 200, "rows": rows, "total": len(rows)})
+    return None
+
+
 class FakeDms:
     """Stateful fake of the external-staff DMS endpoints (shapes from a real HAR)."""
 
@@ -30,6 +45,9 @@ class FakeDms:
     def handler(self, req: httpx.Request):
         self.calls += 1
         path = req.url.path
+        got = task_endpoints(self, req)
+        if got is not None:
+            return got
         if path.endswith("/externalStaffUserPage/desensitize"):
             body = json.loads(req.content)
             wanted = body.get("phoneNumber", "")

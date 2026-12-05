@@ -1,0 +1,85 @@
+"""Back a driver's 派送任务 and waybills up before the bot changes what he belongs to.
+
+Why: in DMS a task hangs on the driver AND his 车队 (the task's delivery org). Moving or removing the driver can make
+his tasks disappear from his list; this copy says exactly what they were (task numbers, waybill numbers, areas) so
+they can be put back. The copy goes into the audit database (table task_backup); a copy that cannot be made or stored
+stops the change (the caller refuses to write)."""
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
+from ..timeutil import now_utc
+
+log = logging.getLogger(__name__)
+MAX_TASKS_WITH_WAYBILLS = 60      # a driver with a long history: waybills only for the newest tasks, the task list is complete
+WORKERS = 6
+KEEP_DAYS = 365
+
+
+class TaskBackupError(Exception):
+    pass
+
+
+class TaskBackup:
+    def __init__(self, dms, path: str):
+        self.dms = dms
+        self._conn = sqlite3.connect(path, check_same_thread=False)
+        self._lock = threading.Lock()
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS task_backup (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, feature TEXT, "
+            "requester TEXT, user_id_str TEXT, user_no TEXT, user_name TEXT, label TEXT, tasks INTEGER, waybills INTEGER, "
+            "truncated INTEGER, raw TEXT)")
+        self._conn.execute("DELETE FROM task_backup WHERE ts < datetime('now', ?)", (f"-{KEEP_DAYS} days",))
+        self._conn.commit()
+
+    def count(self, driver_id: int) -> tuple[int, int]:
+        """(tasks, waybills) the driver has right now: one quick call, for the confirm card."""
+        rows = self.dms.driver_tasks(driver_id)
+        return len(rows), sum(int(r.get("waybillCount") or 0) for r in rows)
+
+    def warning(self, driver_id: int, what: str) -> str:
+        """One line for the confirm card ("" when he has no tasks): what he has, and that it may disappear. Display only:
+        a failed lookup never blocks the card (the write step re-reads and refuses when it cannot back up)."""
+        try:
+            tasks, waybills = self.count(driver_id)
+        except Exception:  # noqa: BLE001
+            log.exception("task count failed")
+            return "⚠️ 暂时查不到他名下的派送任务。点确认时机器人会再查一次，如果还是查不到，就不会做任何修改。"
+        if not tasks:
+            return ""
+        return (f"⚠️ 他名下现有 **{tasks} 个派送任务**（共 **{waybills} 个运单**）。{what}后这些任务在 DMS 里可能看不到。"
+                "机器人会在修改前把任务和运单完整备份下来，请确认已安排好再点确认。")
+
+    def save(self, feature: str, requester: str, detail: dict, label: str) -> tuple[int, int]:
+        try:
+            driver_id = int(detail["userId"])
+            tasks = self.dms.driver_tasks(driver_id)
+            tasks.sort(key=lambda r: int(r.get("id") or 0), reverse=True)
+            fetch = tasks[:MAX_TASKS_WITH_WAYBILLS]
+            with ThreadPoolExecutor(max_workers=WORKERS) as ex:
+                lists = list(ex.map(lambda t: self.dms.task_waybills(int(t["id"])), fetch))
+        except Exception as e:  # noqa: BLE001 - whatever went wrong, no backup means no change
+            log.exception("task backup failed")
+            raise TaskBackupError(str(e)) from e
+        waybills = {str(t["id"]): wl for t, wl in zip(fetch, lists)}
+        n_way = sum(len(v) for v in waybills.values())
+        raw = json.dumps({"driver": {"userId": detail.get("userId"), "userNo": detail.get("userNo"),
+                                     "userName": detail.get("userName")},
+                          "tasks": tasks, "waybills": waybills}, ensure_ascii=False, default=str)
+        try:
+            with self._lock:
+                self._conn.execute(
+                    "INSERT INTO task_backup (ts, feature, requester, user_id_str, user_no, user_name, label, tasks, waybills, "
+                    "truncated, raw) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    (now_utc().strftime("%Y-%m-%d %H:%M:%S"), feature, requester, str(detail.get("userId", "")),
+                     str(detail.get("userNo", "")), str(detail.get("userName", "")), label[:300], len(tasks), n_way,
+                     int(len(tasks) > len(fetch)), raw))
+                self._conn.commit()
+        except Exception as e:  # noqa: BLE001
+            log.exception("task backup could not be stored")
+            raise TaskBackupError(str(e)) from e
+        return len(tasks), n_way

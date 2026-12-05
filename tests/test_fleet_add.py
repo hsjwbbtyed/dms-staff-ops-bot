@@ -11,7 +11,7 @@ from app.core.dms import DmsClient, StaticTokenProvider
 from app.core.outcome import CONFIRM, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, Ctx
 from app.features.fleet_add import FleetService
 from app.router import FLEET, GRANT, route
-from tests.helpers import FakeLark, sent_text
+from tests.helpers import FakeLark, sent_text, task_endpoints
 
 CTX = Ctx("ou_1", "oc_1", "om_1")
 GROUPS = [{"groupId": 118, "groupName": "LDJ01", "type": 3}, {"groupId": 158, "groupName": "LDJ-M88", "type": 2},
@@ -42,6 +42,9 @@ class FakeFleetDms:
 
     def handler(self, req: httpx.Request):
         path, ok = req.url.path, (lambda d: httpx.Response(200, json={"code": 200, "data": d}))  # noqa: E731
+        got = task_endpoints(self, req)
+        if got is not None:
+            return got
         if path.endswith("/getActiveAuthGroupDropBox"):
             return ok([dict(g, type=0) if self.unknown_types and g["groupId"] == 2 else g for g in GROUPS])
         if path.endswith("/getMenuSystemType"):
@@ -894,3 +897,50 @@ def test_recall_result_goes_to_the_group_only_when_the_dm_is_refused_and_stays_i
     b2.sentlog.record_sent("om_p0", "oc_p")
     b2._handle(replace(CTX, chat_id="oc_p", private=True), "撤回消息")
     assert "已撤回 1 条" in lark2.replies[-1] and lark2.owner == []              # already a private chat: just reply there
+
+
+TASKS = [{"id": 9001, "taskNo": "T-9001", "waybillCount": 3, "deliveryId": 159}, {"id": 9002, "taskNo": "T-9002", "waybillCount": 2, "deliveryId": 159}]
+WAYBILLS = {9001: [{"waybillNo": f"W{i}"} for i in range(3)], 9002: [{"waybillNo": "W8"}, {"waybillNo": "W9"}]}
+
+
+def test_swap_card_warns_about_tasks_and_backs_them_up_before_writing(tmp_path):
+    import json
+    fake = _swap_fake()
+    fake.task_rows, fake.task_waybills = TASKS, WAYBILLS
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 换车队 7725550001 LDJ-M88")
+    card = lark.sent[-1][1]
+    assert "2 个派送任务" in card["elements"][0]["text"]["content"] and "5 个运单" in card["elements"][0]["text"]["content"]
+    b.on_card(_click(card["elements"][1]["actions"][0]["value"]))
+    b._pool.shutdown(wait=True)
+    assert len(fake.updates) == 1
+    n_tasks, n_way, raw = sqlite3.connect(str(tmp_path / "audit.db")).execute("select tasks, waybills, raw from task_backup").fetchone()
+    db = sqlite3.connect(str(tmp_path / "b.db"))
+    assert (n_tasks, n_way) == (2, 5) and json.loads(raw)["waybills"]["9002"][1]["waybillNo"] == "W9"
+    ev = [r[0] for r in db.execute("select event from audit order by id")]
+    assert ev.index("task_backup") < ev.index("attempt") < ev.index("ok")
+
+
+def test_swap_is_refused_when_the_task_backup_fails(tmp_path):
+    fake = _swap_fake()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 换车队 7725550001 LDJ-M88")
+    card = lark.sent[-1][1]
+    assert "派送任务" not in card["elements"][0]["text"]["content"]          # no tasks: no warning line
+    fake.tasks_fail = True                                                   # DMS task service breaks before the click
+    b.on_card(_click(card["elements"][1]["actions"][0]["value"]))
+    b._pool.shutdown(wait=True)
+    assert fake.updates == [] and "没能先备份" in sent_text(lark.sent[-1])
+    assert "task_backup_failed" in [r[0] for r in sqlite3.connect(str(tmp_path / "b.db")).execute("select event from audit")]
+
+
+def test_adding_a_post_takes_nothing_away_so_no_task_backup(tmp_path):
+    fake = FakeFleetDms(groups=[{"groupId": 118, "postList": [259]}])
+    fake.tasks_fail = True                                                   # would refuse if it were called
+    s, _ = svc(tmp_path, fake)
+    from app.core.tasks import TaskBackup
+    s.tasks = TaskBackup(fake.client(), str(tmp_path / "a.db"))
+    out, plan = s.prepare("7725550001", ("LDJ-M88", "Driver"), CTX)
+    assert out.kind == CONFIRM
+    out = s.execute("E1", plan.group.group_id, plan.post_id, "7725550001", False, CTX, [c[0] for c in plan.drop])
+    assert out.kind == DONE

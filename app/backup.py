@@ -1,5 +1,7 @@
 """Look at the full employee-record copies the bot stored before each change (read-only):
     python -m app.backup [--user-no=496358] [--days=30] [--show=<id>] [--db=audit.db]
+Tasks:  python -m app.backup --tasks [--user-no=…] [--export=DIR]  lists the 派送任务/运单 copies taken before a change
+(--export writes one JSON file per copy, named 工号_姓名_时间.json).
 Without --show it lists (id, time, who, feature, what); with --show=<id> it prints that raw record as JSON,
 which is what DMS held right before the bot wrote. Holds real phone numbers and names: keep audit.db private."""
 from __future__ import annotations
@@ -13,6 +15,8 @@ from .timeutil import utc_text_to_et
 
 
 def main(argv: list[str]) -> None:
+    if "--tasks" in argv:
+        return tasks_main(argv)
     opts = {a[2:].split("=", 1)[0]: a.split("=", 1)[1] for a in argv[1:] if a.startswith("--") and "=" in a}
     path = opts.get("db") or os.getenv("AUDIT_DB_PATH", "audit.db")
     UndoStore(path)                                    # creates the table on an older audit.db
@@ -31,6 +35,31 @@ def main(argv: list[str]) -> None:
     sql = "SELECT id, ts, requester, feature, user_no, label FROM backup" + (" WHERE " + " AND ".join(where) if where else "")
     for r in conn.execute(sql + " ORDER BY id DESC LIMIT 100", params).fetchall()[::-1]:
         print(f"#{r[0]} | {utc_text_to_et(r[1])} | 工号 {r[4] or '-'} | {r[3]} | {r[5]} | by {r[2] or '-'}")
+
+
+def tasks_main(argv: list[str]) -> None:
+    import json
+    import re
+    opts = {a[2:].split("=", 1)[0]: a.split("=", 1)[1] for a in argv[1:] if a.startswith("--") and "=" in a}
+    path = opts.get("db") or os.getenv("AUDIT_DB_PATH", "audit.db")
+    from .core.tasks import TaskBackup
+    TaskBackup(None, path)
+    conn = sqlite3.connect(path)
+    where, params = [], []
+    if opts.get("user-no"):
+        where.append("user_no = ?")
+        params.append(opts["user-no"])
+    rows = conn.execute("SELECT id, ts, user_no, user_name, label, tasks, waybills, truncated, requester, raw FROM task_backup"
+                        + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY id DESC LIMIT 100", params).fetchall()
+    for r in rows[::-1]:
+        print(f"#{r[0]} | {utc_text_to_et(r[1])} | 工号 {r[2]} {r[3]} | {r[4]} | {r[5]} 个任务 {r[6]} 个运单"
+              f"{'（运单只存了最新的任务）' if r[7] else ''} | by {r[8] or '-'}")
+        if opts.get("export"):
+            os.makedirs(opts["export"], exist_ok=True)
+            name = re.sub(r"[^\w.-]+", "_", f"{r[2]}_{r[3]}_{r[1]}") + ".json"
+            with open(os.path.join(opts["export"], name), "w", encoding="utf-8") as f:
+                f.write(r[9])
+            os.chmod(os.path.join(opts["export"], name), 0o600)
 
 
 if __name__ == "__main__":

@@ -32,6 +32,7 @@ from .features.reset_pwd import RESET_NEED_EMAIL, ResetService, choice_card, con
 from .features.fleet_add import FleetService, PICK, StaffChoice, SwapChoice
 from .features.fleet_add import confirm_card as fleet_card
 from .features.fleet_add import confirm_card_multi as fleet_multi_card
+from .core.tasks import TaskBackup
 from .core.undo import UndoStore
 from .features.undo import UndoService
 from .features.menu_grant import USAGE as grant_usage
@@ -78,6 +79,8 @@ class StaffOpsBot:
         self.query = QueryService(dms, audit)
         self.undo_store = UndoStore(cfg.audit_db_path)      # snapshots taken before every change (撤回)
         self.status.undo = self.fleet.undo = self.multi.undo = self.undo_store
+        self.task_backup = TaskBackup(dms, cfg.audit_db_path)   # his tasks are copied before he loses a 车队/岗位 or goes 离职
+        self.status.tasks = self.fleet.tasks = self.task_backup
         self.undo = UndoService(dms, audit, self.undo_store)
         self.sentlog = SentLog(cfg.audit_db_path)        # what we sent, for 撤回消息
         try:
