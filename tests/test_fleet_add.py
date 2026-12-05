@@ -594,6 +594,31 @@ def test_bot_swap_card_click_and_access(tmp_path):
     assert len(fake2.updates) == 1
 
 
+def test_swap_with_several_fleets_sends_a_pick_card_and_changes_only_the_tapped_one(tmp_path):
+    fake = FakeFleetDms(groups=[{"groupId": 159, "postList": [115]}, {"groupId": 2, "postList": [115]}], suppliers=True)
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 换车队 7725550001 LDJ-M88")
+    (msg_type, card), = lark.sent
+    assert msg_type == "interactive" and fake.updates == []
+    buttons = card["elements"][1]["actions"]
+    assert [x["text"]["content"].split("（")[0] for x in buttons] == ["换掉 LDJ-LGT", "换掉 TEST-DSP"]
+    assert b.on_card(_click(buttons[0]["value"], who="ou_evil")).toast.content.startswith("只有发起人")
+    assert "处理中" in b.on_card(_click(buttons[0]["value"])).toast.content
+    b._pool.shutdown(wait=True)
+    assert fake.updates == []                                   # the tap only opens the confirm card
+    confirm = lark.sent[-1][1]
+    assert "LDJ-LGT → **LDJ-M88**" in confirm["elements"][0]["text"]["content"]
+    val = confirm["elements"][1]["actions"][0]["value"]
+    assert val["act"] == "fleet_swap" and val["oid"] == 159 and val["gid"] == 158
+
+
+def test_swap_pick_card_respects_the_allowed_list(tmp_path):
+    fake = FakeFleetDms(groups=[{"groupId": 159, "postList": [115]}, {"groupId": 2, "postList": [115]}], suppliers=True)
+    b, lark = _bot(tmp_path, fake, allowed=["ou_ok"])
+    b._handle(CTX, "@_user_1 换车队 7725550001 LDJ-M88")
+    assert not any(t == "interactive" for t, _ in lark.sent)
+
+
 # ---------------------------------------------------------------- 功能菜单
 def test_menu_word_routes_and_card_lists_only_what_the_person_may_use(tmp_path):
     from app.router import MENU_CMD

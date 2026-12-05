@@ -29,7 +29,7 @@ from .features.change_phone import ChangePhoneService
 from .features.create_staff import CreateService
 from .features.create_staff import confirm_card as create_card
 from .features.reset_pwd import RESET_NEED_EMAIL, ResetService, choice_card, confirm_card
-from .features.fleet_add import FleetService, PICK, StaffChoice
+from .features.fleet_add import FleetService, PICK, StaffChoice, SwapChoice
 from .features.fleet_add import confirm_card as fleet_card
 from .features.fleet_add import confirm_card_multi as fleet_multi_card
 from .core.undo import UndoStore
@@ -946,6 +946,29 @@ class StaffOpsBot:
                 "header": {"title": {"tag": "plain_text", "content": "有多个同号员工，处理哪一个？"}, "template": "blue"},
                 "elements": els}
 
+    def _swap_pick_card(self, out: SwapChoice, ctx: Ctx) -> dict:
+        """He holds several fleets: one button per fleet to replace. A tap re-runs the command with that fleet's name
+        added (act staff_pick), which then shows the normal confirm card; the tap itself changes nothing."""
+        base, s, new = _CUR_TEXT.get(), out.staff, out.new
+        els = [{"tag": "div", "text": {"tag": "lark_md", "content":
+                f"**{s.name or s.name_masked}（工号 {s.user_no}）现在挂在 {len(out.options)} 个车队，要把哪一个换成 {new.name}？**\n"
+                "只会换你点的这一个，其他车队不动。点选后还会弹确认卡，确认后才修改："}}]
+        buttons = []
+        for i, (g, posts) in enumerate(out.options):
+            nonce = uuid.uuid4().hex
+            with self._lock:
+                self._picks[nonce] = f"{base} {g.name}"
+                while len(self._picks) > 200:
+                    self._picks.pop(next(iter(self._picks)))
+            label = f"{g.name}（{'、'.join(posts)}）" if posts else g.name
+            buttons.append({"tag": "button", "type": "primary", "text": {"tag": "plain_text", "content": f"换掉 {label}"},
+                            "value": {"act": "staff_pick", "requester": ctx.requester, "uid": s.user_id_str, "nonce": nonce,
+                                      "private": ctx.private, "ts": int(time.time())}})
+        els.append({"tag": "action", "actions": buttons})
+        return {"config": {"wide_screen_mode": True},
+                "header": {"title": {"tag": "plain_text", "content": "换车队：换掉哪一个？"}, "template": "orange"},
+                "elements": els}
+
     def _do_staff_pick(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
         text = self._picks.get(value.get("nonce", ""))
         if not text:
@@ -990,6 +1013,8 @@ class StaffOpsBot:
 
     def _deliver(self, out: Outcome, ctx: Ctx, r: Route | None, *, phone: str = "", what: str = "") -> None:
         """Reply to the requester; react on success; DM the owner on anomalies."""
+        if isinstance(out, SwapChoice) and out.options and _CUR_TEXT.get():
+            return self._send_card(ctx, self._swap_pick_card(out, ctx))
         if isinstance(out, StaffChoice) and out.options and _CUR_TEXT.get():
             return self._send_card(ctx, self._staff_pick_card(out, ctx))
         if out.kind in (DONE, NOOP):

@@ -15,3 +15,21 @@ def test_report_counts_others_self_and_skips_dry_run(tmp_path):
     assert row[1:] == ["3", "1", "2", "2", "1"]          # calls: others 3 (m1,m2,m4) / self 1; people 2; ok others 2 / self 1
     q = [l for l in out.splitlines() if l.startswith("query")][0].split()
     assert q[-2:] == ["0", "0"]                          # a query is a call, never a change
+
+
+def test_every_snapshot_keeps_the_full_raw_record(tmp_path, capsys):
+    import json
+    from app.backup import main
+    from app.core.undo import UndoStore
+    p = str(tmp_path / "u.db")
+    u = UndoStore(p)
+    detail = {"userNo": "E1", "status": "1", "phoneNumber": "7725550001", "extra": {"deep": [1, 2]},
+              "baseUserGroupsInfoVOS": [{"groupId": 1, "postList": [5]}]}
+    sid = u.snapshot("fleet_add", "ou_1", "U1", detail, "swap A->B")
+    u.applied(sid, detail)
+    for _ in range(15):                                   # the undo table prunes to KEEP rows, the backup does not
+        u.applied(u.snapshot("fleet_add", "ou_1", "U1", detail, "x"), detail)
+    main(["x", f"--db={p}", "--user-no=E1"])
+    assert len(capsys.readouterr().out.strip().splitlines()) == 16
+    main(["x", f"--db={p}", "--show=1"])
+    assert json.loads(capsys.readouterr().out)["extra"] == {"deep": [1, 2]}

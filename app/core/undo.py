@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from ..timeutil import ET, fmt, now_utc
 
 KEEP = 10                     # snapshots kept per employee (>= 2 steps back)
+BACKUP_DAYS = 365             # full copies of the employee record are kept this long (not pruned by count)
 
 
 def state_of(detail: dict) -> dict:
@@ -68,6 +69,12 @@ class UndoStore:
         self._conn.execute(
             "CREATE TABLE IF NOT EXISTS undo (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, feature TEXT, "
             "requester TEXT, user_id_str TEXT, user_no TEXT, label TEXT, before TEXT, after TEXT, state TEXT)")
+        # full, raw copy of the employee record as DMS returned it right before each bot write (everything the record
+        # holds, not just status/organisations): for manual recovery and forensics, never read by 撤回
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS backup (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, undo_id INTEGER, feature TEXT, "
+            "requester TEXT, user_id_str TEXT, user_no TEXT, label TEXT, raw TEXT)")
+        self._conn.execute("DELETE FROM backup WHERE ts < datetime('now', ?)", (f"-{BACKUP_DAYS} days",))
         self._conn.commit()
 
     @staticmethod
@@ -85,7 +92,11 @@ class UndoStore:
                 "VALUES (?,?,?,?,?,?,?,?,?)",
                 (ts, feature, requester, str(user_id_str), str(detail.get("userNo", "")), label[:300],
                  json.dumps(state_of(detail)), "{}", "pending"))
-            self._conn.commit()
+            self._conn.execute(
+                "INSERT INTO backup (ts, undo_id, feature, requester, user_id_str, user_no, label, raw) VALUES (?,?,?,?,?,?,?,?)",
+                (ts, int(cur.lastrowid), feature, requester, str(user_id_str), str(detail.get("userNo", "")), label[:300],
+                 json.dumps(detail, ensure_ascii=False, default=str)))
+            self._conn.commit()           # one commit: no write to DMS without both rows
             return int(cur.lastrowid)
 
     def applied(self, sid: int, after_detail: dict) -> None:

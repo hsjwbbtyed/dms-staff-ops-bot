@@ -53,6 +53,15 @@ class StaffChoice(Outcome):
     options: tuple = ()
 
 
+@dataclass(frozen=True)
+class SwapChoice(Outcome):
+    """He holds several fleets and the command named only the new one: `options` = ((old Group, post names), ...).
+    The bot shows one button per old fleet; a tap re-runs the command with that fleet's name added."""
+    options: tuple = ()
+    staff: object = None
+    new: object = None
+
+
 def _norm(s: str) -> str:
     return re.sub(r"\s+", "", s).casefold()
 
@@ -632,6 +641,14 @@ class FleetService:
                 log.exception("supplier lookup failed")
         return SwapPlan(staff, new, old, posts, tuple(rest), phone, old_sup, new_sup), None
 
+    def _post_names(self, g: Group, pids) -> list[str]:
+        try:
+            names = {p: n for p, n, _c in self.dms.group_posts(g.group_id)}
+        except Exception:  # noqa: BLE001 - display only
+            log.exception("post names lookup failed")
+            names = {}
+        return [names.get(p, f"岗位#{p}") for p in pids]
+
     def prepare_swap(self, raw_phone: str, words: tuple[str, ...], ctx: Ctx, dry: bool = False
                      ) -> tuple[Outcome, "SwapPlan | None"]:
         dry = dry or self.dry_run
@@ -676,8 +693,11 @@ class FleetService:
                 if not olds:
                     return Outcome(INVALID, f"{who} 现在不在任何别的车队里，没有可以换的。要加入 {new.name} 请用：添加 <手机号> {new.name} <岗位>。"), None
                 if len(olds) > 1:
-                    return Outcome(INVALID, f"{who} 现在挂在多个车队：{'、'.join(g.name for g in olds)}。请把要换掉的那个也写上，"
-                                            f"例如：换车队 <手机号> {olds[0].name} {new.name}"), None
+                    names = {int(d["groupId"]): d for d in _dtos(detail)}
+                    opts = tuple((g, tuple(self._post_names(g, names[g.group_id]["postList"]))) for g in olds)
+                    return SwapChoice(INVALID, f"{who} 现在挂在多个车队：{'、'.join(g.name for g in olds)}。请把要换掉的那个也写上，"
+                                               f"例如：换车队 <手机号> {olds[0].name} {new.name}",
+                                      options=opts, staff=staff, new=new), None
                 old = olds[0]
             if new.type == 3:
                 return Outcome(INVALID, f"{new.name} 是站点，换车队只能换到车队。"), None
