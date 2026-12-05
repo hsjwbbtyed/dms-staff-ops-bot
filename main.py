@@ -61,6 +61,13 @@ def main() -> None:
         target = cfg.token_plugin_target or str(Path(cfg.token_plugin_config).with_name("bot-token.env"))
         tokens = PluginTokenProvider(cfg.token_plugin_config, target)
     dms = DmsClient(cfg.dms_base_url, cfg.dms_auth_tag, tokens, rate_limit_wait_s=cfg.dms_rate_limit_wait_s)
+    try:                                              # which code is this? (a pull without a restart is easy to miss)
+        import subprocess
+        commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=str(Path(__file__).parent), capture_output=True,
+                                text=True, timeout=5).stdout.strip() or "?"
+    except Exception:  # noqa: BLE001
+        commit = "?"
+    logging.info("version: commit=%s dir=%s", commit, Path(__file__).resolve().parent)
     logging.info("starting: status(enabled=%s dry_run=%s) reset(enabled=%s dry_run=%s internal=%s) "
                  "grant(enabled=%s dry_run=%s) fleet(enabled=%s dry_run=%s) query(enabled=%s)",
                  cfg.status.enabled, cfg.status.dry_run, cfg.reset.enabled, cfg.reset.dry_run,
