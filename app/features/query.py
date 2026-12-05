@@ -59,7 +59,7 @@ class QueryService:
         if not items:
             return "无"
         known: dict[str, list[str]] = {}
-        unnamed: list[int] = []
+        unnamed: list[tuple[int, dict]] = []
         for it in items:
             mid = it.get("menuId") if isinstance(it, dict) else it
             try:
@@ -69,7 +69,7 @@ class QueryService:
             if isinstance(it, dict) and it.get("menuName"):
                 known.setdefault(str(it.get("systemName") or it.get("systemType") or "菜单"), []).append(str(it["menuName"]))
             else:
-                unnamed.append(mid)
+                unnamed.append((mid, it if isinstance(it, dict) else {}))
         if unnamed:
             try:
                 names = self._menu_names()
@@ -77,14 +77,23 @@ class QueryService:
                 raise
             except DmsError:
                 names = {}
-            lost = 0
-            for mid in sorted(set(unnamed)):
+            lost: dict[str, int] = {}
+            seen: set[int] = set()
+            for mid, it in sorted(unnamed, key=lambda x: x[0]):
+                if mid in seen:
+                    continue
+                seen.add(mid)
                 if mid in names:
                     known.setdefault(names[mid][0], []).append(names[mid][1])
-                else:
-                    lost += 1
+                else:                         # not in any menu tree we can read (a button permission, a disabled menu…):
+                    parent = names.get(int(it["parentNode"])) if str(it.get("parentNode") or "").isdigit() else None
+                    where = f"「{parent[1]}」下" if parent else f"系统 {it.get('systemType', '?')}"
+                    lost[where] = lost.get(where, 0) + 1
             if lost:
-                known.setdefault("其他", []).append(f"另有 {lost} 项未能识别名称")
+                log.info("menus not found in the readable trees: %d (grouped by parent)", sum(lost.values()))
+                top = sorted(lost.items(), key=lambda kv: -kv[1])
+                shown = "；".join(f"{w} {n} 项" for w, n in top[:4]) + (f"；另有 {len(top) - 4} 处" if len(top) > 4 else "")
+                known.setdefault("其他", []).append(f"另有 {sum(lost.values())} 项没有名称（多半是按钮级权限或已停用的菜单）：{shown}")
         lines = []
         for system, ms in known.items():
             shown = "、".join(ms[:MAX_NAMES]) + (f"…等共 {len(ms)} 项" if len(ms) > MAX_NAMES else "")

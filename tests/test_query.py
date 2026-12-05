@@ -106,7 +106,7 @@ def test_internal_staff_card_shows_menus_by_name_and_other_systems(tmp_path):
     out, card = svc(tmp_path, fake).run("7725550002", CTX)
     t = text_of(card)
     assert "内部员工" in t and "类型**：临时工" in t and "· 站点 LDJ01：站点路区集包" in t
-    assert "**站点PDA**（2 项）：入库、入库/站点签入" in t and "另有 1 项未能识别名称" in t
+    assert "**站点PDA**（2 项）：入库、入库/站点签入" in t and "另有 1 项没有名称" in t and "按钮级权限或已停用的菜单" in t
 
 
 def test_menu_names_come_from_the_response_when_dms_sends_dicts_and_trees_are_cached(tmp_path):
@@ -226,3 +226,13 @@ def test_a_mention_ending_in_1_never_merges_with_the_number():
               "@_user_1 添加 1121202600 LDJ-M88 driver"):
         r = route(t)
         assert r is not None and r.phone == "1121202600", t
+
+
+def test_menus_without_a_name_are_grouped_under_their_parent_menu(tmp_path):
+    fake = FakeQueryDms(menus=[16790])
+    s = svc(tmp_path, fake)
+    fake_items = [{"menuId": 16790, "systemType": 4}, {"menuId": 99999, "systemType": 4, "parentNode": 16790},
+                  {"menuId": 99998, "systemType": 4, "parentNode": 16790}, {"menuId": 88888, "systemType": 7}]
+    s.dms.user_bind_menus = lambda uid: fake_items
+    text = s._menus_text("U1")
+    assert "另有 3 项没有名称" in text and "「入库/站点签入」下 2 项" in text and "系统 7 1 项" in text
