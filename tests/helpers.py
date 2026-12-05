@@ -97,6 +97,7 @@ class FakeLark:
         self.replies, self.reactions, self.sent, self.owner, self._eno = [], [], [], [], employee_no
         self.domain = None
         self.recalled, self.recall_fails = [], set()
+        self.owner_cards = []
 
     def reply(self, message_id, text, track=True): self.replies.append(text)
     def recall(self, message_id):
@@ -105,7 +106,12 @@ class FakeLark:
         self.recalled.append(message_id)
         return True
     def react(self, message_id): self.reactions.append(message_id)
-    def send(self, receive_id, msg_type, content, id_type="chat_id", reply_to=""): self.sent.append((msg_type, content))
+    def send(self, receive_id, msg_type, content, id_type="chat_id", reply_to=""):
+        if id_type == "open_id":                      # a DM to a person (the owner): kept apart from chat messages
+            self.owner.append(json.dumps(content, ensure_ascii=False))
+            self.owner_cards.append(content) if msg_type == "interactive" else None
+            return
+        self.sent.append((msg_type, content))
     def dm_owner(self, text): self.owner.append(text)
     def bot_open_id(self): return "ou_bot"
     def group_chats(self): return dict(getattr(self, "_groups", {}))

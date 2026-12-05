@@ -1,5 +1,6 @@
 """Auto-whitelist: a group the bot is added to is open to anyone for the open features (query), and closed again when the
 bot leaves. Everything else, and everyone else elsewhere, stays silent / admin-only."""
+import json
 import sqlite3
 from types import SimpleNamespace as NS
 
@@ -79,7 +80,7 @@ def test_others_get_only_the_open_features_and_one_line_for_the_rest(tmp_path):
                               "移除 7725550001 LDJ-M88 driver", "加权限 DFW01 站点PDA 站点签入")):
         say(b, "@_user_1 " + text, sender=STRANGER, mid=f"om_{i}")
     assert "转给管理员" in lark.replies[0] and lark.replies[1:] == [ADMIN_ONLY] * 4          # reset is routed to the owner
-    assert lark.sent == [] and fake.calls == 0                                              # DMS never touched
+    assert lark.sent == []                                                                  # nothing in the group but replies
     fwd = [x for x in lark.owner if "请求重置密码" in x]
     assert len(fwd) == 1 and "重置 7725550001 me@gofo.com" in fwd[0] and STRANGER in fwd[0]
     assert "\n" not in ADMIN_ONLY
@@ -229,7 +230,7 @@ def test_reset_request_from_outsiders_is_routed_to_the_owner_not_executed(tmp_pa
     b.on_chat_added(added())
     lark.owner.clear()
     say(b, "@_user_1 重置 7725550001 me@gmail.com", sender=STRANGER, mid="om_r1")
-    assert fake.calls == 0 and lark.sent == []                                                  # nothing executed, no card
+    assert lark.sent == []                                                                      # nothing executed, no card in the group
     assert "转给管理员" in lark.replies[-1]
     (dm,) = lark.owner
     assert STRANGER in dm and "重置 7725550001 me@gmail.com" in dm and "@_user_" not in dm
@@ -251,3 +252,44 @@ def test_the_same_reset_request_is_forwarded_once(tmp_path):
     assert "转给管理员" in lark.replies[-3] and "刚刚已经转给" in lark.replies[-1]
     say(b, "@_user_1 重置 7725550002 other@gmail.com", sender=STRANGER, mid="om_d9")      # a different request goes through
     assert len([x for x in lark.owner if "请求重置密码" in x]) == 2
+
+
+def test_forwarded_reset_arrives_as_a_card_the_owner_can_confirm_and_the_asker_is_told(tmp_path):
+    fake = FakeDms()
+    b, lark = make(tmp_path, fake)
+    b.on_chat_added(added())
+    lark.owner.clear()
+    say(b, "@_user_1 重置 7725550001 me@gmail.com", sender=STRANGER, mid="om_f1")
+    (card,) = lark.owner_cards
+    txt = json.dumps(card, ensure_ascii=False)
+    assert STRANGER in txt and "重置 7725550001 me@gmail.com" in txt and "me@gmail.com" in txt        # who / what they said / where it goes
+    btns = [a for e in card["elements"] if e.get("tag") == "action" for a in e["actions"]]
+    ok, cancel = btns[0]["value"], btns[1]["value"]
+    assert ok["requester"] == b.cfg.owner_open_id and ok["fwd"]["by"] == STRANGER and ok["qid"] == "om_f1"
+    dm = lambda value, who: NS(event=NS(action=NS(value=value), operator=NS(open_id=who),            # noqa: E731
+                                        context=NS(open_chat_id="oc_owner_dm", open_message_id="cardOwner")))
+    assert "只有发起人" in b.on_card(dm(ok, STRANGER)).toast.content                                   # the asker cannot press it
+    assert "处理中" in b.on_card(dm(ok, b.cfg.owner_open_id)).toast.content
+    b._pool.shutdown(wait=True)
+    assert any("已处理你的重置密码请求" in (c.get("text") or "") for _t, c in lark.sent)              # the asker hears it in the group
+    assert fake.calls > 0
+
+
+def test_forwarded_reset_cancel_by_owner_tells_the_asker_and_changes_nothing(tmp_path):
+    b, lark = make(tmp_path, FakeDms())
+    b.on_chat_added(added())
+    lark.owner.clear()
+    say(b, "@_user_1 重置 7725550001 me@gmail.com", sender=STRANGER, mid="om_f2")
+    btns = [a for e in lark.owner_cards[0]["elements"] if e.get("tag") == "action" for a in e["actions"]]
+    click = NS(event=NS(action=NS(value=btns[1]["value"]), operator=NS(open_id=b.cfg.owner_open_id),
+                        context=NS(open_chat_id="oc_owner_dm", open_message_id="cardOwner2")))
+    assert "已取消" in b.on_card(click).toast.content
+    assert any("这次没有执行" in (c.get("text") or "") for _t, c in lark.sent)
+
+
+def test_forwarded_reset_without_a_mailbox_falls_back_to_the_text_note(tmp_path):
+    b, lark = make(tmp_path, FakeDms())
+    b.on_chat_added(added())
+    lark.owner.clear()
+    say(b, "@_user_1 重置 7725550001", sender=STRANGER, mid="om_f3")
+    assert lark.owner_cards == [] and "没能直接生成确认卡" in lark.owner[-1] and "邮箱" in lark.owner[-1]

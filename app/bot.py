@@ -23,7 +23,7 @@ from .core.chats import ChatRegistry
 from .core.dms import INTERNAL, STATUS_NAME, DmsClient
 from .core.lark import Lark
 from .core.sentlog import SentLog
-from .core.outcome import CHOOSE, CONFIRM, DONE, ESCALATE, INVALID, NOOP, TOKEN_HELP, Ctx, Outcome
+from .core.outcome import CHOOSE, CONFIRM, DONE, DRY, ESCALATE, INVALID, NOOP, TOKEN_HELP, Ctx, Outcome
 from .core.security import RateLimiter, check_access, mask_phone, validate_phone
 from .features.change_phone import ChangePhoneService
 from .features.create_staff import CreateService
@@ -307,16 +307,65 @@ class StaffOpsBot:
             fwd.setdefault((ctx.requester, said), now)
         if again:
             return self.lark.reply(ctx.message_id, "这个请求刚刚已经转给管理员了，请耐心等对方联系你，不用重复发。")
+        card, note = self._owner_reset_card(ctx, text, said)
         try:
-            self.lark.dm_owner(f"🔑 有人请求重置密码（对方没有重置权限，机器人没有执行任何操作）\n"
-                               f"{self.lark.who(ctx.requester, ctx.chat_id)}\n原话：{said or '（只点了重置按钮，没写内容）'}\n"
-                               "需要的话你直接在群里用自己的权限发重置指令，或联系对方。")
+            if card:                         # the owner only taps 确认 / 取消 in the DM; the asker is told when it is done
+                self.lark.send(self.cfg.owner_open_id, "interactive", card, id_type="open_id")
+            else:
+                self.lark.dm_owner(f"🔑 有人请求重置密码（对方没有重置权限，机器人没有执行任何操作）\n"
+                                   f"{self.lark.who(ctx.requester, ctx.chat_id)}\n原话：{said or '（只点了重置按钮，没写内容）'}\n"
+                                   + (f"没能直接生成确认卡：{note}\n" if note else "")
+                                   + "需要的话你直接在群里用自己的权限发重置指令，或联系对方。")
         except Exception:  # noqa: BLE001 - the asker must still get an answer
             log.exception("could not forward the reset request to the owner")
             return self.lark.reply(ctx.message_id, denied)
         self.audit.log(event="forwarded", detail=f"reset request routed to owner: {said[:60]}", **who)
         self.lark.reply(ctx.message_id, "重置密码需要管理员操作。已经把你的请求转给管理员，对方看到会联系你，请稍等；"
                                         "急的话也可以直接找管理员。")
+
+    def _owner_reset_card(self, ctx: Ctx, text: str, said: str) -> tuple[dict | None, str]:
+        """Build the usual 重置密码 confirm card (or the pick-an-account card) for the OWNER, from what the asker wrote, with
+        who asked / where / what they said on top. Its buttons carry `fwd` (so the owner may press them in the DM) and the
+        asker's message (so the asker is told the result). (None, why) when no card can be made."""
+        r = route(text)
+        owner = self.cfg.owner_open_id
+        if not (r and r.feature == RESET and (r.phone or r.job)):
+            return None, "指令里没有手机号或工号"
+        octx = Ctx(owner, ctx.chat_id, ctx.message_id, private=True)
+        try:
+            dry = bool(r.dry or self.cfg.reset.dry_run)
+            if r.job and not r.phone:
+                out, staff = self.reset.prepare_job(r.job, octx)
+                card = confirm_card(staff, octx, validate_phone(staff.phone)[0] or "", "", dry) if out.kind == CONFIRM and staff else None
+            else:
+                if not r.email and r.kind_hint != INTERNAL:
+                    return None, "对方没写接收新密码的邮箱（外部员工必须写）"
+                if r.email:
+                    bad = self.reset.check_target_email(r.email, r.phone, octx)
+                    if bad:
+                        return None, bad.text
+                out, staff = self.reset.prepare(r.phone, r.kind_hint, octx)
+                phone = validate_phone(r.phone)[0] or r.phone
+                if out.kind == CONFIRM and staff:
+                    card = confirm_card(staff, octx, phone, r.email, dry)
+                elif out.kind == CHOOSE and staff:
+                    card = choice_card(staff, octx, phone, r.email, dry, uuid.uuid4().hex, out.text)
+                else:
+                    card = None
+            if not card:
+                return None, out.text
+        except Exception:  # noqa: BLE001 - never lose the request: the caller falls back to a plain note
+            log.exception("could not build the reset card for the owner")
+            return None, "查询 DMS 时出错"
+        origin = {"chat": ctx.chat_id, "msg": ctx.message_id, "by": ctx.requester}
+        for el in card.get("elements") or []:
+            for btn in el.get("actions") or []:
+                if isinstance(btn.get("value"), dict):
+                    btn["value"].update(fwd=origin, qid=ctx.message_id)
+        card["elements"].insert(0, {"tag": "div", "text": {"tag": "lark_md", "content":
+            f"🔑 **有人请求重置密码**（对方没有重置权限）\n{self.lark.who(ctx.requester, ctx.chat_id)}\n"
+            f"**原话**：{said or '（只点了重置按钮，没写内容）'}\n你点「确认重置」才会执行，点「取消」就什么都不做。"}})
+        return card, ""
 
     def _menu_features(self, open_id: str) -> set[str]:
         """What the menu lists: the reset button is shown to everybody (a click is routed to the owner)."""
@@ -812,7 +861,7 @@ class StaffOpsBot:
             return toast("error", "只有发起人本人可以确认。")
         fcfg = {"grant": self.cfg.grant, "grant_pick": self.cfg.grant, "fleet": self.cfg.fleet, "fleet_rm": self.cfg.fleet, "fleet_multi": self.cfg.fleet, "fleet_swap": self.cfg.fleet,
                 "staff_pick": self.cfg.fleet, "undo": self.cfg.fleet, "status": self.cfg.status, "create": self.cfg.create}.get(act, self.cfg.reset)
-        denied = self._access(fcfg, chat_id, clicker, _ACT_KEY.get(act, ""))
+        denied = None if self._owner_fwd(act == "reset", value, clicker) else self._access(fcfg, chat_id, clicker, _ACT_KEY.get(act, ""))
         if denied or not fcfg.enabled:
             return toast("error", denied or "该功能暂未开通。")
         issued = float(value.get("ts") or 0)                 # a card without a timestamp predates this rule: expired
@@ -857,6 +906,18 @@ class StaffOpsBot:
            "fleet_rm": ("fleet_add", "移除岗位"), "fleet_multi": ("fleet_add", "修改岗位"), "fleet_swap": ("fleet_add", "换车队"),
            "status": ("status", "改在职状态"), "undo": ("undo", "撤回操作"), "create": ("create_staff", "创建账号")}
 
+    def _owner_fwd(self, is_reset: bool, value: dict, clicker: str) -> bool:
+        """A 重置密码 card the bot built for the OWNER from someone else's request: the owner may press it in their DM
+        (no chat whitelist applies to a DM with the owner). Nobody else can: the requester check still applies."""
+        return bool(is_reset and isinstance(value.get("fwd"), dict) and self.cfg.owner_open_id
+                    and clicker.lower() == self.cfg.owner_open_id.lower())
+
+    def _tell_asker(self, fwd: dict, text: str) -> None:
+        try:
+            self.lark.send(str(fwd["chat"]), "text", {"text": f'<at user_id="{fwd["by"]}"></at> {text}'})
+        except Exception:  # noqa: BLE001 - courtesy only
+            log.exception("could not tell the asker")
+
     def _on_cancel(self, value: dict, clicker: str, chat_id: str, card_msg: str, toast) -> P2CardActionTriggerResponse:
         """The requester withdraws a request before confirming it: nothing is executed, the card is replaced."""
         of = value.get("of")
@@ -866,7 +927,7 @@ class StaffOpsBot:
             return toast("error", "只有发起人本人可以取消。")
         fcfg = {"grant": self.cfg.grant, "fleet": self.cfg.fleet, "fleet_rm": self.cfg.fleet, "fleet_multi": self.cfg.fleet, "fleet_swap": self.cfg.fleet,
                 "undo": self.cfg.fleet, "status": self.cfg.status, "create": self.cfg.create}.get(of, self.cfg.reset)
-        denied = self._access(fcfg, chat_id, clicker, _ACT_KEY.get(of, ""))
+        denied = None if self._owner_fwd(of == "reset", value, clicker) else self._access(fcfg, chat_id, clicker, _ACT_KEY.get(of, ""))
         if denied or not fcfg.enabled:
             return toast("error", denied or "该功能暂未开通。")
         key = f"{card_msg}:{value.get('kid')}"
@@ -878,6 +939,8 @@ class StaffOpsBot:
             self._cancelled.add(key)
         feature, name = self._OF[of]
         self.audit.log(feature=feature, event="cancelled", requester=clicker, chat_id=chat_id, message_id=card_msg)
+        if isinstance(value.get("fwd"), dict):
+            self._tell_asker(value["fwd"], "管理员看过你的重置密码请求，这次没有执行。需要的话请直接联系管理员。")
         return P2CardActionTriggerResponse({"toast": {"type": "info", "content": "已取消，没有做任何修改。"},
                                             "card": {"type": "raw", "data": cancelled_card(f"**{name}**")}})
 
@@ -1085,6 +1148,9 @@ class StaffOpsBot:
         self._note_not_undoable(out, "reset_pwd", "重置密码", requester, value)
         mention = f'<at user_id="{requester}"></at>'
         self.lark.send(chat_id, "text", {"text": f"{mention} {out.text}"})
+        if isinstance(value.get("fwd"), dict):               # the asker, in the group, hears how it went
+            self._tell_asker(value["fwd"], "管理员已处理你的重置密码请求：" + out.text if out.kind in (DONE, DRY)
+                             else "管理员处理你的重置密码请求时没有成功，会再联系你。")
         self._ack(out, value)
         if out.kind == ESCALATE:
             self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：重置密码 工号 {value.get('no', '')} "
