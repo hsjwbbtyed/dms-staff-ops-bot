@@ -7,7 +7,7 @@ from app.bot import StaffOpsBot
 from app.config import Config, FeatureCfg
 from app.core.audit import Audit
 from app.core.dms import DmsClient, StaticTokenProvider
-from app.core.outcome import CONFIRM, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, Ctx
+from app.core.outcome import CONFIRM, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, Ctx, Outcome
 from app.features.menu_grant import MenuGrantService
 from app.router import GRANT, route
 from tests.helpers import FakeLark
@@ -555,73 +555,6 @@ def test_a_piece_of_a_system_name_picks_the_system_and_the_menu_is_searched_leve
     assert card["header"]["title"]["content"] == "批量加菜单权限" and "入库/集包签入" in card["elements"][0]["text"]["content"]
 
 
-def test_create_menu_picks_org_then_post_and_dept_like_the_dms_dialog_and_keeps_access_checks(tmp_path):
-    from types import SimpleNamespace as NS
-    from app.core.dms import Group
-    cfg = Config(create=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=["ou_1"])
-    lark = FakeLark()
-    c = FakeMenuDms().client()
-    c.list_groups_cached = lambda: [Group(7, "TAL-AMG", 2), Group(8, "BPT-KRV", 2), Group(9, "TAL-XYZ", 2)]
-    c.group_posts_cached = lambda gid: [(1, "DSP Sorter", "S"), (2, "DSP Driver", "D")] if gid == 7 else [(3, "Other", "O")]
-    c.dept_paths_cached = lambda: [(86, "NE Team", "NE Team"), (37, "JFK", "NE Team / JFK"), (196, "JFK Sorting Management", "NE Team / JFK / JFK Sorting Management")]
-    b = StaffOpsBot(cfg, c, Audit(str(tmp_path / "d.db")), lark)
-    seen = []
-    b._handle = lambda ctx, text: seen.append(text)
-
-    def click(v, form=None, who="ou_1", chat="oc_1", bot=b):
-        return bot.on_card(NS(event=NS(action=NS(value=v, form_value=form or {}), operator=NS(open_id=who),
-                                       context=NS(open_chat_id=chat, open_message_id="c"))))
-
-    def settle():
-        b._pool.shutdown(wait=True)
-        b._slow_pool.shutdown(wait=True)
-        from concurrent.futures import ThreadPoolExecutor
-        b._pool, b._slow_pool = ThreadPoolExecutor(max_workers=2), ThreadPoolExecutor(max_workers=2)
-    assert click({"act": "menu_pick", "requester": "ou_1", "key": "create", "private": True}).toast.type == "info"
-    settle()
-    f1 = lark.sent[-1][1]["elements"][0]["elements"]
-    assert f1[0]["tag"] == "select_static" and [o["value"] for o in f1[0]["options"]] == ["BPT-KRV", "TAL-AMG", "TAL-XYZ"]
-    v1 = f1[-1]["value"]
-    assert click(v1, {"org": "TAL-AMG"}, who="ou_evil").toast.type == "error"
-    assert click(v1, {"org": "TAL-AMG"}, chat="oc_other").toast.type == "error"
-    assert click(v1, {}).toast.type == "error"
-    # a typed keyword matching several organisations lists them in a dropdown; the usual card for exactly one
-    assert click(v1, {"org": "TAL"}).toast.type == "info"
-    settle()
-    f1b = lark.sent[-1][1]["elements"][0]["elements"]
-    assert [o["value"] for o in f1b[0]["options"]] == ["TAL-AMG", "TAL-XYZ"]
-    assert click(v1, {"org": "tal-amg"}).toast.type == "info"
-    settle()
-    f2 = lark.sent[-1][1]["elements"][0]["elements"]
-    sel = {e["name"]: e["options"] for e in f2 if e.get("tag") == "select_static"}
-    assert [o["value"] for o in sel["post"]] == ["DSP Driver", "DSP Sorter"]                        # this organisation's posts only
-    assert [o["text"]["content"] for o in sel["dept"]][-1] == "NE Team / JFK / JFK Sorting Management"   # the tree, like DMS
-    v2 = f2[-1]["value"]
-    assert v2["org"] == "TAL-AMG"
-    form = {"post": "DSP Sorter", "dept": "196", "phones": "7725550001，7725550002", "email": "a@gmail.com"}
-    assert click(v2, form, who="ou_evil").toast.type == "error"
-    assert click(v2, {**form, "post": ""}).toast.type == "error"
-    assert click(v2, {**form, "dept": "999999"}).toast.type == "error"
-    assert click(v2, form).toast.type == "info"
-    settle()
-    assert seen == ["创建 TAL-AMG DSP Sorter JFK Sorting Management 7725550001 7725550002 a@gmail.com"]
-    b3 = StaffOpsBot(Config(create=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=["ou_ok"]), c,
-                     Audit(str(tmp_path / "e.db")), FakeLark())
-    assert click(v2, form, bot=b3).toast.type == "error"
-
-
-def test_org_list_too_big_for_a_card_falls_back_to_a_keyword_box(tmp_path):
-    from app.core.dms import Group
-    cfg = Config(create=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=["ou_1"])
-    lark = FakeLark()
-    c = FakeMenuDms().client()
-    c.list_groups_cached = lambda: [Group(i, f"FLEET-{i:05d}-" + "X" * 40, 2) for i in range(1, 600)]
-    b = StaffOpsBot(cfg, c, Audit(str(tmp_path / "d.db")), lark)
-    b._send_create_org("oc_1", "m", "ou_1", True)
-    f = lark.sent[-1][1]["elements"][0]["elements"]
-    assert f[0]["tag"] == "input" and f[-1]["text"]["content"] == "查找"
-
-
 def test_owner_private_chat_needs_no_group_whitelist_but_others_still_do(tmp_path):
     cfg = Config(create=FeatureCfg(True, False, [], []), owner_open_id="ou_own", bot_allowed_open_ids=["ou_own", "ou_it"])
     b = StaffOpsBot(cfg, FakeMenuDms().client(), Audit(str(tmp_path / "o.db")), FakeLark())
@@ -632,19 +565,35 @@ def test_owner_private_chat_needs_no_group_whitelist_but_others_still_do(tmp_pat
     assert b._access(cfg.create, "oc_group", "ou_own", "create")                   # and a group stays whitelist-only
 
 
-def test_create_form_with_a_huge_department_tree_types_the_department_and_always_reports_a_refused_send(tmp_path):
-    from app.core.dms import Group
+
+def test_a_name_that_does_not_match_sends_the_card_back_with_the_other_fields_kept(tmp_path):
+    from types import SimpleNamespace as NS
     cfg = Config(create=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=["ou_1"])
     lark = FakeLark()
     c = FakeMenuDms().client()
-    c.list_groups_cached = lambda: [Group(7, "TAL-AMG", 2)]
-    c.group_posts_cached = lambda gid: [(1, "DSP Sorter", "S")]
+    c.dept_paths_cached = lambda: [(86, "NE Team", "NE Team")]
+    b = StaffOpsBot(cfg, c, Audit(str(tmp_path / "d.db")), lark)
+    seen = []
+    b._handle = lambda ctx, text: seen.append(text)
+    b.create.prepare = lambda *a, **k: (Outcome(NOTFOUND, "没有找到组织/车队「TAL-XX」。 你是不是想写：TAL-AMG？"), None)
+    b._create_from_form("oc_1", "m", "ou_1", True, {"org": "TAL-XX", "post": "sorter", "dept": "86", "phones": "7725550001", "email": "a@gmail.com"})
+    assert seen == []                                                          # nothing was handed on
+    els = lark.sent[-1][1]["elements"][0]["elements"]
+    kept = {e["name"]: e.get("default_value") or e.get("initial_option") for e in els if "name" in e and e["name"] != "submit"}
+    assert kept == {"org": "TAL-XX", "post": "sorter", "dept": "86", "phones": "7725550001", "email": "a@gmail.com"}
+    assert "你是不是想写：TAL-AMG" in lark.sent[-1][1]["elements"][1]["elements"][0]["content"]
+
+
+def test_a_huge_department_tree_becomes_a_typed_box_and_a_refused_send_is_reported(tmp_path):
+    cfg = Config(create=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=["ou_1"])
+    lark = FakeLark()
+    c = FakeMenuDms().client()
     c.dept_paths_cached = lambda: [(i, f"部门{i}", "总部 / 华东大区 / 上海分拣中心 / " + f"第{i}号分拣管理部" * 3) for i in range(1, 400)]
     b = StaffOpsBot(cfg, c, Audit(str(tmp_path / "d.db")), lark)
-    b._send_create_form("oc_1", "m", "ou_1", True, "TAL-AMG")
+    b._send_create_form("oc_1", "m", "ou_1", True)
     els = lark.sent[-1][1]["elements"][0]["elements"]
-    assert [e["tag"] for e in els[1:3]] == ["select_static", "input"] and "太多" in str(lark.sent[-1][1]["elements"][1])
+    assert els[2]["tag"] == "input" and "太多" in str(lark.sent[-1][1]["elements"][1])
     assert len(__import__("json").dumps(lark.sent[-1][1], ensure_ascii=False).encode()) < 26000
-    lark.send = lambda *a, **k: False                                   # Feishu refused the card: say so, never stay silent
-    b._send_create_form("oc_1", "m", "ou_1", True, "TAL-AMG")
+    lark.send = lambda *a, **k: False
+    b._send_create_form("oc_1", "m", "ou_1", True)
     assert "卡片没能发出来" in lark.replies[-1]
