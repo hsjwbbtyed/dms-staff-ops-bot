@@ -87,6 +87,7 @@ cd ~/dms-staff-ops-bot && git pull origin merge-staff-ops && sudo systemctl rest
 - 机器人所有者的私聊不需要群白名单（最高权限）。（f7f74a5）
 
 ### 运维
+- **放行新的邮箱域名 `gofoexpress.com`**（UTC 15:07，美东 10:07）：纯配置，没有改代码。手填邮箱（创建账号、重置密码共用）允许哪些域名，由服务器 `.env` 里的 `RESET_TARGET_EMAIL_DOMAINS` 控制；之前 `.env` 里没有这一行，用的是默认的 `gmail.com`、`outlook.com`，现在加了一行把三个域名都写上（`gmail.com,outlook.com,gofoexpress.com`），改完重启服务生效，用户确认已改好。`RESET_EMAIL_DOMAINS`（`gofo.com`）管的是发起人本人的邮箱，不用改。
 - 启动日志多一行 `version: commit=… dir=…`，确认服务跑的是哪一版代码、哪个目录。（fb2b4cd）
 - 新环境变量：`TASK_BACKUP_WORKERS`（默认 6，同时拉取几个任务的运单）、`TASK_BACKUP_MAX_TASKS`（默认 0 = 每个任务的运单都备份）。
 - 卡片回调的线程池：主池 8 个，另有 2 个专用于耗时的部门树卡片，避免帮助等指令被拖慢。
@@ -141,7 +142,7 @@ cd ~/dms-staff-ops-bot && git pull origin merge-staff-ops && sudo systemctl rest
 - **12-03 21:34–21:55（16:34–16:55）：第一次启动**：日志里飞书已连上；机器人「没反应」是白名单拦截（`ignoring message from a user who may not use the bot`），填 `OWNER_OPEN_ID` / `BOT_ALLOWED_OPEN_IDS` 后正常，发「1」回帮助，处理约 1.9 秒。发现服务器 `.env` 里 `*_DRY_RUN=true`（示例默认值），而 Mac 本机是 false：各环境各自配置。
 - **12-03 22:02（17:02）：同事建好常驻服务** `dms-staff-ops-bot`（systemd）：开机自启，工作目录 `/home/Sophia/dms-staff-ops-bot`，启动命令 `venv/bin/python main.py`，并给了管理该服务的 sudo 权限。手动运行的那一份已停。
 - **12-03 22:07–22:27（17:07–17:27）**：重启后出现「该功能尚未配置允许的群」，改成按功能逐个填群 ID（重置密码只对 IT 产品与技术支持群开放）；重置密码改成必须在指令里写邮箱。
-- **12-03 22:27–23:29（17:27–18:29）：装 Xavier 的保活插件**（dms-yg-token-plugin 0.2.0）：压缩包传到家目录并解压，把 wheel 装进机器人自己的 `venv`（带 ocr 可选依赖）；登录配置和 token 放在 `~/dms-bot/`（`dms-login.local.env` 存专用账号，`bot-token.env` 是插件写出的 token），机器人 `.env` 里配 `DMS_TOKEN_PLUGIN_CONFIG` / `DMS_TOKEN_PLUGIN_TARGET`，`DMS_TOKEN` / `DMS_USERNAME` / `DMS_PASSWORD` 留空；机器人用 token 时通过 `PluginTokenProvider` 调插件，遇到 401 强制重登一次。**18:29（美东）手动登录输出「token 已就绪」，重启后日志无报错、机器人在 6 个群里、飞书已连接**。那天就是忙到快七点才结束。
+- **12-03 22:27–23:29（17:27–18:29）：装 Xavier 的保活插件**（dms-yg-token-plugin 0.2.0）：压缩包传到家目录并解压，把 wheel 装进机器人自己的 `venv`（带 ocr 可选依赖）；登录配置和 token 放在 `~/dms-bot/`（`dms-login.local.env` 存专用账号，`bot-token.env` 是插件写出的 token），机器人 `.env` 里配 `DMS_TOKEN_PLUGIN_CONFIG` / `DMS_TOKEN_PLUGIN_TARGET`，`DMS_TOKEN` / `DMS_USERNAME` / `DMS_PASSWORD` 留空；机器人用 token 时通过 `PluginTokenProvider` 调插件，遇到 401 强制重登一次。**18:29（美东）手动登录输出「token 已就绪」，重启后日志无报错、机器人在 6 个群里、飞书已连接**。
 - **12-03 23:29（18:29）**：日志里有 `dropping stale message … age_s=25518`：重启后飞书补发了约 7 小时前的旧消息，按设计丢弃、没有执行。
 - **12-04 04:26（12-03 23:26 美东）**：把部署过程整理成 `DEPLOY_SESSION_LOG.md` 发给用户（只在会话里，没有进仓库）。
 - **现在怎么用**：`cd ~/dms-staff-ops-bot && git pull origin merge-staff-ops && sudo systemctl restart dms-staff-ops-bot`；看日志 `sudo gofo-srv unit ctl dms-staff-ops-bot logs -n 100`；配置在 `/home/Sophia/dms-staff-ops-bot/.env`，改了要重启。
