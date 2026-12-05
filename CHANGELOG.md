@@ -187,7 +187,7 @@ cd ~/dms-staff-ops-bot && git pull origin merge-staff-ops && sudo systemctl rest
 - **12-02：读了「常驻 bot 服务器部署配置」会话**：同事给了一台常驻服务器账号（没有 sudo 和 docker），服务由同事创建，需要程序目录、启动命令、端口三项。结论：机器人用飞书长连接，只主动连出去，不需要域名也不需要开端口。服务器上的代码用 `merge-staff-ops` 分支。
 - 这两天的讨论直接带来了 12-03 的 token 插件接入和 `deploy/` 部署文件（e61eaaa、91eca03）。YG 系统的功能还没有做，需要先抓包、放行域名、准备登录凭据。
 
-## 2026-11-30（UTC，按提交记录补写；晚间的提交在北京时间是 12-01）
+## 2026-11-30（UTC；晚间的提交在北京时间是 12-01）
 
 ### 新功能
 - **改手机号**（外部员工 / 司机）。（328b49e）
@@ -211,7 +211,7 @@ cd ~/dms-staff-ops-bot && git pull origin merge-staff-ops && sudo systemctl rest
 - 时区：界面显示美东时间，审计记录同时存 ET / PT / 北京时间和 UTC，日志用美东。（6a613f7）
 - 文档归属和「只追加」的合并规则写进 `CLAUDE.md` 和 `.gitattributes`。（084a0aa）
 
-## 2026-11-28 ~ 11-29（按提交记录补写）
+## 2026-11-28 ~ 11-29
 - **合并**：把「在职状态」机器人和「重置密码」机器人合成一个 staff-ops 机器人。（da0c32f）
 - **内部员工**：搜索、按员工号查邮箱、内部员工重置密码。（e06739d）
 - DMS 限流（1100020）时，重置请求等 30 秒后重试一次。（1a5e2e9）
@@ -223,7 +223,7 @@ cd ~/dms-staff-ops-bot && git pull origin merge-staff-ops && sudo systemctl rest
 - **操作日志**：记录发起人姓名、工号、群名；`app.oplog` 查看；审计事件同步到日志（脱敏）；转人工通知里带发起人和群名。（6327112、ef32a71、3d8f692）
 - 文档：`docs/CONFIG.md`（环境变量清单）、`PROGRESS.md`、`GET_DMS_TOKEN.md`、`PITFALLS.md`。
 
-## 2026-11-21 ~ 11-26（按提交记录补写）
+## 2026-11-21 ~ 11-26
 - 初始版本：飞书机器人，给 DMS 外部员工重置密码。（47d2fdc）
 - 飞书 / Lark 接口域名可配置。（53303ae）
 - 会话交接笔记。（1d4a45e）
