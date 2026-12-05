@@ -116,7 +116,7 @@ cd ~/dms-staff-ops-bot && git pull origin merge-staff-ops && sudo systemctl rest
 - 帮助、菜单更好打：`help`、`/help`、`h`、`?`、`menu`、`/m` 等。
 - 可选日志文件：`LOG_FILE`（滚动、仅本人可读，不用 sudo 就能看）。
 
-### 运维和配置（补写）
+### 运维和配置
 - **打开「创建账号」**（UTC 13:02–13:05）：服务器 `.env` 里追加 `CREATE_ENABLED=true`、`CREATE_DRY_RUN=false`（用户要求直接允许真实创建，不要试运行），再 `git pull` + 重启。创建外部员工（12-05）沿用这两项。
 - **指定一位同事能用重置密码**（UTC 17:32，之后用户回复「已授权」）：服务器 `.env` 里追加 `RESET_ALLOWED_EMPLOYEE_NOS=<该同事的飞书工号>`（工号这里不写）；他只能用重置密码，其他功能仍关闭，仍要在指令里写邮箱。
 - **日志文件**（UTC 12-04 02:05，美东 12-03 21:05）：服务器 `.env` 里加 `LOG_FILE=bot.log`，重启后连发两次查询，用 `tail` 看日志。
@@ -148,7 +148,7 @@ cd ~/dms-staff-ops-bot && git pull origin merge-staff-ops && sudo systemctl rest
 - 部署：`deploy/` 下新增 systemd 服务、安装脚本、环境变量模板。（91eca03）
 - 帮助里写了怎么重置内部员工的密码。（4eabf07）
 
-### 运维和配置（补写）
+### 运维和配置
 - **飞书开放平台要开的权限、事件、回调**（UTC 20:37 整理，用户说「我一并加上，然后发布新版本」）：权限 `im:message.group_at_msg:readonly`、`im:message.p2p_msg:readonly`、`im:message:send_as_bot`、`im:message.reactions:write_only`、`im:chat:readonly`、`im:chat.members:read`（读群成员，IT 组白名单用）、`contact:user.base:readonly`、可选 `contact:user.employee_id:readonly`；长连接事件 `im.message.receive_v1`、`im.chat.member.bot.added_v1`（被拉进群 → 自动白名单）、`im.chat.member.bot.deleted_v1`、`im.chat.disbanded_v1`；回调 `card.action.trigger`。可以取消订阅的多余事件：`im.message.message_read_v1`、`im.message.reaction.created_v1`、`im.message.reaction.deleted_v1`。发布新版本后生效。
 - **IT 组白名单的变量**（UTC 20:37–23:14）：`RESET_IT_CHAT_IDS=<IT 组的群 chat_id>`（成员每 10 分钟刷新，机器人必须在群里）和 / 或 `RESET_IT_OPEN_IDS=ou_xxx,ou_yyy`；`.env` 里这一段默认是被 `#` 注释掉的，要去掉 `#` 再填。建议用只有 IT 人员的小群，不要用 150–200 人的区域求助群。
 - **第一次在服务器上跑起来时的 `.env` 调整**（UTC 21:44–23:15）：
