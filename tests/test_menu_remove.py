@@ -51,7 +51,7 @@ def test_remove_only_that_menu_and_prunes_an_ancestor_left_empty(tmp_path):
     fake.items["P2"] = [item(16790, parent=16789), item(16789), item(5000, st=2)]
     s, db = svc(tmp_path, fake)
     out = s.execute(None, 4, 16790, False, CTX, ("7725550001", "7725550002", "7725550007"), remove=True)
-    assert out.kind == DONE and "已移除 2 人" in out.text and "本来就没有该权限 1 人" in out.text
+    assert out.kind == DONE and "已移除 2 人" in out.text and "1 人本来就没有该权限" in out.text
     assert ids(fake, "P1") == [5000, 16789, 16816]          # a sibling is left, so the parent stays
     assert ids(fake, "P2") == [5000]                          # parent had no other child: gone, other system untouched
     assert fake.binds[-1]["userIdStr"] == "P2" and fake.binds[-1]["list"] == [item(5000, st=2)]
@@ -67,7 +67,7 @@ def test_remove_takes_the_sub_menus_too_and_noop_when_not_held(tmp_path):
     assert out.kind == DONE and ids(fake, "P1") == [16789, 16790]
     n = len(fake.binds)
     out = s.execute(None, 4, 16791, False, CTX, ("7725550001",), remove=True)
-    assert out.kind == NOOP and "本来就没有该权限 1 人" in out.text and len(fake.binds) == n
+    assert out.kind == NOOP and "1 人本来就没有该权限" in out.text and len(fake.binds) == n
 
 
 def test_remove_dry_run_and_needs_numbers(tmp_path):
@@ -151,3 +151,8 @@ def test_undo_after_add_needs_the_grant_feature_and_a_private_chat(tmp_path):
     lark.sent.clear()
     b._handle(Ctx("ou_1", "oc_1", "om_11", private=False), "@_user_1 撤回")        # in a group: not offered
     assert lark.sent == [] and "私聊" in lark.replies[-1]
+
+
+def test_zero_counts_are_not_printed(tmp_path):
+    out = svc(tmp_path, FakeMenuDms())[0].execute(None, 4, 16790, False, CTX, ("7725550001",))
+    assert "已新增 1 人。" in out.text and "已有" not in out.text and "本来就有" not in out.text and "失败" not in out.text

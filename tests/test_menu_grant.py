@@ -161,7 +161,7 @@ def test_execute_appends_only_to_single_site_workers(tmp_path):
 def test_execute_skips_people_who_already_have_it(tmp_path):
     fake = FakeMenuDms(have={"U1": {16790, 16789}})
     out = svc(tmp_path, fake)[0].execute(14, 4, 16790, False, CTX)
-    assert out.kind == DONE and "已新增 1 人，已有该权限 1 人" in out.text and len(fake.binds) == 1
+    assert out.kind == DONE and "已新增 1 人，1 人本来就有该权限，已跳过" in out.text and len(fake.binds) == 1
     out = svc(tmp_path, fake)[0].execute(14, 4, 16790, False, CTX)       # run again: nothing left to do
     assert out.kind == NOOP and len(fake.binds) == 1
 

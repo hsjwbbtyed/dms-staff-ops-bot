@@ -625,10 +625,15 @@ class MenuGrantService:
                  current: str = "", remove: bool = False) -> Outcome:
         todo = len(plan.single) - len(done) - len(had) - len(would) - len(failed)
         lines = [f"{'减权限：' if remove else ''}{label}（{'指定手机号' if plan.target.group is None else '单站点临时工'} {len(plan.single)} 人）"]
+        verb = "移除" if remove else "新增"
+        skip = "本来就没有该权限" if remove else "本来就有该权限，已跳过"
         if dry:
-            lines.append(f"[试运行] 将{'移除' if remove else '新增'} {len(would)} 人，{'本来就没有' if remove else '已有'}该权限 {len(had)} 人，未写入 DMS。")
+            parts = [f"[试运行] 将{verb} {len(would)} 人"] + ([f"{len(had)} 人{skip}"] if had else [])
+            lines.append("，".join(parts) + "，未写入 DMS。")
         else:
-            lines.append(f"已{'移除' if remove else '新增'} {len(done)} 人，{'本来就没有' if remove else '已有'}该权限 {len(had)} 人，失败 {len(failed)} 人。")
+            parts = [f"已{verb} {len(done)} 人"] + ([f"{len(had)} 人{skip}"] if had else []) + \
+                    ([f"失败 {len(failed)} 人"] if failed else [])
+            lines.append("，".join(parts) + "。")
         if failed:
             lines.append("失败：" + "；".join(f"{w.user_no}（{r[:60]}）" for w, r in failed[:SHOW]))
         if abort and todo:
