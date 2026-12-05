@@ -65,6 +65,9 @@ class FakeFleetDms:
                 recs += [{"userIdStr": i, "userNo": n, "userName": "***** dup", "phoneNumber": "772***0001",
                           "groupNames": "Y", "postName": "Driver", "status": st} for i, n, st in self.dups]
             return ok({"records": recs, "total": len(recs)})
+        if path.endswith("/internalStaffUserPage/desensitize") and getattr(self, "internal", None):
+            recs = [r for r in self.internal if r["phoneNumber"] == body["phoneNumber"]]
+            return ok({"records": recs, "total": len(recs)})
         if path.endswith("/getUserDetail"):
             return ok(self.detail())
         if path.endswith("/externalStaffUserUpdate"):
@@ -835,3 +838,15 @@ def test_swap_to_the_fleet_he_is_already_in_says_so(tmp_path):
     out, plan = s.prepare_swap("7725550001", ("LDJ-M88",), CTX)
     assert out.kind == NOOP and plan is None and "现在就在 LDJ-M88 里" in out.text and "不在任何别的车队" not in out.text
     assert fake.updates == [] and "noop" in events(db)
+
+
+def test_number_missing_from_external_but_found_in_internal_says_so(tmp_path):
+    fake = FakeFleetDms()
+    fake.internal = [{"userIdStr": "I1", "userNo": "700123", "userName": "李*", "phoneNumber": "3125550123",
+                      "groupNames": "ORD02", "postName": "Sorter", "status": "0", "userMold": "1"}]
+    s, db = svc(tmp_path, fake)
+    out, plan = s.prepare("3125550123", ("LDJ-M88", "driver"), CTX)
+    assert out.kind == INVALID and plan is None and "内部员工" in out.text and "700123" in out.text and "ORD02" in out.text
+    assert "internal_only" in events(db) and fake.updates == []
+    out, _ = s.prepare("3125550999", ("LDJ-M88", "driver"), CTX)                   # nowhere
+    assert out.kind == NOTFOUND and "内部员工里都没有" in out.text

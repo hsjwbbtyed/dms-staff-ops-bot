@@ -29,7 +29,7 @@ from dataclasses import dataclass, replace
 
 from ..core.audit import Audit
 from ..core.card import with_cancel
-from ..core.dms import ACTIVE, DmsAuthError, DmsClient, DmsError, Group, Staff, same_phone
+from ..core.dms import ACTIVE, STATUS_NAME, DmsAuthError, DmsClient, DmsError, Group, Staff, same_phone
 from ..core.outcome import (CONFIRM, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, TOKEN_HELP, Ctx,
                             Outcome)
 from ..core.security import validate_phone
@@ -308,8 +308,22 @@ class FleetService:
         base["phone"] = phone
         found = self.dms.search_external_by_phone(phone)
         if not found:
+            try:                                  # not an external employee: is it an internal one? say so instead of "不存在"
+                internal = self.dms.search_internal_by_phone(phone)
+            except DmsAuthError:
+                raise
+            except Exception:  # noqa: BLE001 - only a courtesy lookup; never turn "not found" into a crash
+                log.exception("internal lookup after an external miss failed")
+                internal = []
+            if internal:
+                self.audit.log(event="internal_only", detail=f"{len(internal)} internal match(es)", **base)
+                rows = "\n".join(f"· 工号 {x.user_no} {x.name_masked}　{STATUS_NAME.get(x.status, x.status)}　"
+                                 f"组织 {x.group_names or '-'}　岗位 {x.post_name or '-'}" for x in internal[:3])
+                return None, Outcome(INVALID, f"{phone} 在外部员工里没有，但在**内部员工**里查到了：\n{rows}\n"
+                                              "添加/移除岗位、换车队目前只支持外部员工（司机），机器人不能改内部员工的组织和岗位，"
+                                              "请到 DMS「内部员工」里改，或找 IT。要给内部员工开菜单权限请用：加权限 <手机号> <菜单名>。")
             self.audit.log(event="not_found", **base)
-            return None, Outcome(NOTFOUND, f"{phone} 不存在（外部员工），请核对手机号后重发。")
+            return None, Outcome(NOTFOUND, f"{phone} 不存在（外部员工、内部员工里都没有），请核对手机号后重发。")
         pick = PICK.get()
         if pick:
             found = [s for s in found if s.user_id_str == pick]
