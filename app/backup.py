@@ -49,7 +49,11 @@ def main(argv: list[str]) -> None:
         return
     where, params = _filters(opts, "''")
     sql = "SELECT id, ts, requester, feature, user_no, label FROM backup" + (" WHERE " + " AND ".join(where) if where else "")
-    for r in conn.execute(sql + " ORDER BY id DESC LIMIT 100", params).fetchall()[::-1]:
+    found = conn.execute(sql + " ORDER BY id DESC LIMIT 100", params).fetchall()
+    if not found:
+        total = conn.execute("SELECT COUNT(*) FROM backup").fetchone()[0]
+        print(f"没有找到符合条件的备份（库 {path} 里一共有 {total} 份）。")
+    for r in found[::-1]:
         print(f"#{r[0]} | {utc_text_to_et(r[1])} | 工号 {r[4] or '-'} | {r[3]} | {r[5]} | by {r[2] or '-'}")
 
 
@@ -64,6 +68,10 @@ def tasks_main(argv: list[str]) -> None:
     where, params = _filters(opts, "user_name")
     rows = conn.execute("SELECT id, ts, user_no, user_name, label, tasks, waybills, truncated, requester, raw FROM task_backup"
                         + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY id DESC LIMIT 100", params).fetchall()
+    if not rows:
+        total = conn.execute("SELECT COUNT(*) FROM task_backup").fetchone()[0]
+        print(f"没有找到符合条件的任务备份（库 {path} 里一共有 {total} 份）。"
+              "只有机器人真的执行了换车队 / 移除岗位 / 离职之类会让人失去车队或岗位的操作，才会生成备份。")
     for r in rows[::-1]:
         print(f"#{r[0]} | {utc_text_to_et(r[1])} | 工号 {r[2]} {r[3]} | {r[4]} | {r[5]} 个任务 {r[6]} 个运单"
               f"{'（运单只存了最新的任务）' if r[7] else ''} | by {r[8] or '-'}")
