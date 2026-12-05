@@ -466,8 +466,7 @@ class FleetService:
             self.audit.log(event="dms_error", detail=str(e), **base)
             return Outcome(ESCALATE, "DMS 调用失败，已转人工处理。", str(e)), None
         if plan.kind in ("transfer", "remove_post"):                 # he loses a 车队 / 岗位: copy his tasks, warn on the card
-            plan = replace(plan, task_line=self._task_line(ctx, detail, "转车队" if plan.kind == "transfer" else "移除岗位",
-                                                           f"{group.name}/{post[1]} {plan.kind}", base))
+            plan = replace(plan, task_line=self._task_line(detail, "转车队" if plan.kind == "transfer" else "移除岗位"))
         self.audit.log(event="prepared", target_user_no=staff.user_no,
                        detail=f"{group.name}/{post[1]} {plan.kind}", **base)
         return Outcome(CONFIRM, f"{group.name} · {post[1]}"), plan
@@ -684,17 +683,11 @@ class FleetService:
                 log.exception("supplier lookup failed")
         return SwapPlan(staff, new, old, posts, tuple(rest), phone, old_sup, new_sup), None
 
-    def _task_line(self, ctx: Ctx, detail: dict, what: str, label: str, base: dict) -> str:
-        """The confirm card's task warning; the tasks are copied while it is built (see TaskBackup.preview)."""
+    def _task_line(self, detail: dict, what: str) -> str:
+        """The confirm card's task warning (a count only; the copy is made when the requester confirms)."""
         if not self.tasks:
             return ""
-        line, n_tasks, n_way, ok = self.tasks.preview(FEATURE, ctx.requester, detail, label, what)
-        if not ok:
-            self.audit.log(event="task_backup_failed", target_user_no=str(detail.get("userNo", "")), detail="at confirm card", **base)
-        elif n_tasks:
-            self.audit.log(event="task_backup", target_user_no=str(detail.get("userNo", "")),
-                           detail=f"at confirm card tasks={n_tasks} waybills={n_way}", **base)
-        return line
+        return self.tasks.preview(what, int(detail.get("userId") or 0))[0]
 
     def _post_names(self, g: Group, pids) -> list[str]:
         try:
@@ -772,7 +765,7 @@ class FleetService:
             log.exception("DMS error")
             self.audit.log(event="dms_error", detail=str(e), **base)
             return Outcome(ESCALATE, "DMS 调用失败，已转人工处理。", str(e)), None
-        plan = replace(plan, task_line=self._task_line(ctx, detail, "换车队", f"swap {old.name}->{new.name}", base))
+        plan = replace(plan, task_line=self._task_line(detail, "换车队"))
         self.audit.log(event="prepared", target_user_no=staff.user_no, detail=f"swap {old.name}->{new.name}", **base)
         return Outcome(CONFIRM, f"{old.name} → {new.name}"), plan
 

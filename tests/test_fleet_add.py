@@ -916,7 +916,8 @@ def test_swap_card_warns_about_tasks_and_backs_them_up_before_writing(tmp_path):
     assert len(fake.updates) == 1
     n_tasks, n_way, raw = sqlite3.connect(str(tmp_path / "audit.db")).execute("select tasks, waybills, raw from task_backup").fetchone()
     db = sqlite3.connect(str(tmp_path / "b.db"))
-    assert (n_tasks, n_way) == (2, 5) and json.loads(raw)["waybills"]["9002"][1]["waybillNo"] == "W9"
+    from app.core.tasks import decode
+    assert (n_tasks, n_way) == (2, 5) and json.loads(decode(raw))["waybills"]["9002"][1]["waybillNo"] == "W9"
     ev = [r[0] for r in db.execute("select event from audit order by id")]
     assert ev.index("task_backup") < ev.index("attempt") < ev.index("ok")
 
@@ -973,18 +974,16 @@ def test_swap_with_a_misspelt_fleet_offers_look_alike_buttons(tmp_path):
     assert "LDJ-LGT → **LDJ-M88**" in confirm["elements"][0]["text"]["content"]
 
 
-def test_tasks_are_backed_up_when_the_card_is_built_even_if_it_is_cancelled(tmp_path):
+def test_cancelling_the_card_leaves_no_backup_and_the_card_shows_the_count(tmp_path):
     fake = _swap_fake()
     fake.task_rows, fake.task_waybills = TASKS, WAYBILLS
     b, lark = _bot(tmp_path, fake)
     b._handle(CTX, "@_user_1 换车队 7725550001 LDJ-M88")
     card = lark.sent[-1][1]
-    assert "2 个派送任务" in card["elements"][0]["text"]["content"] and "已经把任务和运单完整备份" in card["elements"][0]["text"]["content"]
-    rows = sqlite3.connect(str(tmp_path / "audit.db")).execute("select tasks, waybills, label from task_backup").fetchall()
-    assert len(rows) == 1 and rows[0][:2] == (2, 5) and rows[0][2].startswith("[确认卡]")     # saved before anyone clicked
-    cancel = card["elements"][1]["actions"][1]["value"]
-    b.on_card(_click(cancel))
-    assert fake.updates == []                                                              # cancelled: nothing written, backup stays
+    assert "2 个派送任务" in card["elements"][0]["text"]["content"] and "5 个运单" in card["elements"][0]["text"]["content"]
+    assert sqlite3.connect(str(tmp_path / "audit.db")).execute("select count(*) from task_backup").fetchone()[0] == 0
+    b.on_card(_click(card["elements"][1]["actions"][1]["value"]))                       # 取消
+    assert fake.updates == [] and sqlite3.connect(str(tmp_path / "audit.db")).execute("select count(*) from task_backup").fetchone()[0] == 0
 
 
 def test_removing_a_post_warns_about_tasks_too(tmp_path):

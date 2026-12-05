@@ -15,18 +15,18 @@ from .core.undo import UndoStore
 from .timeutil import utc_text_to_et
 
 
-def _filters(opts: dict, name_col: str) -> tuple[list[str], list]:
+def _filters(opts: dict, name_col: str, phone_col: str = "raw") -> tuple[list[str], list]:
     """--phone (digits, any formatting; the full number or its last digits), --name (part of the name, any case),
     --user-no (DMS 员工编号). External drivers are normally found by phone or name."""
     import re
     where, params = [], []
     if opts.get("phone"):
         digits = re.sub(r"\D", "", opts["phone"])
-        where.append("raw LIKE ?")
+        where.append(f"{phone_col} LIKE ?")
         params.append(f"%{digits}%")
     if opts.get("name"):
-        where.append(f"(raw LIKE ? OR {name_col} LIKE ?)")
-        params += [f"%{opts['name']}%", f"%{opts['name']}%"]
+        where.append(f"({name_col} LIKE ?)" if phone_col != "raw" else f"(raw LIKE ? OR {name_col} LIKE ?)")
+        params += [f"%{opts['name']}%"] * (1 if phone_col != "raw" else 2)
     if opts.get("user-no"):
         where.append("user_no = ?")
         params.append(opts["user-no"])
@@ -62,10 +62,10 @@ def tasks_main(argv: list[str]) -> None:
     import re
     opts = {a[2:].split("=", 1)[0]: a.split("=", 1)[1] for a in argv[1:] if a.startswith("--") and "=" in a}
     path = opts.get("db") or os.getenv("AUDIT_DB_PATH", "audit.db")
-    from .core.tasks import TaskBackup
+    from .core.tasks import TaskBackup, decode
     TaskBackup(None, path)
     conn = sqlite3.connect(path)
-    where, params = _filters(opts, "user_name")
+    where, params = _filters(opts, "user_name", "user_phone")
     rows = conn.execute("SELECT id, ts, user_no, user_name, label, tasks, waybills, truncated, requester, raw FROM task_backup"
                         + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY id DESC LIMIT 100", params).fetchall()
     if not rows:
@@ -79,7 +79,7 @@ def tasks_main(argv: list[str]) -> None:
             os.makedirs(opts["export"], exist_ok=True)
             name = re.sub(r"[^\w.-]+", "_", f"{r[3]}_{r[2]}_{r[1]}") + ".json"          # 姓名_员工编号_时间
             with open(os.path.join(opts["export"], name), "w", encoding="utf-8") as f:
-                f.write(r[9])
+                f.write(decode(r[9]))
             os.chmod(os.path.join(opts["export"], name), 0o600)
 
 
