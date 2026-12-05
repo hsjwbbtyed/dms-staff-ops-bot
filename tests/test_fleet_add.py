@@ -995,3 +995,17 @@ def test_removing_a_post_warns_about_tasks_too(tmp_path):
     out, plan = s.prepare("7725550001", ("LDJ-M88", "Driver"), CTX, remove=True)
     if out.kind == CONFIRM:
         assert "2 个派送任务" in plan.task_line
+
+
+def test_a_driver_without_tasks_still_gets_a_backup_row_and_audit_event(tmp_path):
+    fake = _swap_fake()                                   # no tasks at all
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 换车队 7725550001 LDJ-M88")
+    card = lark.sent[-1][1]
+    assert "派送任务" not in card["elements"][0]["text"]["content"]
+    b.on_card(_click(card["elements"][1]["actions"][0]["value"]))
+    b._pool.shutdown(wait=True)
+    assert len(fake.updates) == 1
+    assert sqlite3.connect(str(tmp_path / "audit.db")).execute("select tasks, waybills from task_backup").fetchall() == [(0, 0)]
+    rows = sqlite3.connect(str(tmp_path / "b.db")).execute("select detail from audit where event='task_backup'").fetchall()
+    assert rows == [("tasks=0 waybills=0",)]
