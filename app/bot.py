@@ -294,6 +294,10 @@ class StaffOpsBot:
         who = dict(feature=RESET, requester=ctx.requester, chat_id=ctx.chat_id, message_id=ctx.message_id)
         if not self.cfg.owner_open_id:
             return self.lark.reply(ctx.message_id, denied)
+        r0 = route(text)
+        if r0 and r0.feature == RESET and r0.phone and not r0.email and r0.kind_hint != INTERNAL:
+            self.audit.log(event="need_email", detail="reset asked without a mailbox: not forwarded", **who)   # the asker can fix it at once
+            return self.lark.reply(ctx.message_id, RESET_NEED_EMAIL)
         if not self.limiter.allow(ctx.requester):
             self.audit.log(event="rate_limited", **who)
             return self.lark.reply(ctx.message_id, "操作过于频繁，请稍后再试。")

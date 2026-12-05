@@ -287,9 +287,24 @@ def test_forwarded_reset_cancel_by_owner_tells_the_asker_and_changes_nothing(tmp
     assert any("这次没有执行" in (c.get("text") or "") for _t, c in lark.sent)
 
 
-def test_forwarded_reset_without_a_mailbox_falls_back_to_the_text_note(tmp_path):
+def test_reset_without_a_mailbox_from_an_outsider_asks_the_asker_and_does_not_bother_the_owner(tmp_path):
     b, lark = make(tmp_path, FakeDms())
     b.on_chat_added(added())
     lark.owner.clear()
     say(b, "@_user_1 重置 7725550001", sender=STRANGER, mid="om_f3")
-    assert lark.owner_cards == [] and "没能直接生成确认卡" in lark.owner[-1] and "邮箱" in lark.owner[-1]
+    assert lark.owner == [] and "必须在指令里写收新密码的邮箱" in lark.replies[-1]
+
+
+def test_reset_form_has_a_required_mailbox_field_and_an_outsider_submit_reaches_the_owner_as_a_card(tmp_path):
+    from app.router import MENU_FORMS
+    names = [f[0] for f in MENU_FORMS["reset"][1]]
+    assert names == ["phone", "email"] and "reset" not in {k for k in __import__("app.router", fromlist=["OPTIONAL_FIELDS"]).OPTIONAL_FIELDS}
+    b, lark = make(tmp_path, FakeDms())
+    b.on_chat_added(added())
+    lark.owner.clear()
+    v = {"act": "menu_form", "requester": STRANGER, "key": "reset", "private": False}
+    click = NS(event=NS(action=NS(value=v, form_value={"phone": "7725550001", "email": "me@gmail.com"}),
+                        operator=NS(open_id=STRANGER), context=NS(open_chat_id="oc_x", open_message_id="cardM")))
+    assert "已提交" in b.on_card(click).toast.content
+    b._pool.shutdown(wait=True)
+    assert len(lark.owner_cards) == 1 and "me@gmail.com" in json.dumps(lark.owner_cards[0], ensure_ascii=False)
