@@ -39,6 +39,7 @@ FEATURE = "fleet_add"
 KIND = {2: "车队", 3: "站点"}
 
 USAGE_REMOVE = "格式：移除 <手机号> <组织或车队> <岗位>（一次一个，顺序不限），如：移除 7725550001 LDJ-M88 DSP Driver Lead"
+MAX_SUGGEST = 8                     # near-match fleet names offered as buttons
 USAGE_SWAP = "格式：换车队 <手机号> <新车队>（顺序不限，原车队自动识别；他挂着多个车队时把要换掉的也写上），如：换车队 7725550001 LDJ-M88"
 USAGE = "格式：添加 <手机号> <组织或车队> <岗位>（顺序不限），如：添加 7725550001 LDJ-M88 Driver"
 
@@ -51,6 +52,14 @@ class StaffChoice(Outcome):
     """Several ACTIVE employees carry this phone number: `options` are Staff records (name/phone from the detail record);
     the bot shows one button each and re-runs the command for the one tapped (PICK)."""
     options: tuple = ()
+
+
+@dataclass(frozen=True)
+class FleetSuggest(Outcome):
+    """The typed 车队 name matches nothing: `options` = names that look like it, `word` = what was typed. The bot shows one
+    button per name; a tap re-runs the command with that name instead of the typed word."""
+    options: tuple = ()
+    word: str = ""
 
 
 @dataclass(frozen=True)
@@ -178,6 +187,21 @@ class FleetService:
                     target_kind="external", dry_run=dry, **kw)
 
     # ------------------------------------------------------------------ resolving
+    @staticmethod
+    def _near_names(lists: list[list[str]], groups: list[Group], by_name: dict) -> list[str]:
+        """Names that look like what was typed (contains it, shares a part of TPA-TGD, or a letter or two off)."""
+        near: list[str] = []
+        for w in (w for ws in lists for w in ws):
+            if len(w) >= 3:
+                near += [g.name for g in groups if _norm(w) in _norm(g.name)]
+            if "-" in w:                                      # TPA-TGD: nothing by that name, show TPA-* / *-TGD
+                parts = [x for x in w.split("-") if len(x) >= 3]
+                near += [g.name for g in groups if any(_norm(x) in _norm(g.name) for x in parts)][:6]
+            if len(w) >= 4:                                   # a typo: one or two letters off
+                close = difflib.get_close_matches(_norm(w), list(by_name), n=3, cutoff=0.8)
+                near = [by_name[c].name for c in close] + near
+        return list(dict.fromkeys(near))
+
     def _lookup_group(self, lists: list[list[str]]) -> tuple[Group | None, tuple[int, int] | None, Outcome | None]:
         """The one word, in any of the given word lists, that names an organisation -> (group, (list, word) position)."""
         groups = self.dms.list_groups()
@@ -191,16 +215,7 @@ class FleetService:
             names = "、".join(lists[li][wi] for li, wi in pos)
             return None, None, Outcome(INVALID, f"同时匹配到多个组织（{names}），请只写一个组织名。")
         if not pos:
-            near = []
-            for w in (w for ws in lists for w in ws):
-                if len(w) >= 3:
-                    near += [g.name for g in groups if _norm(w) in _norm(g.name)]
-                if "-" in w:                                      # TPA-TGD: nothing by that name, show TPA-* / *-TGD
-                    parts = [x for x in w.split("-") if len(x) >= 3]
-                    near += [g.name for g in groups if any(_norm(x) in _norm(g.name) for x in parts)][:6]
-                if len(w) >= 4:                                   # a typo: one or two letters off
-                    close = difflib.get_close_matches(_norm(w), list(by_name), n=3, cutoff=0.8)
-                    near = [by_name[c].name for c in close] + near
+            near = self._near_names(lists, groups, by_name)
             hint = f" 你是不是想写：{'、'.join(dict.fromkeys(near[:6]))}？" if near else ""
             code = next((w for ws in lists for w in ws if "-" in w), "")
             what = f"组织/车队「{code}」" if code else "组织/车队名（如 LDJ-M88）"
@@ -692,6 +707,12 @@ class FleetService:
             if not found:
                 _g, _pos, bad = self._lookup_group([list(words)])
                 self.audit.log(event="not_found", detail=f"swap words={' '.join(words)[:60]}", **base)
+                if bad and bad.kind == NOTFOUND:
+                    fleets = {g.name for g in groups if g.type == 2}
+                    near = [n for n in self._near_names([list(words)], groups, by_name) if n in fleets][:MAX_SUGGEST]
+                    if near:
+                        return FleetSuggest(NOTFOUND, bad.text, options=tuple(near), word=words[0] if len(words) == 1 else
+                                            next((w for w in words if "-" in w), words[0])), None
                 return bad or Outcome(NOTFOUND, USAGE_SWAP), None
             if left or len(found) > 2:
                 return Outcome(INVALID, f"没看懂「{' '.join(left) or '、'.join(g.name for g in found)}」。{USAGE_SWAP}"), None

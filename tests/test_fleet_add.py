@@ -954,3 +954,20 @@ def test_bare_swap_command_opens_the_swap_form_and_respects_access(tmp_path):
     b2, lark2 = _bot(tmp_path, FakeFleetDms(), allowed=["ou_ok"])
     b2._handle(CTX, "@_user_1 转车队")                                          # not on the allowed list: no form
     assert not any(t == "interactive" for t, _ in lark2.sent)
+
+
+def test_swap_with_a_misspelt_fleet_offers_look_alike_buttons(tmp_path):
+    fake = _swap_fake()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 换车队 7725550001 LDJ-M8")
+    (msg_type, card), = lark.sent
+    assert msg_type == "interactive" and lark.replies == [] and fake.updates == []
+    buttons = card["elements"][1]["actions"]
+    assert "LDJ-M88" in [x["text"]["content"] for x in buttons]
+    pick = next(x for x in buttons if x["text"]["content"] == "LDJ-M88")["value"]
+    assert b.on_card(_click(pick, who="ou_evil")).toast.content.startswith("只有发起人")
+    b.on_card(_click(pick))
+    b._pool.shutdown(wait=True)
+    assert fake.updates == []                                     # the tap only reaches the confirm card
+    confirm = lark.sent[-1][1]
+    assert "LDJ-LGT → **LDJ-M88**" in confirm["elements"][0]["text"]["content"]

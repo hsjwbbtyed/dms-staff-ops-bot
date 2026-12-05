@@ -29,7 +29,7 @@ from .features.change_phone import ChangePhoneService
 from .features.create_staff import CreateService
 from .features.create_staff import confirm_card as create_card
 from .features.reset_pwd import RESET_NEED_EMAIL, ResetService, choice_card, confirm_card
-from .features.fleet_add import FleetService, PICK, StaffChoice, SwapChoice
+from .features.fleet_add import FleetService, PICK, StaffChoice, SwapChoice, FleetSuggest
 from .features.fleet_add import confirm_card as fleet_card
 from .features.fleet_add import confirm_card_multi as fleet_multi_card
 from .core.tasks import TaskBackup
@@ -963,6 +963,28 @@ class StaffOpsBot:
                 "header": {"title": {"tag": "plain_text", "content": "有多个同号员工，处理哪一个？"}, "template": "blue"},
                 "elements": els}
 
+    def _fleet_suggest_card(self, out: FleetSuggest, ctx: Ctx) -> dict:
+        """The typed 车队 name matches nothing: one button per look-alike. A tap re-runs the command with that name
+        (act staff_pick); the confirm card still follows, nothing changes on the tap."""
+        base = _CUR_TEXT.get()
+        els = [{"tag": "div", "text": {"tag": "lark_md", "content":
+                f"**没有找到车队「{out.word}」。你是不是想选：**\n点选后会接着做你刚才的指令（还会弹确认卡）："}}]
+        buttons = []
+        for name in out.options:
+            nonce = uuid.uuid4().hex
+            text = re.sub(re.escape(out.word), lambda _m, n=name: n, base, count=1, flags=re.I) if re.search(
+                re.escape(out.word), base, re.I) else f"{base} {name}"
+            with self._lock:
+                self._picks[nonce] = text
+                while len(self._picks) > 200:
+                    self._picks.pop(next(iter(self._picks)))
+            buttons.append({"tag": "button", "type": "primary", "text": {"tag": "plain_text", "content": name},
+                            "value": {"act": "staff_pick", "requester": ctx.requester, "uid": "", "nonce": nonce,
+                                      "private": ctx.private, "ts": int(time.time())}})
+        els.append({"tag": "action", "actions": buttons})
+        return {"config": {"wide_screen_mode": True},
+                "header": {"title": {"tag": "plain_text", "content": "选一个车队"}, "template": "orange"}, "elements": els}
+
     def _swap_pick_card(self, out: SwapChoice, ctx: Ctx) -> dict:
         """He holds several fleets: one button per fleet to replace. A tap re-runs the command with that fleet's name
         added (act staff_pick), which then shows the normal confirm card; the tap itself changes nothing."""
@@ -1030,6 +1052,8 @@ class StaffOpsBot:
 
     def _deliver(self, out: Outcome, ctx: Ctx, r: Route | None, *, phone: str = "", what: str = "") -> None:
         """Reply to the requester; react on success; DM the owner on anomalies."""
+        if isinstance(out, FleetSuggest) and out.options and _CUR_TEXT.get():
+            return self._send_card(ctx, self._fleet_suggest_card(out, ctx))
         if isinstance(out, SwapChoice) and out.options and _CUR_TEXT.get():
             return self._send_card(ctx, self._swap_pick_card(out, ctx))
         if isinstance(out, StaffChoice) and out.options and _CUR_TEXT.get():
