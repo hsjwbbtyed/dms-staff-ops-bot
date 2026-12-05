@@ -655,6 +655,9 @@ class FleetService:
             else:
                 new = found[0]
                 olds = [g for g in holds if g.group_id != new.group_id]
+                if not olds and any(g.group_id == new.group_id for g in holds):
+                    self.audit.log(event="noop", target_user_no=staff.user_no, detail=f"swap: already in {new.name}", **base)
+                    return Outcome(NOOP, f"{who} 现在就在 {new.name} 里（没有挂在别的车队），不用换。"), None
                 if not olds:
                     return Outcome(INVALID, f"{who} 现在不在任何别的车队里，没有可以换的。要加入 {new.name} 请用：添加 <手机号> {new.name} <岗位>。"), None
                 if len(olds) > 1:

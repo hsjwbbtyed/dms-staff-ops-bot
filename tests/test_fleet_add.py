@@ -827,3 +827,11 @@ def test_unhandled_error_tells_the_owner_what_happened(tmp_path):
     note = lark.owner[-1]
     assert "KeyError" in note and "fleet_add.py" not in note.split("位置")[0] and "指令：" in note
     assert "KeyError" in lark.replies[-1]
+
+
+def test_swap_to_the_fleet_he_is_already_in_says_so(tmp_path):
+    fake = FakeFleetDms(groups=[{"groupId": 158, "postList": [266]}], suppliers=True)
+    s, db = svc(tmp_path, fake)
+    out, plan = s.prepare_swap("7725550001", ("LDJ-M88",), CTX)
+    assert out.kind == NOOP and plan is None and "现在就在 LDJ-M88 里" in out.text and "不在任何别的车队" not in out.text
+    assert fake.updates == [] and "noop" in events(db)
