@@ -101,7 +101,8 @@ class StaffOpsBot:
         self._pool = ThreadPoolExecutor(max_workers=8)
         self._slow_pool = ThreadPoolExecutor(max_workers=2)   # slow DMS fan-out (the create form) never blocks normal messages
         self._seen: set[str] = set()        # Lark may redeliver events
-        self._owner_dms: set[str] = set()   # chat ids of the owner's private chat with the bot
+        self._group_ids: set[str] = set()   # groups seen in the bot's group list (so a click there is never taken for the owner's DM)
+        self._owner_dms: set[str] = self.chats.owner_dms()   # chat ids of the owner's private chat with the bot (kept in the db: survives restarts)
         self._undo_ids: dict[str, str] = {}   # 撤回加权限 card nonce -> menu ids that add created (kept apart from _picks)
         self._picks: dict[str, str] = {}    # pick-card nonce -> the command text to re-run for the person tapped
         self._done: set[str] = set()        # card clicks already executed
@@ -144,6 +145,8 @@ class StaffOpsBot:
             self._seen.add(msg.message_id)
         sender = data.event.sender.sender_id.open_id
         if msg.chat_type != "group" and self.cfg.owner_open_id and sender.lower() == self.cfg.owner_open_id.lower():
+            if msg.chat_id not in self._owner_dms:
+                self.chats.add_owner_dm(msg.chat_id)
             self._owner_dms.add(msg.chat_id)                 # the owner's own DM with the bot (card clicks there carry this chat_id)
         self.sentlog.record_inbound(msg.message_id, sender)
         self._pool.submit(self._handle, Ctx(sender, msg.chat_id, msg.message_id, private=msg.chat_type != "group",
@@ -620,6 +623,29 @@ class StaffOpsBot:
         """A group the bot is in, when AUTO_WHITELIST_GROUPS is on."""
         return self.cfg.auto_open_groups and self.chats.is_open(chat_id)
 
+    def _is_owner_dm(self, chat_id: str) -> bool:
+        """A card click carries only a chat id. After a restart the owner's private chat is not known yet (it is learned from
+        a message), so a chat that is NOT one of the groups the bot is in is taken to be the owner's DM and remembered.
+        Only used for the owner; a failed or empty group list proves nothing, so it answers no."""
+        if chat_id in self._owner_dms:
+            return True
+        if chat_id in self._group_ids:
+            return False
+        try:
+            groups = self.lark.group_chats()
+        except Exception:  # noqa: BLE001
+            log.exception("could not list the bot's groups")
+            return False
+        if not groups:
+            return False
+        self._group_ids |= set(groups)
+        if chat_id in groups:
+            return False
+        self.chats.add_owner_dm(chat_id)
+        self._owner_dms.add(chat_id)
+        log.info("learned the owner's private chat by elimination")
+        return True
+
     def _access(self, fcfg, chat_id: str, open_id: str, key: str = "") -> str | None:
         if key == "reset" and not self._sender_allowed(open_id) and self._reset_person(open_id):
             return None                                            # RESET_ALLOWED_EMPLOYEE_NOS: 重置密码 only, anywhere
@@ -627,6 +653,11 @@ class StaffOpsBot:
             if fcfg.allowed_open_ids and open_id not in fcfg.allowed_open_ids:     # the owner's private chat: no group whitelist needed
                 return "你没有使用该功能的权限。"
             return None
+        if (open_id.lower() == self.cfg.owner_open_id.lower() and self.cfg.owner_open_id and chat_id not in fcfg.allowed_chat_ids
+                and not self._chat_open(chat_id) and self._is_owner_dm(chat_id)):
+            if fcfg.allowed_open_ids and open_id not in fcfg.allowed_open_ids:
+                return "你没有使用该功能的权限。"
+            return None                                            # the owner's private chat, found by elimination (see _is_owner_dm)
         if self._sender_allowed(open_id):                          # the owner / BOT_ALLOWED_OPEN_IDS
             if self._chat_open(chat_id):                           # a group the bot was pulled into: whitelisted for them
                 if fcfg.allowed_open_ids and open_id not in fcfg.allowed_open_ids:

@@ -605,3 +605,19 @@ def test_result_menus_are_grouped_by_parent_for_the_card():
                              "运力规划/运输管理/出发到达管理/查看", "运力规划/运输管理/出发到达管理/导出", "服务质量/问题件管理/问题件查询"]))
     assert got["运力规划/运输管理/出发到达管理"] == ["查看", "导出"] and got["服务质量/问题件管理"] == ["问题件查询"]
     assert "运力规划/运输管理" not in got and "运力规划" not in got          # containers are not listed on their own
+
+
+def test_owner_dm_is_remembered_across_restarts_and_found_by_elimination(tmp_path):
+    cfg = Config(fleet=FeatureCfg(True, False, [], []), owner_open_id="ou_own", bot_allowed_open_ids=["ou_own", "ou_it"])
+    db = str(tmp_path / "r.db")
+    lark = FakeLark()
+    lark._groups = {"oc_group": "G"}
+    b = StaffOpsBot(cfg, FakeMenuDms().client(), Audit(db), lark)
+    # right after a restart, a click in the owner's DM (a chat that is not one of the bot's groups) is allowed
+    assert b._access(cfg.fleet, "oc_dm", "ou_own", "fleet") is None
+    assert b._access(cfg.fleet, "oc_dm", "ou_it", "fleet")                         # someone else: still denied
+    assert b._access(cfg.fleet, "oc_group", "ou_own", "fleet")                     # a group stays whitelist-only, even for the owner
+    # ... and a new process knows it without asking Lark again
+    lark2 = FakeLark()
+    b2 = StaffOpsBot(cfg, FakeMenuDms().client(), Audit(db), lark2)
+    assert "oc_dm" in b2._owner_dms and b2._access(cfg.fleet, "oc_dm", "ou_own", "fleet") is None

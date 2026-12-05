@@ -18,7 +18,20 @@ class ChatRegistry:
         self._lock = threading.Lock()
         self._conn.execute("CREATE TABLE IF NOT EXISTS open_chats "
                            "(chat_id TEXT PRIMARY KEY, name TEXT, active INTEGER NOT NULL, changed_at TEXT)")
+        self._conn.execute("CREATE TABLE IF NOT EXISTS owner_dms (chat_id TEXT PRIMARY KEY)")
         self._conn.commit()
+
+    def owner_dms(self) -> set[str]:
+        """Chat ids of the owner's private chat with the bot, remembered across restarts."""
+        with self._lock:
+            return {r[0] for r in self._conn.execute("SELECT chat_id FROM owner_dms")}
+
+    def add_owner_dm(self, chat_id: str) -> None:
+        if not chat_id:
+            return
+        with self._lock:
+            self._conn.execute("INSERT OR IGNORE INTO owner_dms (chat_id) VALUES (?)", (chat_id,))
+            self._conn.commit()
 
     def _set(self, chat_id: str, name: str, active: bool) -> bool:
         """True if this changed anything."""
