@@ -29,7 +29,7 @@ from dataclasses import dataclass, replace
 
 from ..core.audit import Audit
 from ..core.card import with_cancel
-from ..core.dms import ACTIVE, STATUS_NAME, DmsAuthError, DmsClient, DmsError, Group, Staff, same_phone
+from ..core.dms import per_user, ACTIVE, STATUS_NAME, DmsAuthError, DmsClient, DmsError, Group, Staff, same_phone
 from ..core.outcome import (CONFIRM, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, TOKEN_HELP, Ctx,
                             Outcome)
 from ..core.security import validate_phone
@@ -542,6 +542,7 @@ class FleetService:
                        detail=f"{group.name} +{[n for _, n in plan.adds]} -{[n for _, n in plan.removes]}", **base)
         return Outcome(CONFIRM, f"{group.name} · {_describe_multi(plan)}"), plan
 
+    @per_user
     def execute_multi(self, user_id_str: str, group_id: int, add_ids: list[int], rm_ids: list[int], phone: str,
                       dry: bool, ctx: Ctx) -> Outcome:
         dry = dry or self.dry_run
@@ -693,6 +694,7 @@ class FleetService:
         self.audit.log(event="prepared", target_user_no=staff.user_no, detail=f"swap {old.name}->{new.name}", **base)
         return Outcome(CONFIRM, f"{old.name} → {new.name}"), plan
 
+    @per_user
     def execute_swap(self, user_id_str: str, new_gid: int, old_gid: int, pids: list[int], phone: str, dry: bool,
                      ctx: Ctx) -> Outcome:
         dry = dry or self.dry_run
@@ -777,6 +779,7 @@ class FleetService:
             return "（读取失败，请到 DMS 页面查看）"
 
     # ------------------------------------------------------------------ step 2
+    @per_user
     def execute(self, user_id_str: str, group_id: int, post_id: int, phone: str, dry: bool, ctx: Ctx,
                 remove: bool = False, drop: tuple[int, ...] = ()) -> Outcome:
         dry = dry or self.dry_run

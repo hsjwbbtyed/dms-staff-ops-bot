@@ -290,6 +290,18 @@ def build_update_payload(detail: dict, status: str, group_dtos: list[dict] | Non
     }
 
 
+def per_user(fn):
+    """Run a service's execute step for one employee at a time (first argument = that employee's id string): two
+    confirmed cards for the same person must not both read the old record and overwrite each other."""
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(self, user_id_str, *a, **k):
+        with self.dms._user_lock(str(user_id_str)):
+            return fn(self, user_id_str, *a, **k)
+    return wrapper
+
+
 class DmsClient:
     def __init__(self, base_url: str, auth_tag: str, tokens: TokenProvider,
                  transport: httpx.BaseTransport | None = None, rate_limit_wait_s: float = 30,
@@ -627,6 +639,10 @@ class DmsClient:
     def _menu_lock(self, user_id_str: str) -> threading.Lock:
         with self._cache_lock:
             return self._menu_locks.setdefault(user_id_str, threading.Lock())
+
+    def _user_lock(self, user_id_str: str) -> threading.Lock:
+        with self._cache_lock:
+            return self._menu_locks.setdefault("u:" + user_id_str, threading.Lock())
 
     def unbind_menus(self, user_id: int, user_id_str: str, drop: set[int], ancestors: list[int]) -> int:
         """Remove menus `drop` (a node and its sub-menus); then, like the page, also drop each of `ancestors` (nearest

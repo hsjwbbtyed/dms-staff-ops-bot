@@ -197,3 +197,21 @@ def test_attempt_audit_records_the_menu_list_before_the_write(tmp_path):
     s.execute(None, 4, 16790, False, CTX, ("7725550001",))
     (d,) = sqlite3.connect(db).execute("select detail from audit where event='attempt'").fetchone()
     assert "before=[5000]" in d
+
+
+def test_grant_refuses_when_the_list_changed_since_the_card(tmp_path):
+    fake = FakeMenuDms()
+    s, _ = svc(tmp_path, fake)
+    out = s.execute(14, 4, 16790, False, CTX, expect=3)
+    assert out.kind == INVALID and "名单在你发起之后变了" in out.text and fake.binds == []
+
+
+def test_a_bare_undo_long_after_the_add_is_not_offered(tmp_path):
+    fake = FakeMenuDms()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(PRIV, "@_user_1 加权限 7725550001 站点签入")
+    b._do_grant("oc_1", "card1", "ou_1", lark.sent[-1][1]["elements"][1]["actions"][0]["value"])
+    b.undo_store._conn.execute("update undo set ts='2000-01-01 00:00:00' where state='noundo'")
+    lark.sent.clear()
+    b._handle(Ctx("ou_1", "oc_1", "om_13", private=True), "@_user_1 撤回")
+    assert lark.sent == [] and "不能撤回" in lark.replies[-1]

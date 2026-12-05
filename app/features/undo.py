@@ -11,7 +11,7 @@ import time
 
 from ..core.audit import Audit
 from ..core.card import with_cancel
-from ..core.dms import STATUS_NAME, DmsAuthError, DmsClient, DmsError, same_phone
+from ..core.dms import per_user, STATUS_NAME, DmsAuthError, DmsClient, DmsError, same_phone
 from ..core.outcome import CONFIRM, DENIED, DONE, ESCALATE, INVALID, NOOP, NOTFOUND, Ctx, Outcome
 from ..core.security import validate_phone
 from ..core.undo import Entry, UndoStore, same_state, state_of
@@ -119,6 +119,7 @@ class UndoService:
             return Outcome(ESCALATE, "撤回准备失败，已转人工处理。", repr(e)), None
 
     # ------------------------------------------------------------------ step 2
+    @per_user
     def execute(self, uid: str, entry_id: int, ctx: Ctx) -> Outcome:
         base = self._base(ctx)
         user_no = ""

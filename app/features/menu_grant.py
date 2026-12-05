@@ -519,7 +519,8 @@ class MenuGrantService:
 
     # ------------------------------------------------------------------ step 2
     def execute(self, group_id: int | None, system_type: int, menu_id: int, dry: bool, ctx: Ctx,
-                phones: tuple[str, ...] = (), remove: bool = False, only: dict | None = None) -> Outcome:
+                phones: tuple[str, ...] = (), remove: bool = False, only: dict | None = None,
+                expect: int | None = None) -> Outcome:
         """only (撤回 of a 加权限): user_id_str -> the menu ids that add really created for that person; with it, remove
         takes away exactly those (never a sub-menu the person had before)."""
         dry = dry or self.dry_run
@@ -542,6 +543,10 @@ class MenuGrantService:
             return Outcome(ESCALATE, "DMS 调用失败，已转人工处理。", str(e))
         t = plan.target
         label = _label(t)
+        if expect is not None and len(plan.single) != expect:        # the list changed between the card and the click
+            self.audit.log(event="list_changed", detail=f"card showed {expect}, now {len(plan.single)}", **base)
+            return Outcome(INVALID, f"名单在你发起之后变了（卡片上是 {expect} 人，现在是 {len(plan.single)} 人），"
+                                    "为安全起见没有执行，请重新发起。")
         if len(plan.single) > MAX_TARGETS:
             return Outcome(INVALID, f"单站点临时工 {len(plan.single)} 人，超过一次最多 {MAX_TARGETS} 人，已取消。")
         detail = f"{'REMOVE ' if remove else ''}{t.group.name if t.group else 'phones'}/{t.system_label}/{t.menu_path} ({len(t.entries)} menus)"
@@ -705,7 +710,8 @@ def _confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str, phones: tuple[str
                     "text": {"tag": "plain_text", "content": f"确认（{len(plan.single)} 人）"},
                     "value": {"act": "grant", "requester": ctx.requester,
                               "gid": t.group.group_id if t.group else None, "phones": list(phones),
-                              "st": t.system_type, "mid": t.menu_id, "dry": dry, "nonce": nonce, "rm": remove}}]}]}
+                              "st": t.system_type, "mid": t.menu_id, "dry": dry, "nonce": nonce, "rm": remove,
+                              "n": len(plan.single)}}]}]}
 
 
 def confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str, phones: tuple[str, ...] = (), remove: bool = False) -> dict:

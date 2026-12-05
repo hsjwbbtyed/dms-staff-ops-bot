@@ -109,15 +109,17 @@ class Lark:
         if not resp.success():
             log.error("reaction failed: %s %s", resp.code, resp.msg)
 
-    def send(self, receive_id: str, msg_type: str, content: dict, id_type: str = "chat_id", reply_to: str = "") -> None:
+    def send(self, receive_id: str, msg_type: str, content: dict, id_type: str = "chat_id", reply_to: str = "") -> bool:
+        """True when Lark accepted the message (callers that promise something to a person check it)."""
         req = (CreateMessageRequest.builder().receive_id_type(id_type)
                .request_body(CreateMessageRequestBody.builder().receive_id(receive_id)
                              .msg_type(msg_type).content(json.dumps(content)).build()).build())
         resp = self.client.im.v1.message.create(req)
         if not resp.success():
             log.error("send failed: %s %s", resp.code, resp.msg)
-        else:
-            self._note(resp, reply_to=reply_to, chat_id=receive_id if id_type == "chat_id" else "")
+            return False
+        self._note(resp, reply_to=reply_to, chat_id=receive_id if id_type == "chat_id" else "")
+        return True
 
     _TTL_S = 3600
 
@@ -172,11 +174,11 @@ class Lark:
         return (f"发起人：{self.user_name(open_id) or '(读不到姓名)'}（{open_id}）\n"
                 f"来自：{self.chat_label(chat_id)}（{chat_id}）")
 
-    def dm_owner(self, text: str) -> None:
+    def dm_owner(self, text: str) -> bool:
         if not self.cfg.owner_open_id:
             log.error("OWNER_OPEN_ID not set; cannot escalate: %s", text)
-            return
-        self.send(self.cfg.owner_open_id, "text", {"text": text}, id_type="open_id")
+            return False
+        return self.send(self.cfg.owner_open_id, "text", {"text": text}, id_type="open_id")
 
     def profile_email(self, open_id: str) -> str | None:
         """Requester's own Lark profile mailbox (enterprise email first, then email)."""

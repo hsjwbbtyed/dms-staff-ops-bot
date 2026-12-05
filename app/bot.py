@@ -89,6 +89,7 @@ class StaffOpsBot:
         self.limiter = RateLimiter(cfg.rate_limit_count, cfg.rate_limit_window_s)
         self._pool = ThreadPoolExecutor(max_workers=4)
         self._seen: set[str] = set()        # Lark may redeliver events
+        self._undo_ids: dict[str, str] = {}   # 撤回加权限 card nonce -> menu ids that add created (kept apart from _picks)
         self._picks: dict[str, str] = {}    # pick-card nonce -> the command text to re-run for the person tapped
         self._done: set[str] = set()        # card clicks already executed
         self._cancelled: set[str] = set()   # cards the requester cancelled
@@ -162,7 +163,10 @@ class StaffOpsBot:
         on = {k for k, f in (("query", c.query), ("fleet", c.fleet), ("fleet_swap", c.fleet), ("undo", c.fleet), ("grant", c.grant), ("grant_rm", c.grant), ("reset", c.reset),
                              ("status", c.status), ("change_phone", c.change_phone), ("create", c.create)) if f.enabled}
         if open_id and not self._sender_allowed(open_id):          # everyone else sees only what is open to them
-            on &= (set(c.open_features) - IT_ONLY) | (IT_ONLY if self._it_member(open_id) else set())
+            opened = set(c.open_features)
+            if "fleet" in opened:                                   # 换车队 and 撤回 are part of 添加/移除岗位 (same access key)
+                opened |= {"fleet_swap", "undo"}
+            on &= (opened - IT_ONLY) | (IT_ONLY if self._it_member(open_id) else set())
             if self._reset_person(open_id):
                 on |= {"reset"} & {k for k, f in (("reset", c.reset),) if f.enabled}
         return on | {"recall_msg"}
@@ -315,15 +319,19 @@ class StaffOpsBot:
         card, note = self._owner_reset_card(ctx, text, said)
         try:
             if card:                         # the owner only taps 确认 / 取消 in the DM; the asker is told when it is done
-                self.lark.send(self.cfg.owner_open_id, "interactive", card, id_type="open_id")
+                sent = self.lark.send(self.cfg.owner_open_id, "interactive", card, id_type="open_id")
             else:
-                self.lark.dm_owner(f"🔑 有人请求重置密码（对方没有重置权限，机器人没有执行任何操作）\n"
+                sent = self.lark.dm_owner(f"🔑 有人请求重置密码（对方没有重置权限，机器人没有执行任何操作）\n"
                                    f"{self.lark.who(ctx.requester, ctx.chat_id)}\n原话：{said or '（只点了重置按钮，没写内容）'}\n"
                                    + (f"没能直接生成确认卡：{note}\n" if note else "")
                                    + "需要的话你直接在群里用自己的权限发重置指令，或联系对方。")
+            if sent is False:                                      # Lark refused the DM: never tell the asker it was handed over
+                raise RuntimeError("owner DM was not accepted by Lark")
         except Exception:  # noqa: BLE001 - the asker must still get an answer
             log.exception("could not forward the reset request to the owner")
-            return self.lark.reply(ctx.message_id, denied)
+            with self._lock:
+                self.__dict__.get("_fwd_seen", {}).pop((ctx.requester, said), None)      # so that asking again tries again
+            return self.lark.reply(ctx.message_id, denied + "（没能通知到管理员，请直接联系管理员。）")
         self.audit.log(event="forwarded", detail=f"reset request routed to owner: {said[:60]}", **who)
         self.lark.reply(ctx.message_id, "重置密码需要管理员操作。已经把你的请求转给管理员，对方看到会联系你，请稍等；"
                                         "急的话也可以直接找管理员。")
@@ -367,9 +375,10 @@ class StaffOpsBot:
             for btn in el.get("actions") or []:
                 if isinstance(btn.get("value"), dict):
                     btn["value"].update(fwd=origin, qid=ctx.message_id)
+        safe = re.sub(r"[\[\]()<>*_`#~|\\]", " ", said)          # the asker's words must not become markdown / links on the owner's card
         card["elements"].insert(0, {"tag": "div", "text": {"tag": "lark_md", "content":
             f"🔑 **有人请求重置密码**（对方没有重置权限）\n{self.lark.who(ctx.requester, ctx.chat_id)}\n"
-            f"**原话**：{said or '（只点了重置按钮，没写内容）'}\n你点「确认重置」才会执行，点「取消」就什么都不做。"}})
+            f"**原话**：{safe or '（只点了重置按钮，没写内容）'}\n你点「确认重置」才会执行，点「取消」就什么都不做。"}})
         return card, ""
 
     def _menu_features(self, open_id: str) -> set[str]:
@@ -744,6 +753,12 @@ class StaffOpsBot:
         p = last.before if last and last.state == "noundo" and last.feature == "menu_grant" else None
         if not (p and p.get("who") and p.get("mid") and p.get("st") is not None):
             return False
+        try:                                              # a bare 撤回 days later must not take a menu away
+            from datetime import datetime, timezone
+            if (datetime.now(timezone.utc) - datetime.strptime(last.ts, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)).total_seconds() > 2 * 3600:
+                return False
+        except ValueError:
+            return False
         denied = self._access(self.cfg.grant, ctx.chat_id, ctx.requester, "grant")
         if denied or not self.cfg.grant.enabled or not ctx.private:
             self._deliver(Outcome(NOOP, denied or "撤销加菜单权限只能在和机器人的私聊里做。"), ctx, r, what="撤回")
@@ -755,7 +770,9 @@ class StaffOpsBot:
             card = grant_card(plan, ctx, r.dry or self.cfg.grant.dry_run, nonce, phones, True)
             if p.get("ids"):                         # take away exactly what that add created (kept server-side: card values are small)
                 with self._lock:
-                    self._picks[nonce] = json.dumps(p["ids"])
+                    self._undo_ids[nonce] = json.dumps(p["ids"])
+                    while len(self._undo_ids) > 100:
+                        self._undo_ids.pop(next(iter(self._undo_ids)))
                 for el in card["elements"]:
                     for btn in el.get("actions") or []:
                         if isinstance(btn.get("value"), dict) and btn["value"].get("act") == "grant":
@@ -872,7 +889,7 @@ class StaffOpsBot:
         issued = float(value.get("ts") or 0)                 # a card without a timestamp predates this rule: expired
         if self.cfg.card_ttl_s > 0 and time.time() - issued > self.cfg.card_ttl_s:
             return toast("error", f"这张卡片已过期（超过 {max(1, self.cfg.card_ttl_s // 60)} 分钟），请重新发起。")
-        key = f"{card_msg}:{value.get('nonce') if act in ('grant', 'grant_pick', 'staff_pick', 'fleet', 'fleet_rm', 'fleet_multi', 'fleet_swap', 'status', 'undo', 'create') or value.get('nonce') else value['uid']}"
+        key = f"{card_msg}:{value.get('nonce') if act in ('grant', 'grant_pick', 'staff_pick', 'fleet', 'fleet_rm', 'fleet_multi', 'fleet_swap', 'status', 'undo', 'create') or value.get('nonce') else value.get('uid', '')}"
         with self._lock:
             if key in self._cancelled:
                 return toast("info", "这个请求已经取消，没有执行。")
@@ -883,7 +900,7 @@ class StaffOpsBot:
         job = {"grant": self._do_grant, "grant_pick": self._do_grant_pick, "fleet": self._do_fleet, "fleet_rm": self._do_fleet,
                "fleet_multi": self._do_fleet_multi, "fleet_swap": self._do_fleet_swap, "status": self._do_status, "undo": self._do_undo,
                "create": self._do_create, "staff_pick": self._do_staff_pick}.get(act, self._do_reset)
-        self._pool.submit(job, chat_id, card_msg, clicker, value)
+        self._pool.submit(self._guarded, job, chat_id, card_msg, clicker, value)
         return toast("info", "处理中，结果稍后在群里通知。")
 
     def _on_undo_open(self, value: dict, clicker: str, chat_id: str, card_msg: str, toast) -> P2CardActionTriggerResponse:
@@ -910,6 +927,20 @@ class StaffOpsBot:
     _OF = {"reset": ("reset_pwd", "重置密码"), "grant": ("menu_grant", "批量加菜单权限"), "fleet": ("fleet_add", "添加组织/岗位"),
            "fleet_rm": ("fleet_add", "移除岗位"), "fleet_multi": ("fleet_add", "修改岗位"), "fleet_swap": ("fleet_add", "换车队"),
            "status": ("status", "改在职状态"), "undo": ("undo", "撤回操作"), "create": ("create_staff", "创建账号")}
+
+    def _guarded(self, job, chat_id: str, card_msg: str, clicker: str, value: dict) -> None:
+        """Run a card job; an exception that gets out of it (after the DMS write, say) must not vanish with the thread."""
+        try:
+            job(chat_id, card_msg, clicker, value)
+        except Exception as e:  # noqa: BLE001
+            log.exception("card job %s failed", getattr(job, "__name__", job))
+            try:
+                self.lark.dm_owner(f"⚠️ 卡片操作执行中出错（可能已部分写入，请到 DMS 核对）\n错误：{type(e).__name__}: {str(e)[:200]}\n"
+                                   f"操作：{value.get('act')}\n{self.lark.who(clicker, chat_id)}")
+                self.lark.send(chat_id, "text", {"text": f'<at user_id="{clicker}"></at> 处理时出错了（{type(e).__name__}），'
+                                                         "已通知管理员核对，请不要重复点。"})
+            except Exception:  # noqa: BLE001
+                log.exception("could not report the card job failure")
 
     def _owner_fwd(self, is_reset: bool, value: dict, clicker: str) -> bool:
         """A 重置密码 card the bot built for the OWNER from someone else's request: the owner may press it in their DM
@@ -1121,14 +1152,15 @@ class StaffOpsBot:
         try:
             only = None
             if value.get("un"):
-                raw = self._picks.get(value["un"])
+                raw = self._undo_ids.get(value["un"])
                 if not raw:
                     return self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> 这张撤回卡片已失效（机器人重启过），'
                                                                     "没有做任何修改。请重新发「减权限」。"})
                 only = {k: [int(x) for x in v] for k, v in json.loads(raw).items()}
             out = self.grant.execute(int(value["gid"]) if value.get("gid") is not None else None, int(value["st"]),
                                     int(value["mid"]), bool(value.get("dry")), ctx, tuple(value.get("phones") or ()),
-                                    remove=bool(value.get("rm")), only=only)
+                                    remove=bool(value.get("rm")), only=only,
+                                    expect=int(value["n"]) if value.get("n") is not None else None)
         except Exception:  # noqa: BLE001
             log.exception("grant failed")
             out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "grant execute raised, see log")

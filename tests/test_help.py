@@ -100,3 +100,11 @@ def test_query_word_may_touch_the_number():
     for t in ("@_user_1 query779-703-4353", "@_user_1 query 779-703-4353", "@_user_1 lookup7797034353", "@_user_1 查779 703 4353"):
         r = route(t)
         assert r and r.feature == QUERY and r.phone == "7797034353", t
+
+
+def test_recall_message_with_filler_words_is_not_the_dms_undo_and_jia_dao_adds():
+    from app.router import FLEET, RECALL_MSG, route
+    for t in ("@_user_1 撤回消息吧", "@_user_1 撤回一下消息", "@_user_1 撤销刚才的消息", "@_user_1 删除消息 3 条"):
+        assert route(t).feature == RECALL_MSG, t
+    r = route("@_user_1 把7725550001加到LDJ-M88 Driver")
+    assert r and r.feature == FLEET and r.phone == "7725550001"

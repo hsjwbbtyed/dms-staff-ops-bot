@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 from ..core.audit import Audit
 from ..core.card import with_cancel
-from ..core.dms import STATUS_NAME, DmsAuthError, DmsClient, DmsError, DmsRateLimited, Staff, same_phone
+from ..core.dms import per_user, STATUS_NAME, DmsAuthError, DmsClient, DmsError, DmsRateLimited, Staff, same_phone
 from ..core.outcome import (CONFIRM, DENIED, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, TOKEN_HELP, Ctx,
                             Outcome)
 from ..core.security import validate_phone
@@ -84,6 +84,7 @@ class StatusService:
             return self._fail(e, base, user_no), None
 
     # ------------------------------------------------------------------ step 2
+    @per_user
     def execute(self, user_id_str: str, phone: str, status: str, force_dry: bool, ctx: Ctx) -> Outcome:
         """Re-reads the record (the card may be old), then previews or writes and verifies."""
         dry = force_dry or self.global_dry_run

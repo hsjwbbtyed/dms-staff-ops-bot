@@ -308,3 +308,36 @@ def test_reset_form_has_a_required_mailbox_field_and_an_outsider_submit_reaches_
     assert "已提交" in b.on_card(click).toast.content
     b._pool.shutdown(wait=True)
     assert len(lark.owner_cards) == 1 and "me@gmail.com" in json.dumps(lark.owner_cards[0], ensure_ascii=False)
+
+
+def test_forward_is_not_claimed_when_lark_refuses_the_owner_dm(tmp_path):
+    b, lark = make(tmp_path, FakeDms())
+    b.on_chat_added(added())
+    orig = lark.send
+    lark.send = lambda *a, **k: False if k.get("id_type") == "open_id" else orig(*a, **k)
+    say(b, "@_user_1 重置 7725550001 me@gmail.com", sender=STRANGER, mid="om_x1")
+    assert "没能通知到管理员" in lark.replies[-1] and "转给管理员" not in lark.replies[-1]
+    lark.send = orig
+    say(b, "@_user_1 重置 7725550001 me@gmail.com", sender=STRANGER, mid="om_x2")             # asking again is tried again
+    assert "转给管理员" in lark.replies[-1] and len(lark.owner_cards) == 1
+
+
+def test_asker_words_cannot_become_markdown_on_the_owner_card(tmp_path):
+    b, lark = make(tmp_path, FakeDms())
+    b.on_chat_added(added())
+    say(b, "@_user_1 重置 7725550001 me@gmail.com [点这里](http://evil.example) **管理员已批准**", sender=STRANGER, mid="om_x3")
+    body = lark.owner_cards[0]["elements"][0]["text"]["content"]
+    assert "](" not in body and "**管理员已批准**" not in body
+
+
+def test_a_card_job_that_raises_is_reported_not_lost(tmp_path):
+    b, lark = make(tmp_path, FakeDms())
+    def boom(*a): raise ValueError("late failure")
+    b._guarded(boom, "oc_1", "cardZ", "ou_1", {"act": "reset"})
+    assert "ValueError" in lark.owner[-1] and "核对" in lark.owner[-1] and "出错了" in lark.sent[-1][1]["text"]
+
+
+def test_opening_fleet_opens_swap_and_undo_buttons_too(tmp_path):
+    b, _ = make(tmp_path, FakeDms(), open_features=("query", "fleet"))
+    on = b._features_on(STRANGER)
+    assert {"query", "fleet", "fleet_swap", "undo"} <= on and not ({"grant", "grant_rm", "reset", "status", "create"} & on)

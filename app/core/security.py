@@ -100,4 +100,7 @@ class RateLimiter:
             if len(q) >= self.count:
                 return False
             q.append(now)
+            if len(self._hits) > 2000:                    # forget people who have been quiet for a whole window
+                for k in [k for k, v in self._hits.items() if not v or now - v[-1] > self.window_s]:
+                    del self._hits[k]
             return True
