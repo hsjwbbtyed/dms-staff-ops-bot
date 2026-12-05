@@ -133,6 +133,20 @@ cd ~/dms-staff-ops-bot && git pull origin merge-staff-ops && sudo systemctl rest
 - 部署：`deploy/` 下新增 systemd 服务、安装脚本、环境变量模板。（91eca03）
 - 帮助里写了怎么重置内部员工的密码。（4eabf07）
 
+### 部署到常驻服务器（Yixuan 的服务器）和保活插件（Xavier）
+> 时间为 UTC，括号里是美东。服务器归 Yixuan、插件来自 Xavier，是用户说明的；当时的会话记录里只写了「同事」，没有具名（Xavier 在记录里只作为服务器上另一个用户出现，名下有一个自己的 `main.py` 进程，与本机器人无关，没动）。信息整理自「win 常驻 bot服务器部署配置」「Mac 常驻 bot」两个会话。
+- **12-01 13:30（08:30）**：同事回复开通了服务器账号：一段可用端口、默认没有 sudo 和 docker，服务由同事创建成常驻服务（需要程序目录、启动命令、端口）。结论：机器人用飞书长连接，只主动连出去，不需要域名、不需要开端口。
+- **12-03 17:18–19:03（12:18–14:03）**：先在 Mac 本机试装（clone、pip），本机试跑报 `Incorrect domain name`：`LARK_DOMAIN` 要和开放平台一致，改成 `feishu` 后连上。这一轮是在本机，不是在服务器上，后来清掉了 Mac 上多余的 ssh 配置。
+- **12-03 21:16–21:23（16:16–16:23）：第一次在服务器上部署**：`git clone -b merge-staff-ops`、建 `venv`、`pip install -r requirements.txt`、`cp .env.example .env` 后填写。
+- **12-03 21:34–21:55（16:34–16:55）：第一次启动**：日志里飞书已连上；机器人「没反应」是白名单拦截（`ignoring message from a user who may not use the bot`），填 `OWNER_OPEN_ID` / `BOT_ALLOWED_OPEN_IDS` 后正常，发「1」回帮助，处理约 1.9 秒。发现服务器 `.env` 里 `*_DRY_RUN=true`（示例默认值），而 Mac 本机是 false：各环境各自配置。
+- **12-03 22:02（17:02）：同事建好常驻服务** `dms-staff-ops-bot`（systemd）：开机自启，工作目录 `/home/Sophia/dms-staff-ops-bot`，启动命令 `venv/bin/python main.py`，并给了管理该服务的 sudo 权限。手动运行的那一份已停。
+- **12-03 22:07–22:27（17:07–17:27）**：重启后出现「该功能尚未配置允许的群」，改成按功能逐个填群 ID（重置密码只对 IT 产品与技术支持群开放）；重置密码改成必须在指令里写邮箱。
+- **12-03 22:27–23:29（17:27–18:29）：装 Xavier 的保活插件**（dms-yg-token-plugin 0.2.0）：压缩包传到家目录并解压，把 wheel 装进机器人自己的 `venv`（带 ocr 可选依赖）；登录配置和 token 放在 `~/dms-bot/`（`dms-login.local.env` 存专用账号，`bot-token.env` 是插件写出的 token），机器人 `.env` 里配 `DMS_TOKEN_PLUGIN_CONFIG` / `DMS_TOKEN_PLUGIN_TARGET`，`DMS_TOKEN` / `DMS_USERNAME` / `DMS_PASSWORD` 留空；机器人用 token 时通过 `PluginTokenProvider` 调插件，遇到 401 强制重登一次。**18:29（美东）手动登录输出「token 已就绪」，重启后日志无报错、机器人在 6 个群里、飞书已连接**。那天就是忙到快七点才结束。
+- **12-03 23:29（18:29）**：日志里有 `dropping stale message … age_s=25518`：重启后飞书补发了约 7 小时前的旧消息，按设计丢弃、没有执行。
+- **12-04 04:26（12-03 23:26 美东）**：把部署过程整理成 `DEPLOY_SESSION_LOG.md` 发给用户（只在会话里，没有进仓库）。
+- **现在怎么用**：`cd ~/dms-staff-ops-bot && git pull origin merge-staff-ops && sudo systemctl restart dms-staff-ops-bot`；看日志 `sudo gofo-srv unit ctl dms-staff-ops-bot logs -n 100`；配置在 `/home/Sophia/dms-staff-ops-bot/.env`，改了要重启。
+- **没有确认的**：插件拿到的 token 是否被 DMS 真的接受（要在飞书里发一条只读查询验证）；插件默认连新网关 `dms-external-api`，机器人用的是 `dms.gofoexpress.com/prod-api`，两者是否通用没有验证；12-03 23:16 那条「未捕获错误」私信没有定位到原因；Mac 本机那份机器人是否已停，没有确认；飞书应用的通讯录可见范围只含 1 人，限制仍在。
+
 ## 2026-12-01 ~ 12-02（UTC；没有代码提交，记录当时的运维和讨论）
 - **12-01（美东 11-30 晚）**：当时机器人只是云会话容器里的一个后台进程，容器被回收后进程消失（日志里没有崩溃，进程号从 8945 变成 185）。重启了一次，随后按要求**关闭**，因为接下来要先做「大件系统（YG）」的功能。关闭时仓库没有未提交的内容，最新提交是 e60a353。同时记录了当时的启动方式：只有本人可用、`TRUSTED_ANY_CHAT=true`、各功能开通且不是试运行、改手机号关闭。
 - **12-02：评估 DMS / YG token 保活插件（dms-yg-token-plugin 0.2.0）**：用专用账号自动登录（图片验证码自动识别），把 token 写进 `.env`；失效或满 7 天就重新登录（不是心跳续命）。结论：能长期免手动复制 token，前提是要有常驻机器、账号只需要图片验证码、同一个账号不要在多处各自登录（会互相挤掉线）。读过源码，只连公司自己的域名，没有动态执行代码；没有用真实账号运行过。DMS 和 YG 是两套独立登录，要各一组账号；先用本人账号跑通、长期换专用账号是当时的建议。
