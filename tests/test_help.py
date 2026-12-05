@@ -93,3 +93,10 @@ def test_help_and_menu_shortcuts_are_easy_to_type():
         assert route(t).feature == MENU_CMD, t
     for t in ("help me 7725550001", "h 7725550001", "查 7725550001", "hello", "/hello", "添加 7725550001 LDJ-M88 Driver"):
         assert route(t) is None or route(t).feature not in (HELP_CMD, MENU_CMD), t
+
+
+def test_query_word_may_touch_the_number():
+    from app.router import QUERY, route
+    for t in ("@_user_1 query779-703-4353", "@_user_1 query 779-703-4353", "@_user_1 lookup7797034353", "@_user_1 查779 703 4353"):
+        r = route(t)
+        assert r and r.feature == QUERY and r.phone == "7797034353", t

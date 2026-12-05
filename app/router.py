@@ -49,7 +49,7 @@ _ACT_VERB = re.compile(r"改|变更|变成|设为|设置|置为|调成|调为|�
                        r"deactivate|disable|terminate|offboard)\b", re.I)
 _QUESTION = re.compile(r"吗|么|是不是|是否|有没有|还在|还是|现在是|什么状态|[?？]|\b(?:is|are|does|did|still|status)\b", re.I)
 _QUERY_WORD = re.compile(r"查询|查看|查一下|查找|查查|搜索|检索|看看|看下|(?<![\u4e00-\u9fff])[查搜](?![\u4e00-\u9fff])"
-                         r"|\b(?:query|select|search|find|lookup)\b", re.I)
+                         r"|(?<![a-z])(?:query|select|search|find|lookup)(?![a-z])", re.I)   # "query779-703-4353": a digit may touch it
 # "772 555 0001", "(772) 555-0001", "+1 772-555-0001" -> "7725550001" (11 digits with a leading 1 lose it, as in validate_phone)
 # the separators after a country code are only consumed when there really is a "1" / "+1" (never the space before the number)
 _SPACED_PHONE = re.compile(r"(?<![\d*])(?:\+?1[\s\-.]*)?\(?(\d{3})\)?[\s\-.]*(\d{3})[\s\-.]*(\d{4})(?!\d)")

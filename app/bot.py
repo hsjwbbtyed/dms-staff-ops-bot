@@ -42,7 +42,7 @@ from .features.menu_grant import confirm_card as grant_card
 from .features.menu_grant import choice_card as grant_choice_card
 from .features.status import StatusService
 from .features.status import confirm_card as status_card
-from .router import (MAX_QUERY_TARGETS, CHANGE_PHONE, CREATE, FLEET_SWAP, CHANGE_PHONE_CONFIRM, FLEET, FLEET_MULTI, FLEET_REMOVE, GRANT, HELP_CMD, MENU_CMD, MENU_ITEMS, RECALL_MSG, HELP_LINES, MENU_FORMS, OPTIONAL_FIELDS, QUERY, QUERY_ORG, RESET, UNDO, STATUS,
+from .router import (_squash, MAX_QUERY_TARGETS, CHANGE_PHONE, CREATE, FLEET_SWAP, CHANGE_PHONE_CONFIRM, FLEET, FLEET_MULTI, FLEET_REMOVE, GRANT, HELP_CMD, MENU_CMD, MENU_ITEMS, RECALL_MSG, HELP_LINES, MENU_FORMS, OPTIONAL_FIELDS, QUERY, QUERY_ORG, RESET, UNDO, STATUS,
                      UNKNOWN, Route, help_text, route)
 
 log = logging.getLogger(__name__)
@@ -267,7 +267,8 @@ class StaffOpsBot:
             if not raw and name not in opt:
                 return toast("error", f"请填写「{label}」。")
             if key == "query":
-                vals[name] = "\n".join(raw.replace("，", " ").replace(",", " ").split())
+                # "779-703-4353" / "779 703 4353" / "(779) 703-4353" are ONE number; commas, spaces between numbers separate them
+                vals[name] = "\n".join(_squash(raw.replace("，", " ").replace(",", " ").replace("、", " ")).split())
             elif name == "phones":                              # 手机号/工号: spaces, commas or 、 between them
                 vals[name] = " ".join(raw.replace("，", " ").replace(",", " ").replace("、", " ").split())
             else:
