@@ -168,3 +168,10 @@ def test_a_bare_who_next_to_a_number_is_a_lookup_either_order():
         r = route(text)
         assert r and r.feature == QUERY and r.phone == num, text
     assert route("谁") is None and route("谁来处理 7725550001") is None          # no number / part of another word
+
+
+def test_find_fleet_code_without_fleet_word():
+    for t in ("find GRR-EAJ", "查 GRR-EAJ", "find grr-eaj"):
+        r = route(t)
+        assert r.feature == "query_org" and r.words[0].upper() == "GRR-EAJ", t
+    assert route("find 8132032728").feature == "query"

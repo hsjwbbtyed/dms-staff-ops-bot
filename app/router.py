@@ -451,6 +451,10 @@ def route(text: str) -> Route | None:
         job = ""
         if phone is None or len(re.sub(r"\D", "", phone)) not in (10, 11):
             job = next((w for w in re.split(r"[\s,，、;；]+", t) if re.fullmatch(r"gl\d{4,9}|\d{6}", w, re.I)), "").upper()
+        if phone is None and not job and not email:
+            code = re.search(r"(?<![\w-])[A-Za-z]{2,5}-[A-Za-z0-9]{2,}(?![\w-])", t)
+            if code:                                                 # "find GRR-EAJ": a 站点-车队 name with no 车队 word
+                return Route(QUERY_ORG, None, words=(code.group(0),))
         return Route(QUERY, phone, job=job)                          # "查 700001" = employee number (phone is the fallback)
     if not (reset or left or active) and not _MASKED.search(t) and (
             _WHO_WORD.search(t) or (not re.search(r"[\r\n]", text) and len(t.split()) == 1
