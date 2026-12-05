@@ -274,6 +274,15 @@ class StaffOpsBot:
             return toast("error", "未知操作")
         if clicker != value.get("requester"):
             return toast("error", "只有发起人本人可以提交。")
+        if key == "recall_msg":                          # open to everyone who can see the menu; _recall_messages limits what each may delete
+            n = " ".join(str((form or {}).get("n") or "").split())
+            if not n.isdigit() or not 1 <= int(n) <= self.RECALL_MAX:
+                return toast("error", f"请填 1 到 {self.RECALL_MAX} 之间的数字。")
+            if not self.limiter.allow(clicker):
+                return toast("error", "操作过于频繁，请稍后再试。")
+            ctx = Ctx(clicker, chat_id, card_msg, private=bool(value.get("private")))
+            self._pool.submit(self._recall_messages, ctx, int(n), frozenset({card_msg}))   # the card itself is not one of "the messages above"
+            return toast("info", f"正在撤回最近的 {n} 条…")
         if key == "reset":
             if not self.cfg.reset.enabled:
                 return toast("error", "该功能暂未开通。")
@@ -514,7 +523,7 @@ class StaffOpsBot:
 
     RECALL_MAX, RECALL_WINDOW_S = 10, 24 * 3600
 
-    def _recall_messages(self, ctx: Ctx, count: int) -> None:
+    def _recall_messages(self, ctx: Ctx, count: int, exclude: frozenset = frozenset()) -> None:
         """撤回消息: delete messages THIS BOT sent in this chat (last 24 h, at most 10). Touches nothing in DMS.
         Owner / allowed people / IT may delete any of them; everyone else only the replies to their own messages."""
         who = dict(feature="recall_msg", requester=ctx.requester, chat_id=ctx.chat_id, message_id=ctx.message_id)
@@ -534,7 +543,7 @@ class StaffOpsBot:
             rows = [row] if mine(row) else []
         else:
             n = min(max(count or 1, 1), self.RECALL_MAX)
-            rows = [r for r in self.sentlog.recent(ctx.chat_id, since, 100) if mine(r)][:n]
+            rows = [r for r in self.sentlog.recent(ctx.chat_id, since, 100) if mine(r) and r["message_id"] not in exclude][:n]
         if not rows:
             self.audit.log(event="denied" if not admin else "none", detail="recall_msg: nothing to recall", **who)
             return self.lark.reply(ctx.message_id, "没有可以撤回的机器人消息（只能撤回 24 小时内、本群里机器人发的；"

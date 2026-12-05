@@ -785,9 +785,11 @@ def test_recall_is_listed_in_the_menu_and_help_and_the_dms_undo_still_works(tmp_
     labels = [e["actions"][0]["text"]["content"] for e in lark.sent[0][1]["elements"] if e["tag"] == "action"]
     assert any("撤回机器人发的消息" in x for x in labels) and any("撤回上一步修改" in x for x in labels)
     btn = next(e["actions"][0] for e in lark.sent[0][1]["elements"] if e["tag"] == "action" and "机器人发的消息" in e["actions"][0]["text"]["content"])
-    assert "用法已发" in b.on_card(_click(btn["value"])).toast.content
+    assert "卡片里填写" in b.on_card(_click(btn["value"])).toast.content       # the button opens a number form, not a usage text
     b._pool.shutdown(wait=True)
-    assert "撤回消息" in lark.replies[-1] and "只删消息" in lark.replies[-1]
+    form = lark.sent[-1][1]
+    assert form["header"]["title"]["content"] == "撤回机器人发的消息"
+    assert [e["name"] for e in form["elements"][0]["elements"] if e["tag"] == "input"] == ["n"]
     assert "撤回消息" in b._help("ou_1") and "撤回：撤回" in b._help("ou_1")
 
 
@@ -1009,3 +1011,20 @@ def test_a_driver_without_tasks_still_gets_a_backup_row_and_audit_event(tmp_path
     assert sqlite3.connect(str(tmp_path / "audit.db")).execute("select tasks, waybills from task_backup").fetchall() == [(0, 0)]
     rows = sqlite3.connect(str(tmp_path / "b.db")).execute("select detail from audit where event='task_backup'").fetchall()
     assert rows == [("tasks=0 waybills=0",)]
+
+
+def test_recall_menu_button_opens_a_number_form_and_recalls_that_many_above_the_card(tmp_path):
+    b, lark = _recall_bot(tmp_path)
+    for i in range(5):
+        b.sentlog.record_sent(f"om_b{i}", "oc_1")
+    b.sentlog.record_sent("om_form", "oc_1")                       # the form card is the newest message in the chat
+    from app.router import MENU_FORMS
+    assert MENU_FORMS["recall_msg"][1][0][0] == "n"
+    v = {"act": "menu_form", "requester": "ou_1", "key": "recall_msg"}
+    for bad in ("", "0", "11", "abc", "-1"):                          # only 1..10
+        r = b.on_card(_form_click(v, {"n": bad}, card="om_form"))
+        assert r.toast.type == "error", bad
+    assert lark.recalled == []
+    b.on_card(_form_click(v, {"n": "3"}, card="om_form"))
+    b._pool.shutdown(wait=True)
+    assert lark.recalled == ["om_b4", "om_b3", "om_b2"]               # 3 messages ABOVE the card, not the card itself

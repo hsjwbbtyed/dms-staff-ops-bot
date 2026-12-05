@@ -187,6 +187,8 @@ MENU_FORMS = {
               "重置 {phone} {email}"),
     "change_phone": ("改司机手机号", [("old", "旧手机号", ""), ("new", "新手机号", "")], "改手机号 旧 {old} 新 {new}"),
     "undo": ("撤回上一步修改", [("phone", "手机号（不填 = 撤回我自己的上一步）", "可不填")], "撤回 {phone}"),
+    # the number is handled by the bot itself (it recalls the messages ABOVE the card, never the card): see _on_menu_form
+    "recall_msg": ("撤回机器人发的消息", [("n", "撤回几条（填数字，1 到 10）", "如 3：撤回机器人在本群最近发的 3 条消息")], "撤回消息 {n}"),
 }
 OPTIONAL_FIELDS = {"undo": {"phone"}}
 UNKNOWN = "没看懂这条指令。发「帮助」查看用法。"
