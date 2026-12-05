@@ -165,7 +165,7 @@ class QueryService:
         phone = digits(raw_phone or "")
         if len(phone) < MIN_DIGITS:
             err = (f"手机号 {phone} 只有 {len(phone)} 位，至少要 {MIN_DIGITS} 位，请核对后重发。" if phone
-                   else "没有识别到手机号。")
+                   else "没有识别到手机号。\n查询支持：手机号 / 工号（GL开头或6位数字）/ 车队（查车队 站点-车队名）。")
             self.audit.log(event="invalid_phone", phone=raw_phone or "", detail=err, **self._base(ctx))
             return Outcome(INVALID, err), None
         base = self._base(ctx, phone=phone)

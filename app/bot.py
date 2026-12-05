@@ -686,6 +686,12 @@ class StaffOpsBot:
         except Exception:  # noqa: BLE001
             log.exception("failed to log incoming message")
 
+    @staticmethod
+    def _unknown_query_arg(text: str) -> bool:
+        """A query that carries something we could not read (not a bare 查, not a masked number)."""
+        rest = re.sub(r"@_user_\d+|[查搜看]|\b(?:find|check|query|search)\b|\s", "", text, flags=re.I)
+        return bool(rest) and "*" not in rest
+
     def _handle(self, ctx: Ctx, text: str) -> None:
         t0 = time.monotonic()
         try:
@@ -718,7 +724,9 @@ class StaffOpsBot:
                 return self.lark.reply(ctx.message_id, "改手机号需要同时写出旧号和新号两个不同的手机号，"
                                                        "如：改手机号 <旧号> <新号>。")
             if r.feature not in (GRANT, CHANGE_PHONE_CONFIRM, UNDO, QUERY_ORG) and not r.phone and not r.job:   # 查车队 has no number at all
-                return self.lark.reply(ctx.message_id, "没有识别到手机号，请发完整的 10 位号码。")
+                return self.lark.reply(ctx.message_id, "没有识别到手机号，请发完整的 10 位号码。" + (
+                    "\n查询支持这几种写法：\n· 手机号：查 8132032728 或 谁8132032728\n· 工号：查 GL700509 或 查 700001"
+                    "\n· 车队：查车队 站点-车队名（如 查车队 ABC-XYZ）" if r.feature == QUERY and self._unknown_query_arg(text) else ""))
             if not self.limiter.allow(ctx.requester):
                 self.audit.log(feature=r.feature, event="rate_limited", requester=ctx.requester,
                                chat_id=ctx.chat_id, message_id=ctx.message_id)

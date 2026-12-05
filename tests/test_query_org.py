@@ -134,3 +134,18 @@ def test_bot_answers_fleet_existence_questions_instead_of_asking_for_a_phone_num
         b._handle(Ctx("ou_1", "oc_1", "om_1"), text)
     assert all("没有识别到手机号" not in r for r in lark.replies) and len(lark.replies) == 3
     assert "存在" in lark.replies[0] and "TEST-DSP" in lark.replies[1]
+
+
+def test_unrecognised_query_lists_supported_formats(tmp_path):
+    from app.bot import StaffOpsBot
+    from app.config import Config, FeatureCfg
+    from app.core.audit import Audit
+    from app.core.outcome import Ctx
+    from tests.helpers import FakeLark
+    from tests.test_fleet_add import FakeFleetDms
+    cfg = Config(query=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=["ou_1"])
+    lark = FakeLark()
+    b = StaffOpsBot(cfg, FakeFleetDms().client(), Audit(str(tmp_path / "q.db")), lark)
+    b._handle(Ctx("ou_1", "oc_1", "om_1"), "@_user_1 查 哈哈")
+    r = lark.replies[-1]
+    assert "没有识别到手机号" in r and "手机号" in r and "工号" in r and "查车队" in r
