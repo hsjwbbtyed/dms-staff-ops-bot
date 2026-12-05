@@ -553,3 +553,51 @@ def test_a_piece_of_a_system_name_picks_the_system_and_the_menu_is_searched_leve
     b._handle(CTX, "@_user_1 加权限 7725550002 站点 入库集包")
     (_t, card), = lark.sent
     assert card["header"]["title"]["content"] == "批量加菜单权限" and "入库/集包签入" in card["elements"][0]["text"]["content"]
+
+
+def test_create_menu_gives_dropdowns_for_org_then_post_and_dept_and_keeps_access_checks(tmp_path):
+    from types import SimpleNamespace as NS
+    from app.core.dms import Group
+    cfg = Config(create=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=["ou_1"])
+    lark = FakeLark()
+    fake = FakeMenuDms()
+    c = fake.client()
+    c.list_groups_cached = lambda: [Group(7, "TAL-AMG", 2), Group(8, "BPT-KRV", 2)]
+    c.group_posts_cached = lambda gid: [(1, "DSP Sorter", "S"), (2, "DSP Driver", "D")]
+    c.departments = lambda: [(1, "NE Team"), (2, "SW Team")]
+    b = StaffOpsBot(cfg, c, Audit(str(tmp_path / "d.db")), lark)
+    seen = []
+    b._handle = lambda ctx, text: seen.append(text)
+
+    def click(v, form=None, who="ou_1", chat="oc_1"):
+        return b.on_card(NS(event=NS(action=NS(value=v, form_value=form or {}), operator=NS(open_id=who),
+                                     context=NS(open_chat_id=chat, open_message_id="c"))))
+
+    def settle():
+        b._pool.shutdown(wait=True)
+        b._pool = __import__("concurrent.futures").futures.ThreadPoolExecutor(max_workers=2)
+
+    assert click({"act": "menu_pick", "requester": "ou_1", "key": "create", "private": True}).toast.type == "info"
+    settle()
+    f1 = lark.sent[-1][1]["elements"][0]["elements"]
+    assert f1[0]["tag"] == "select_static" and [o["value"] for o in f1[0]["options"]] == ["BPT-KRV", "TAL-AMG"]
+    v1 = f1[-1]["value"]
+    assert click(v1, {"org": "TAL-AMG"}, who="ou_evil").toast.type == "error"
+    assert click(v1, {"org": "TAL-AMG"}, chat="oc_other").toast.type == "error"
+    assert click(v1, {}).toast.type == "error"
+    assert click(v1, {"org": "TAL-AMG"}).toast.type == "info"
+    settle()
+    f2 = lark.sent[-1][1]["elements"][0]["elements"]
+    assert [e["name"] for e in f2 if "name" in e and e["tag"] == "select_static"] == ["post", "dept"]
+    assert [o["value"] for o in f2[1]["options"]] == ["DSP Driver", "DSP Sorter"]
+    v2 = f2[-1]["value"]
+    form = {"post": "DSP Sorter", "dept": "NE Team", "phones": "7725550001，7725550002", "email": "a@gmail.com"}
+    assert click(v2, form, who="ou_evil").toast.type == "error"
+    assert click(v2, {**form, "dept": ""}).toast.type == "error"
+    assert click(v2, form).toast.type == "info"
+    settle()
+    assert seen == ["创建 TAL-AMG DSP Sorter NE Team 7725550001 7725550002 a@gmail.com"]
+    b3 = StaffOpsBot(Config(create=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=["ou_ok"]), c,
+                     Audit(str(tmp_path / "e.db")), FakeLark())
+    assert b3.on_card(NS(event=NS(action=NS(value=v2, form_value=form), operator=NS(open_id="ou_1"),
+                                  context=NS(open_chat_id="oc_1", open_message_id="c")))).toast.type == "error"
