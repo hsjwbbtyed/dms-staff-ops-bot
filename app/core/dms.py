@@ -343,13 +343,15 @@ class DmsClient:
             raise DmsAuthError(code, body.get("msg", ""))
         raise DmsError(code, body.get("msg", ""))
 
+    TASK_PAGE, WAYBILL_PAGE = 200, 1000          # rows per request when listing a driver's tasks / a task's waybills
+
     # -- 派送任务 (task-service; read-only, used to back a driver's tasks up before a change) ---------------------------
     def driver_tasks(self, driver_id: int) -> list[dict]:
         """Every 派送任务 assigned to the driver (any status, any date). Same call as the 派送任务列表 page filtered by 预分快递员."""
         rows: list[dict] = []
         page, total = 1, None
         while total is None or len(rows) < total:
-            body = self._call("POST", f"/task-service/admin/b3/apple/hubAssignTask/pageList?pageNum={page}&pageSize=200",
+            body = self._call("POST", f"/task-service/admin/b3/apple/hubAssignTask/pageList?pageNum={page}&pageSize={self.TASK_PAGE}",
                               json={"numberType": "1", "taskStatus": [], "planStatus": [], "waybillNoStr": "",
                                     "areaIdList": [], "driverIdList": [int(driver_id)]})
             got = body.get("rows") or []
@@ -366,7 +368,7 @@ class DmsClient:
         page, total = 1, None
         while total is None or len(rows) < total:
             body = self._call("GET", "/task-service/admin/b3/apple/hubAssignTaskWaybill/findWaybillPageList"
-                                     f"?pageNum={page}&pageSize=1000&taskId={int(task_id)}")
+                                     f"?pageNum={page}&pageSize={self.WAYBILL_PAGE}&taskId={int(task_id)}")
             got = body.get("rows") or []
             total = int(body.get("total") or 0)
             rows += got

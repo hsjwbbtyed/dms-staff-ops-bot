@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -15,8 +16,10 @@ from concurrent.futures import ThreadPoolExecutor
 from ..timeutil import now_utc
 
 log = logging.getLogger(__name__)
-MAX_TASKS_WITH_WAYBILLS = 60      # a driver with a long history: waybills only for the newest tasks, the task list is complete
-WORKERS = 6
+# TASK_BACKUP_WORKERS: how many tasks' waybills are fetched at the same time. TASK_BACKUP_MAX_TASKS: 0 = every task
+# (full backup, the default); N = waybills only for the newest N tasks (the task list itself is always complete).
+WORKERS = int(os.getenv("TASK_BACKUP_WORKERS", "6") or 6)
+MAX_TASKS_WITH_WAYBILLS = int(os.getenv("TASK_BACKUP_MAX_TASKS", "0") or 0)
 KEEP_DAYS = 365
 
 
@@ -59,7 +62,7 @@ class TaskBackup:
             driver_id = int(detail["userId"])
             tasks = self.dms.driver_tasks(driver_id)
             tasks.sort(key=lambda r: int(r.get("id") or 0), reverse=True)
-            fetch = tasks[:MAX_TASKS_WITH_WAYBILLS]
+            fetch = tasks[:MAX_TASKS_WITH_WAYBILLS] if MAX_TASKS_WITH_WAYBILLS > 0 else tasks
             with ThreadPoolExecutor(max_workers=WORKERS) as ex:
                 lists = list(ex.map(lambda t: self.dms.task_waybills(int(t["id"])), fetch))
         except Exception as e:  # noqa: BLE001 - whatever went wrong, no backup means no change
