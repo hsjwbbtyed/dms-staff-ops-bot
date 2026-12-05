@@ -4,7 +4,7 @@ from app.router import QUERY_ORG, route
 
 
 @pytest.mark.parametrize("text", ["查车队 TPA-TGD", "车队 TPA-TGD 存在吗", "TPA-TGD 是否存在", "check fleet TPA-TGD exists",
-                                  "查 TPA-TGD 组织", "fleet TPA-TGD exist?", "有没有 TPA-TGD 这个车队"])
+                                  "查 TPA-TGD 组织", "fleet TPA-TGD exist?", "有没有 TPA-TGD 这个车队", "check fleet TPA-TGD"])
 def test_fleet_exists_phrasings(text):
     r = route("@_user_1 " + text)
     assert r and r.feature == QUERY_ORG and r.words == ("TPA-TGD",), (text, r)
@@ -118,3 +118,19 @@ def test_query_several_numbers_one_per_line(tmp_path):
     lark.replies.clear()
     b._query_many(many, type("C", (), {"chat_id": "oc_1", "message_id": "om_2", "requester": "ou_1"})())
     assert "最多查 10" in lark.replies[-1] and len(seen) == 3                        # nothing looked up when over the cap
+
+
+def test_bot_answers_fleet_existence_questions_instead_of_asking_for_a_phone_number(tmp_path):
+    from app.bot import StaffOpsBot
+    from app.config import Config, FeatureCfg
+    from app.core.audit import Audit
+    from app.core.outcome import Ctx
+    from tests.helpers import FakeLark
+    from tests.test_fleet_add import FakeFleetDms
+    cfg = Config(query=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=["ou_1"])
+    lark = FakeLark()
+    b = StaffOpsBot(cfg, FakeFleetDms().client(), Audit(str(tmp_path / "q.db")), lark)
+    for text in ("@_user_1 查车队 TEST-DSP", "@_user_1 TEST-DSP 是否存在", "@_user_1 check fleet NOPE-XX"):
+        b._handle(Ctx("ou_1", "oc_1", "om_1"), text)
+    assert all("没有识别到手机号" not in r for r in lark.replies) and len(lark.replies) == 3
+    assert "存在" in lark.replies[0] and "TEST-DSP" in lark.replies[1]

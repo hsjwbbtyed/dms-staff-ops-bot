@@ -717,7 +717,7 @@ class StaffOpsBot:
             if r.feature == CHANGE_PHONE and (not (r.phone and r.new_phone) or r.phone == r.new_phone):
                 return self.lark.reply(ctx.message_id, "改手机号需要同时写出旧号和新号两个不同的手机号，"
                                                        "如：改手机号 <旧号> <新号>。")
-            if r.feature not in (GRANT, CHANGE_PHONE_CONFIRM, UNDO) and not r.phone and not r.job:
+            if r.feature not in (GRANT, CHANGE_PHONE_CONFIRM, UNDO, QUERY_ORG) and not r.phone and not r.job:   # 查车队 has no number at all
                 return self.lark.reply(ctx.message_id, "没有识别到手机号，请发完整的 10 位号码。")
             if not self.limiter.allow(ctx.requester):
                 self.audit.log(feature=r.feature, event="rate_limited", requester=ctx.requester,

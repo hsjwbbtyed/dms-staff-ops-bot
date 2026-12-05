@@ -424,7 +424,7 @@ def route(text: str) -> Route | None:
     tq = re.sub(r"[查搜看](?=车队|组织|站点)", " 查 ", t)           # "查车队X": no space around the 查
     tq = re.sub(r"这个|那个|一下", " ", tq)
     if phone is None and not email and not (reset or left or active) and (
-            (_ORG_WORD.search(tq) and (_QUERY_WORD.search(tq) or _EXIST_WORD.search(tq))) or _EXIST_WORD.search(tq)):
+            (_ORG_WORD.search(tq) and (_QUERY_WORD.search(tq) or _EXIST_WORD.search(tq) or re.search(r"\bcheck\b", tq, re.I))) or _EXIST_WORD.search(tq)):
         names = _EXIST_WORD.sub(" ", _QUERY_WORD.sub(" ", _ORG_WORD.sub(" ", tq)))
         words = tuple(w for w in re.sub(r"[,，、;；?？]", " ", names).split()
                       if w.casefold() not in ("is", "there", "a", "the", "check"))
