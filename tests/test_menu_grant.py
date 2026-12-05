@@ -222,7 +222,7 @@ def test_bot_grant_whitelist_and_help(tmp_path):
     b._handle(Ctx("ou_1", "oc_1", "om_2"), "@_user_1 加权限")                                  # in a group: usage hidden
     assert "格式" not in lark.replies[-1] and "加权限" not in lark.replies[-1]
     b._handle(Ctx("ou_1", "oc_1", "om_2b", private=True), "@_user_1 加权限")                   # in a DM: the usage line
-    assert "格式：加权限" in lark.replies[-1] and lark.replies[-1].count("\n") == 0          # one line, not the whole help
+    assert lark.sent[-1][0] == "interactive" and "批量加菜单权限" in str(lark.sent[-1][1])     # a bare 加权限 in a DM opens its form
 
 
 def _click(value, who="ou_1", chat="oc_1", card="cardX"):

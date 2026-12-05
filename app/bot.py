@@ -54,6 +54,10 @@ log = logging.getLogger(__name__)
 _CUR_TEXT: contextvars.ContextVar[str] = contextvars.ContextVar("cur_text", default="")
 _KEY = {STATUS: "status", RESET: "reset", GRANT: "grant", FLEET: "fleet", FLEET_REMOVE: "fleet", FLEET_MULTI: "fleet", FLEET_SWAP: "fleet", MULTI: "fleet", QUERY: "query", QUERY_ORG: "query", UNDO: "fleet",
         CHANGE_PHONE: "change_phone", CHANGE_PHONE_CONFIRM: "change_phone", CREATE: "create"}
+# a command word with nothing after it ("转车队", "离职", "查") opens the same form card as its menu button
+_BARE_FORM = {(QUERY, False): "query", (FLEET, False): "fleet", (FLEET_REMOVE, False): "fleet", (FLEET_SWAP, False): "fleet_swap",
+              (STATUS, False): "status", (RESET, False): "reset", (CHANGE_PHONE, False): "change_phone",
+              (GRANT, False): "grant", (GRANT, True): "grant_rm", (CREATE, False): "create"}
 _ACT_KEY = {"staff_pick": "fleet", "grant_pick": "grant", "grant_rm": "grant", "undo": "fleet", "reset": "reset", "grant": "grant", "fleet": "fleet", "fleet_rm": "fleet", "fleet_multi": "fleet", "fleet_swap": "fleet", "multi": "fleet",
             "status": "status", "create": "create"}
 ADMIN_ONLY = "这个功能需要管理员权限。"
@@ -726,6 +730,16 @@ class StaffOpsBot:
             if r.feature == CHANGE_PHONE and (not (r.phone and r.new_phone) or r.phone == r.new_phone):
                 return self.lark.reply(ctx.message_id, "改手机号需要同时写出旧号和新号两个不同的手机号，"
                                                        "如：改手机号 <旧号> <新号>。")
+            key = _BARE_FORM.get((r.feature, bool(r.remove))) or _BARE_FORM.get((r.feature, False))
+            bare = re.sub(r"@_user_\d+|\s", "", text)
+            if key and (ctx.private or not key.startswith("grant")) and len(bare) <= 12 and not re.search(r"[\d*]", bare) and not (
+                    r.phone or r.job or r.phones or r.words or r.email or r.targets or r.rest or r.site):
+                self.lark.react(ctx.message_id)               # just the command word, nothing else: open its form card
+                if key == "create":
+                    self._slow_pool.submit(self._send_create_form, ctx.chat_id, ctx.message_id, ctx.requester, ctx.private)
+                else:
+                    self._send_form(ctx.chat_id, ctx.message_id, ctx.requester, key, ctx.private)
+                return
             if r.feature not in (GRANT, CHANGE_PHONE_CONFIRM, UNDO, QUERY_ORG) and not r.phone and not r.job:   # 查车队 has no number at all
                 return self.lark.reply(ctx.message_id, "没有识别到手机号，请发完整的 10 位号码。" + (
                     "\n查询支持这几种写法：\n· 手机号：查 8132032728 或 谁8132032728\n· 工号：查 GL700509 或 查 700001"

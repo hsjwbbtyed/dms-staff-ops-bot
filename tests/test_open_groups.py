@@ -158,7 +158,7 @@ def test_missing_phone_hint_no_longer_mentions_masked_numbers(tmp_path):
     b, lark = make(tmp_path)
     from app.core.outcome import Ctx
     b._handle(Ctx(OWNER, "oc_dm", "om_9"), "@_user_1 查")
-    assert lark.replies == ["没有识别到手机号，请发完整的 10 位号码。"]
+    assert lark.replies == [] and lark.sent[-1][0] == "interactive" and "查询某人" in str(lark.sent[-1][1])   # bare 查 = the query form
 
 
 def test_the_owner_needs_no_per_feature_chat_list_in_a_group_the_bot_was_pulled_into(tmp_path):

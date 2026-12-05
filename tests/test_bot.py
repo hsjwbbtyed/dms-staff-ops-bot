@@ -72,7 +72,7 @@ def test_help_and_missing_phone(tmp_path):
     b._handle(CTX, "@_user_1 你好")
     b._handle(CTX, "@_user_1 离职")
     assert lark.sent[0][0] == "interactive" and "功能菜单" in str(lark.sent[0][1])     # not a command -> the menu card
-    assert "没有识别到手机号" in lark.replies[0]
+    assert lark.sent[1][0] == "interactive" and "离职 / 复职" in str(lark.sent[1][1]) and lark.replies == []   # a bare command opens its form
 
 
 def _card_value(lark):

@@ -146,6 +146,6 @@ def test_unrecognised_query_lists_supported_formats(tmp_path):
     cfg = Config(query=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=["ou_1"])
     lark = FakeLark()
     b = StaffOpsBot(cfg, FakeFleetDms().client(), Audit(str(tmp_path / "q.db")), lark)
-    b._handle(Ctx("ou_1", "oc_1", "om_1"), "@_user_1 查 哈哈")
+    b._handle(Ctx("ou_1", "oc_1", "om_1"), "@_user_1 查 哈哈12")
     r = lark.replies[-1]
     assert "没有识别到手机号" in r and "手机号" in r and "工号" in r and "查车队" in r

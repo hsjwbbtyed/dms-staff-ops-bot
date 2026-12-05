@@ -944,3 +944,13 @@ def test_adding_a_post_takes_nothing_away_so_no_task_backup(tmp_path):
     assert out.kind == CONFIRM
     out = s.execute("E1", plan.group.group_id, plan.post_id, "7725550001", False, CTX, [c[0] for c in plan.drop])
     assert out.kind == DONE
+
+
+def test_bare_swap_command_opens_the_swap_form_and_respects_access(tmp_path):
+    b, lark = _bot(tmp_path, FakeFleetDms())
+    for text in ("@_user_1 转车队", "@_user_1 换车队"):
+        b._handle(CTX, text)
+    assert lark.replies == [] and all(t == "interactive" and "换车队（岗位不变）" in str(c) for t, c in lark.sent)
+    b2, lark2 = _bot(tmp_path, FakeFleetDms(), allowed=["ou_ok"])
+    b2._handle(CTX, "@_user_1 转车队")                                          # not on the allowed list: no form
+    assert not any(t == "interactive" for t, _ in lark2.sent)

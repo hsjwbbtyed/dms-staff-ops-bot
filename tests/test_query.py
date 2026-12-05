@@ -161,7 +161,7 @@ def test_bot_query_not_found_goes_to_the_requester_without_pinging_the_owner(tmp
     b._handle(CTX, "@_user_1 查询 7725550009")
     assert "不存在" in lark.replies[-1] and lark.sent == [] and lark.owner == []
     b._handle(Ctx("ou_1", "oc_1", "om_2"), "@_user_1 查询")
-    assert "没有识别到手机号" in lark.replies[-1]
+    assert lark.sent[-1][0] == "interactive" and "查询某人" in str(lark.sent[-1][1])        # bare 查询 opens the query form
 
 
 def test_bot_query_goes_through_whitelists(tmp_path):
