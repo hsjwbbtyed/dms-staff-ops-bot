@@ -105,7 +105,7 @@ class Lark:
                .request_body(CreateMessageReactionRequestBody.builder()
                              .reaction_type(Emoji.builder().emoji_type(self.cfg.done_emoji).build())
                              .build()).build())
-        resp = self.client.im.v1.message.reaction.create(req)
+        resp = self.client.im.v1.message_reaction.create(req)
         if not resp.success():
             log.error("reaction failed: %s %s", resp.code, resp.msg)
 

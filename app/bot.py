@@ -54,6 +54,7 @@ _KEY = {STATUS: "status", RESET: "reset", GRANT: "grant", FLEET: "fleet", FLEET_
 _ACT_KEY = {"staff_pick": "fleet", "grant_pick": "grant", "grant_rm": "grant", "undo": "fleet", "reset": "reset", "grant": "grant", "fleet": "fleet", "fleet_rm": "fleet", "fleet_multi": "fleet", "fleet_swap": "fleet",
             "status": "status", "create": "create"}
 ADMIN_ONLY = "这个功能需要管理员权限。"
+NEVER_OPEN = frozenset({"grant", "grant_rm"})            # 菜单权限 (加/减): only BOT_ALLOWED_OPEN_IDS / the owner, even if BOT_OPEN_FEATURES lists it
 IT_ONLY = frozenset({"reset", "status", "create"})      # only the owner and the IT group (RESET_IT_*), whatever BOT_OPEN_FEATURES says
 
 
@@ -163,7 +164,7 @@ class StaffOpsBot:
         on = {k for k, f in (("query", c.query), ("fleet", c.fleet), ("fleet_swap", c.fleet), ("undo", c.fleet), ("grant", c.grant), ("grant_rm", c.grant), ("reset", c.reset),
                              ("status", c.status), ("change_phone", c.change_phone), ("create", c.create)) if f.enabled}
         if open_id and not self._sender_allowed(open_id):          # everyone else sees only what is open to them
-            opened = set(c.open_features)
+            opened = set(c.open_features) - NEVER_OPEN
             if "fleet" in opened:                                   # 换车队 and 撤回 are part of 添加/移除岗位 (same access key)
                 opened |= {"fleet_swap", "undo"}
             on &= (opened - IT_ONLY) | (IT_ONLY if self._it_member(open_id) else set())
@@ -503,6 +504,8 @@ class StaffOpsBot:
                 return None
             return check_access(fcfg, chat_id, open_id, self._allow_list(), self.cfg.trusted_any_chat)
         if self._chat_open(chat_id):                               # anyone else, in a group the bot is in
+            if key in NEVER_OPEN:                                   # handing out menu permissions is never open to everyone
+                return ADMIN_ONLY
             if key in IT_ONLY:                                      # 重置密码 / 在职状态: the IT group only
                 return None if self._it_member(open_id) else ADMIN_ONLY
             return None if key in self.cfg.open_features else ADMIN_ONLY

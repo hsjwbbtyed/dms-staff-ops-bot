@@ -341,3 +341,13 @@ def test_opening_fleet_opens_swap_and_undo_buttons_too(tmp_path):
     b, _ = make(tmp_path, FakeDms(), open_features=("query", "fleet"))
     on = b._features_on(STRANGER)
     assert {"query", "fleet", "fleet_swap", "undo"} <= on and not ({"grant", "grant_rm", "reset", "status", "create"} & on)
+
+
+def test_menu_permissions_are_never_open_to_everyone_even_when_listed(tmp_path):
+    fake = FakeDms()
+    b, lark = make(tmp_path, fake, open_features=("query", "fleet", "grant", "status", "change_phone"))
+    b.on_chat_added(added())
+    for i, t in enumerate(("加权限 7725550001 站点签入", "减权限 7725550001 站点签入")):
+        say(b, "@_user_1 " + t, sender=STRANGER, mid=f"om_g{i}")
+    assert lark.replies == [ADMIN_ONLY, ADMIN_ONLY] and lark.sent == []
+    assert not ({"grant", "grant_rm"} & b._features_on(STRANGER)) and "query" in b._features_on(STRANGER)
