@@ -17,6 +17,9 @@ cd ~/dms-staff-ops-bot && git pull origin merge-staff-ops && sudo systemctl rest
 - **多人派送**：`开通多人派送 <手机号>` / `关闭多人派送 <手机号>`，只有指令没有按钮；权限随「添加岗位」，可撤回，只对外部员工有效。（1e6bd66）
 - **用量统计**：`python -m app.stats [--days=N] [--since=YYYY-MM-DD] [--exclude=open_id,…]`，从审计库统计各功能被调用次数（他人 / 自己）、调用人数、成功写入 DMS 的次数。只在服务器上运行。（62550d6）
 - **完整备份**：每次写入前，把 DMS 返回的整条员工记录原样存进审计库 `backup` 表，保留 365 天；`python -m app.backup [--user-no=] [--show=<id>]` 查看。（ebd5891）
+存的内容	来源	存在哪	SOP 里的说法
+员工资料	DMS 的员工详情接口（getUserDetail）返回的整条记录，原样保存，不做删减。就是你在 DMS 外部员工管理里点进某个司机能看到的那些：姓名、手机号、状态、所属车队和岗位等。	backup 表	「把他在 DMS 里的完整资料原样存一份」
+任务和运单	DMS 派送任务列表里，挂在这个司机名下的全部任务及其运单	task_backup 表	「把他名下的全部派送任务和运单整份存档」
 - 备份文件路径：/home/Sophia/dms-staff-ops-bot/audit.db
 - **派送任务备份**：员工即将失去车队 / 岗位、或改为离职之前，先把他名下的全部派送任务和运单存进 `task_backup` 表（保留 365 天，默认全量）；备份失败则不做任何修改。`python -m app.backup --tasks [--user-no=] [--export=DIR]`，导出文件按「工号_姓名_时间.json」命名。（d0ae0eb、1a34caf）
 - **任务提醒**：换车队、跨供应商转车队、移除岗位、离职的确认卡上，显示「他名下现有 N 个派送任务（共 M 个运单）」。（d0ae0eb）
