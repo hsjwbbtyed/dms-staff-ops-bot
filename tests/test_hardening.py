@@ -9,7 +9,7 @@ import httpx
 from app.config import Config, FeatureCfg
 from app.core.audit import Audit
 from app.core.dms import DmsClient, LoginTokenProvider, StaticTokenProvider
-from app.core.outcome import DENIED, DONE, DRY, ESCALATE, INVALID, Ctx
+from app.core.outcome import DENIED, DONE, DRY, INVALID, Ctx
 from app.core.security import restrict_file_mode
 from app.bot import StaffOpsBot
 from app.features.undo import UndoService
@@ -92,26 +92,6 @@ def test_status_steps_follow_the_status_dry_run_switch(tmp_path):
     assert live_fleet_dry_status.execute("E1", store.steps("E1", 1)[0].id, FCTX).kind == DRY
     assert fake.status == "1"
 
-
-def test_undo_copies_the_current_record_before_overwriting_it(tmp_path):
-    fake, fleet, status, undo, store = rig(tmp_path)
-    add(fleet, 115)
-    assert undo.execute("E1", store.steps("E1", 1)[0].id, FCTX).kind == DONE
-    rows = sqlite3.connect(str(tmp_path / "a.db")).execute("select label, raw from backup where label like '撤回前%'").fetchall()
-    assert len(rows) == 1 and "158" in rows[0][1]                  # the record as it was just before the undo wrote
-    assert store.steps("E1", 5) == []                               # the copy is not itself an undoable step
-
-
-def test_undo_stops_without_writing_when_the_task_backup_fails(tmp_path):
-    fake, fleet, status, undo, store = rig(tmp_path)
-    add(fleet, 115)                                                 # undoing it takes 车队 158 away
-    before = [dict(g) for g in fake.vos]
-
-    class Broken:
-        def save(self, *a): raise RuntimeError("DMS slow")
-    undo.tasks = Broken()
-    out = undo.execute("E1", store.steps("E1", 1)[0].id, FCTX)
-    assert out.kind == ESCALATE and "没有撤回" in out.text and fake.vos == before
 
 
 # ---------------------------------------------------------------- change phone

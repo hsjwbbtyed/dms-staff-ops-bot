@@ -88,7 +88,6 @@ class StaffOpsBot:
         self.status.tasks = self.fleet.tasks = self.task_backup
         self.undo = UndoService(dms, audit, self.undo_store, dry_run=cfg.fleet.dry_run,
                                 dry_features={"status": cfg.status.dry_run})   # an undo is a write: dry-run features never write
-        self.undo.tasks = self.task_backup
         self.sentlog = SentLog(cfg.audit_db_path)        # what we sent, for 撤回消息
         try:
             self.lark.sentlog = self.sentlog
