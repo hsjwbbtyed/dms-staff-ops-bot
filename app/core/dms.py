@@ -491,6 +491,23 @@ class DmsClient:
         walk(body.get("data"))
         return out
 
+    def dept_paths(self) -> list[tuple[int, str, str]]:
+        """The 部门 tree as the DMS dialog shows it, flattened in tree order: (deptId, deptName, "上级 / 下级 / 本级")."""
+        body = self._call("POST", "/bas-baseapi/pc/dept-info/treeListV2", json={})
+        out: list[tuple[int, str, str]] = []
+
+        def walk(nodes, trail: list[str]) -> None:
+            for n in nodes or []:
+                name = str(n.get("deptName") or "").strip()
+                if n.get("deptId") is not None and name:
+                    out.append((int(n["deptId"]), name, " / ".join(trail + [name])))
+                walk(n.get("children"), trail + ([name] if name else []))
+        walk(body.get("data"), [])
+        return out
+
+    def dept_paths_cached(self) -> list[tuple[int, str, str]]:
+        return self._cached("dept_paths", self.dept_paths)
+
     def next_user_no(self) -> str:
         no = str(self._call("GET", "/base/user-info/getUserNo").get("data") or "").strip()
         if not no:

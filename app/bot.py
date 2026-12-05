@@ -222,8 +222,8 @@ class StaffOpsBot:
             return toast("error", "操作过于频繁，请稍后再试。")
         label, usage = MENU_ITEMS[key]
         if key == "create":                        
-            self._slow_pool.submit(self._send_create_form, chat_id, card_msg, clicker, bool(value.get("private")))
-            return toast("info", "请在下面的卡片里选择并填写。")
+            self._slow_pool.submit(self._send_create_org, chat_id, card_msg, clicker, bool(value.get("private")))
+            return toast("info", "请在下面的卡片里选择组织 / 车队。")
         if key in MENU_FORMS:                              # a form to fill in; the typed command stays available
             self._pool.submit(self._send_form, chat_id, card_msg, clicker, key, bool(value.get("private")))
             return toast("info", "请在下面的卡片里填写。")
@@ -304,91 +304,127 @@ class StaffOpsBot:
         self._pool.submit(self._handle, ctx, text)
         return toast("info", "已提交，请看下面的回复。")
 
-    # ---- 创建临时工账号: one card, a dropdown for each of 组织/车队, 岗位, 部门 (so nobody has to remember exact names)
-    _SELECT_MAX = 500          # a longer list falls back to a typed box (DMS still checks the name)
+    # ---- 创建临时工账号: dropdowns that mirror the DMS dialog. 岗位 depends on 组织 there too, so: pick the organisation
+    # first (dropdown, or type a keyword when the list is too long for a card), then one card with 岗位 / 部门 dropdowns.
+    _CARD_BUDGET = 24000          # Feishu refuses cards over ~30 KB
 
-    _POSTS_TTL_S = 3600
+    @staticmethod
+    def _opts(items: list[tuple[str, str]]) -> list[dict]:
+        return [{"text": {"tag": "plain_text", "content": t[:100]}, "value": v} for t, v in items]
 
-    def _all_post_names(self, groups) -> list[str]:
-        """Post names across every organisation (a form cannot narrow 岗位 after 组织 is picked; DMS checks the pair on submit).
-        One DMS call per organisation, so: cached for an hour, a few at a time, and on the first DMS error we stop and
-        use what we have (never wait on rate limits while other messages queue behind us)."""
-        from concurrent.futures import ThreadPoolExecutor
-        now = time.time()
-        with self._lock:
-            hit = self.__dict__.get("_post_union")
-            if hit and now - hit[0] < self._POSTS_TTL_S:
-                return hit[1]
-        stop = threading.Event()
+    def _create_card(self, els: list, note: str) -> dict:
+        return {"config": {"wide_screen_mode": True},
+                "header": {"title": {"tag": "plain_text", "content": "创建临时工账号"}, "template": "blue"},
+                "elements": [{"tag": "form", "name": "f", "elements": els},
+                             {"tag": "note", "elements": [{"tag": "plain_text", "content": note}]}]}
 
-        def one(g):
-            if stop.is_set():
-                return []
-            try:
-                return [n for _i, n, _c in self.create.dms.group_posts_cached(g.group_id)]
-            except Exception:  # noqa: BLE001
-                stop.set()
-                log.exception("posts of one group failed; using what was loaded")
-                return []
-        with ThreadPoolExecutor(max_workers=3) as ex:
-            names = sorted({n for ns in ex.map(one, groups) for n in ns}, key=str.casefold)
-        if names and not stop.is_set():
-            with self._lock:
-                self.__dict__["_post_union"] = (now, names)
-        return names
+    def _select_or_input(self, name: str, label: str, items: list[tuple[str, str]], hint: str) -> tuple[dict, bool]:
+        """A dropdown (shown text, value) when the list fits in a card, else a typed box. -> (element, is_dropdown)"""
+        if items:
+            el = {"tag": "select_static", "name": name, "required": True,
+                  "placeholder": {"tag": "plain_text", "content": f"{label}（点开选择，可输入关键字搜索）"}, "options": self._opts(items)}
+            if len(json.dumps(el, ensure_ascii=False).encode()) <= self._CARD_BUDGET:
+                return el, True
+        return {"tag": "input", "name": name, "required": True, "label": {"tag": "plain_text", "content": label},
+                "label_position": "top", "placeholder": {"tag": "plain_text", "content": hint}, "max_length": 100}, False
 
-    def _send_create_form(self, chat_id: str, card_msg: str, requester: str, private: bool) -> None:
+    def _send_create_org(self, chat_id: str, card_msg: str, requester: str, private: bool, keyword: str = "", hint: str = "") -> None:
+        try:
+            groups = sorted(self.create.dms.list_groups_cached(), key=lambda g: g.name.casefold())
+            kw = keyword.casefold()
+            pool = [g for g in groups if kw in g.name.casefold()][:100] if kw else groups
+            el, dropdown = self._select_or_input("org", "组织 / 车队", [(g.name, g.name) for g in pool], "输入车队 / 站点名称或其中一部分，如 AMG")
+            btn = {"tag": "button", "name": "submit", "action_type": "form_submit", "type": "primary",
+                   "text": {"tag": "plain_text", "content": "下一步：选岗位和部门" if dropdown else "查找"},
+                   "value": {"act": "create_org", "requester": requester, "private": private}}
+            note = ((hint + "\n") if hint else "") + ("第 1 步 / 共 2 步：和 DMS 一样，岗位要先选了组织才能选。" if dropdown else
+                    "组织太多放不进一个下拉框：先输入名称的一部分，下一步再从匹配的里面选。") \
+                + "\n熟悉的话也可以直接发指令：创建 <组织/车队> <岗位> <部门> <手机号…> <邮箱>"
+            self.lark.send(chat_id, "interactive", self._create_card([el, btn], note))
+        except Exception:  # noqa: BLE001
+            log.exception("create form step 1 failed")
+            self._safe_reply(card_msg, "没能生成选择卡片（DMS 暂时读不到组织列表），可以直接发指令：创建 <组织/车队> <岗位> <部门> <手机号…> <邮箱>")
+
+    def _create_step1_done(self, chat_id: str, card_msg: str, requester: str, private: bool, raw: str) -> None:
+        """A dropdown gives an exact name; a typed keyword is matched against DMS: one match goes on, several are listed."""
+        try:
+            groups = self.create.dms.list_groups_cached()
+            by_low = {g.name.casefold(): g.name for g in groups}
+            if raw.casefold() in by_low:
+                return self._send_create_form(chat_id, card_msg, requester, private, by_low[raw.casefold()])
+            near = [g.name for g in groups if raw.casefold() in g.name.casefold()]
+            if len(near) == 1:
+                return self._send_create_form(chat_id, card_msg, requester, private, near[0])
+            if not near:
+                return self._send_create_org(chat_id, card_msg, requester, private, hint=f"没有找到包含「{raw}」的组织/车队，请换个关键字。")
+            return self._send_create_org(chat_id, card_msg, requester, private, keyword=raw,
+                                         hint=f"包含「{raw}」的有 {len(near)} 个{'（只列前 100 个）' if len(near) > 100 else ''}，请选一个。")
+        except Exception:  # noqa: BLE001
+            log.exception("create step 1 failed")
+            self._safe_reply(card_msg, "DMS 暂时读不到组织列表，请稍后再试，或直接发指令创建。")
+
+    def _send_create_form(self, chat_id: str, card_msg: str, requester: str, private: bool, org: str) -> None:
         try:
             dms = self.create.dms
-            groups = dms.list_groups_cached()
-            orgs = sorted({g.name for g in groups}, key=str.casefold)
-            posts = self._all_post_names(groups)
-            depts = sorted({n for _i, n in dms.departments()}, key=str.casefold)
-
-            def field(name: str, label: str, opts: list[str], hint: str) -> dict:
-                if 0 < len(opts) <= self._SELECT_MAX:
-                    return {"tag": "select_static", "name": name, "required": True, "placeholder": {"tag": "plain_text", "content": f"{label}（点开选择，可输入关键字搜索）"},
-                            "options": [{"text": {"tag": "plain_text", "content": o}, "value": o} for o in opts]}
-                return {"tag": "input", "name": name, "required": True, "label": {"tag": "plain_text", "content": label},
-                        "label_position": "top", "placeholder": {"tag": "plain_text", "content": hint}, "max_length": 100}
+            group = next((g for g in dms.list_groups_cached() if g.name == org), None)
+            if not group:
+                return self._safe_reply(card_msg, f"没有找到组织/车队「{org}」，请重新点「创建临时工账号」。")
+            posts = sorted({n for _i, n, _c in dms.group_posts_cached(group.group_id)}, key=str.casefold)
+            if not posts:
+                return self._safe_reply(card_msg, f"{group.name} 下没有可分配的岗位，没法创建账号；请找 IT 看这个组织的岗位配置。")
+            depts = [(path, str(did)) for did, _n, path in dms.dept_paths_cached()]     # tree order, like the DMS dialog
 
             def inp(name: str, label: str, hint: str) -> dict:
                 return {"tag": "input", "name": name, "required": True, "label": {"tag": "plain_text", "content": label},
                         "label_position": "top", "placeholder": {"tag": "plain_text", "content": hint}, "max_length": 200}
-            els = [field("org", "组织 / 车队", orgs, "如 TAL-AMG"), field("post", "岗位", posts, "如 DSP Sorter"),
-                   field("dept", "部门", depts, "如 NE Team"),
+            post_el, _ = self._select_or_input("post", "岗位", [(n, n) for n in posts], "如 DSP Sorter")
+            dept_el, _ = self._select_or_input("dept", "部门", depts, "如 NE Team")
+            els = [{"tag": "div", "text": {"tag": "plain_text", "content": f"组织 / 车队：{group.name}"}}, post_el, dept_el,
                    inp("phones", "手机号（多个用空格、逗号隔开，最多 5 个）", "如 7725550001 7725550002"),
                    inp("email", "接收初始密码的邮箱", "如 name@gmail.com"),
                    {"tag": "button", "name": "submit", "action_type": "form_submit", "type": "primary",
                     "text": {"tag": "plain_text", "content": "提交"},
-                    "value": {"act": "create_form", "requester": requester, "private": private}}]
-            card = {"config": {"wide_screen_mode": True},
-                    "header": {"title": {"tag": "plain_text", "content": "创建临时工账号"}, "template": "blue"},
-                    "elements": [{"tag": "form", "name": "f", "elements": els},
-                                 {"tag": "note", "elements": [{"tag": "plain_text", "content":
-                                  "岗位下拉里是所有组织的岗位，提交后机器人会核对「该组织下有没有这个岗位」；会弹确认卡，你确认后才会真正创建，创建后不能撤回。"
-                                  "\n熟悉的话也可以直接发指令：创建 <组织/车队> <岗位> <部门> <手机号…> <邮箱>"}]}]}
-            self.lark.send(chat_id, "interactive", card)
+                    "value": {"act": "create_form", "requester": requester, "private": private, "org": group.name}}]
+            self.lark.send(chat_id, "interactive", self._create_card(
+                els, "第 2 步 / 共 2 步。岗位是这个组织在 DMS 里可分配的岗位；部门按 DMS 的部门树显示（上级 / 下级）。"
+                     "提交后机器人先核对，会弹确认卡，你确认后才会真正创建；创建后不能撤回。"))
         except Exception:  # noqa: BLE001
-            log.exception("create form failed")
-            self._safe_reply(card_msg, "没能生成下拉卡片（DMS 暂时读不到组织/岗位/部门），可以直接发指令：创建 <组织/车队> <岗位> <部门> <手机号…> <邮箱>")
+            log.exception("create form step 2 failed")
+            self._safe_reply(card_msg, "没能生成岗位/部门下拉卡片（DMS 暂时读不到），可以直接发指令：创建 <组织/车队> <岗位> <部门> <手机号…> <邮箱>")
 
-    def _on_create_form(self, value: dict, form: dict, clicker: str, chat_id: str, card_msg: str, toast) -> P2CardActionTriggerResponse:
+    def _on_create_step(self, act: str, value: dict, form: dict, clicker: str, chat_id: str, card_msg: str, toast) -> P2CardActionTriggerResponse:
         if clicker != value.get("requester"):
             return toast("error", "只有发起人本人可以提交。")
         fcfg = self._menu_fcfg("create")
         denied = self._access(fcfg, chat_id, clicker, _ACT_KEY.get("create", "create"))
         if denied or not fcfg.enabled or "create" not in self._features_on(clicker):
             return toast("error", denied or "该功能暂未开通，或你没有使用权限。")
-        vals = {k: " ".join(str((form or {}).get(k) or "").split())[:300] for k in ("org", "post", "dept", "phones", "email")}
-        for k, label in (("org", "组织 / 车队"), ("post", "岗位"), ("dept", "部门"), ("phones", "手机号"), ("email", "邮箱")):
+        private = bool(value.get("private"))
+        if act == "create_org":
+            raw = " ".join(str((form or {}).get("org") or "").split())[:100]
+            if not raw:
+                return toast("error", "请选择或填写「组织 / 车队」。")
+            if not self.limiter.allow(clicker):
+                return toast("error", "操作过于频繁，请稍后再试。")
+            self._slow_pool.submit(self._create_step1_done, chat_id, card_msg, clicker, private, raw)
+            return toast("info", "请在下面的卡片里选岗位和部门。")
+        vals = {k: " ".join(str((form or {}).get(k) or "").split())[:300] for k in ("post", "dept", "phones", "email")}
+        for k, label in (("post", "岗位"), ("dept", "部门"), ("phones", "手机号"), ("email", "邮箱")):
             if not vals[k]:
                 return toast("error", f"请填写「{label}」。")
+        org = " ".join(str(value.get("org") or "").split())
+        if not org:
+            return toast("error", "卡片已失效，请重新点「创建临时工账号」。")
+        if vals["dept"].isdigit():                       # the dropdown sends the department id; the command wants its name
+            name = next((n for did, n, _p in self.create.dms.dept_paths_cached() if str(did) == vals["dept"]), "")
+            if not name:
+                return toast("error", "这个部门已经不在 DMS 里了，请重新点「创建临时工账号」。")
+            vals["dept"] = name
         phones = " ".join(vals["phones"].replace("，", " ").replace(",", " ").replace("、", " ").split())
         if not self.limiter.allow(clicker):
             return toast("error", "操作过于频繁，请稍后再试。")
-        ctx = Ctx(clicker, chat_id, card_msg, private=bool(value.get("private")))
-        self._pool.submit(self._handle, ctx, f"创建 {vals['org']} {vals['post']} {vals['dept']} {phones} {vals['email']}")
+        ctx = Ctx(clicker, chat_id, card_msg, private=private)
+        self._pool.submit(self._handle, ctx, f"创建 {org} {vals['post']} {vals['dept']} {phones} {vals['email']}")
         return toast("info", "已提交，请看下面的回复。")
 
     def _forward_reset(self, ctx: Ctx, text: str, denied: str) -> None:
@@ -988,8 +1024,8 @@ class StaffOpsBot:
             return self._on_menu_pick(value, clicker, chat_id, card_msg, toast)
         if act == "menu_form":
             return self._on_menu_form(value, getattr(ev.action, "form_value", None) or {}, clicker, chat_id, card_msg, toast)
-        if act == "create_form":
-            return self._on_create_form(value, getattr(ev.action, "form_value", None) or {}, clicker, chat_id, card_msg, toast)
+        if act in ("create_org", "create_form"):
+            return self._on_create_step(act, value, getattr(ev.action, "form_value", None) or {}, clicker, chat_id, card_msg, toast)
         if act == "undo_open":
             return self._on_undo_open(value, clicker, chat_id, card_msg, toast)
         if act not in ("reset", "grant", "grant_pick", "fleet", "fleet_rm", "fleet_multi", "fleet_swap", "multi", "status", "undo", "create", "staff_pick"):
