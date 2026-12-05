@@ -18,6 +18,7 @@ STATUS, RESET, GRANT, FLEET, FLEET_REMOVE, QUERY = ("status", "reset_pwd", "menu
                                                     "query")
 CHANGE_PHONE, CHANGE_PHONE_CONFIRM = "change_phone", "change_phone_confirm"
 FLEET_SWAP = "fleet_swap"          # move a driver from his current 车队 to another one, posts unchanged
+CREATE_EXT = "create_external"     # create ONE external staff member (name, phone, mailbox, fleet; post chosen on the confirm card)
 CREATE = "create_staff"            # create internal temp-worker accounts (org + post + department + phones + mailbox)
 
 # Taken from the raw text BEFORE mentions are stripped (strip_mentions would eat "@domain").
@@ -74,6 +75,7 @@ _SWAP_WORD = re.compile(r"换车队|转车队|调车队|改车队|换到|转到|
 _MULTI_WORD = re.compile(r"多人派送|\bmulti[\s_-]?delivery\b", re.I)
 _MULTI_OFF = re.compile(r"关闭|关掉|停用|禁用|取消|去掉|\b(?:disable|turn\s+off|off|close)\b", re.I)
 _MULTI_ON = re.compile(r"开通|开启|打开|启用|开一下|\b(?:enable|turn\s+on|on|open)\b", re.I)
+_CREATE_EXT_WORD = re.compile(r"(?:创建|新建|开户|录入|建)\s*(?:一个|个)?\s*外部(?:员工|司机|人员|账号|账户)?|\bcreate\s+external\b", re.I)
 _CREATE_WORD = re.compile(r"创建|新建|开户|建账号|建账户|建号|开账号|\b(?:create|new\s+accounts?)\b", re.I)
 _CREATE_FILLER = {"账号", "账户", "帐号", "个", "临时工", "account", "accounts", "for", "of"}
 # "<号码> 这个是谁" / "who is <号码>" / "<号码> 是谁的号" / "<号码> 什么情况": asking about a number is a lookup
@@ -145,6 +147,7 @@ HELP_LINES = {          # the bot lists only the features that are switched on (
     "grant": "· 加权限：加权限 / add menu / add permission / grant <手机号或工号…> <菜单名>，给这几个人加菜单权限。菜单名说个大概就行（如 路区集包），机器人会翻遍所有菜单系统自己找，不用写站点、也不用写菜单系统，顺序不限；想给某站点所有单站点临时工一起开，写 加权限 <站点> <菜单名>",
     "grant_rm": "· 减权限：减权限 / 删权限 / 取消权限 / remove menu / revoke <手机号或工号…> <菜单名>，去掉这几个人的某个菜单权限（只去掉这个菜单和它的下级，其他权限不动；加错了也可以用它改回来，或直接发「撤回」撤销刚才那次加权限）",
     "create": "· 创建账号：创建 / 新建 / create <组织/车队> <岗位> <部门> <手机号…> <邮箱>，一个手机号一个账号（最多 5 个），顺序不限，初始密码发到该邮箱；创建后不能撤回",
+    "create_ext": "· 创建外部员工：发「创建外部员工」，机器人发一张卡片，填姓名、手机号、邮箱、车队，再点选岗位和是否开通多人派送；初始密码发到该邮箱，创建后不能撤回",
     "fleet_swap": "· 换车队：换车队 / 转车队 / transfer <手机号> <新车队>，司机从现在的车队换到新车队，岗位不变（原车队自动识别）",
     "recall_msg": "· 撤回消息：撤回消息 [条数] / 删除消息 / recall message，删掉机器人刚发的消息（默认 1 条，最多 10 条，只限 24 小时内；也可以引用某条机器人消息再发「撤回消息」）。只删消息，不会撤销已经改了的 DMS 数据",
     "undo": "· 撤回：撤回 / 撤销 / 回滚 / undo / rollback / revert [<手机号>]，撤销机器人对这个人做的上一步修改，可连续撤回",
@@ -160,6 +163,7 @@ MENU_ITEMS = {
     "grant": ("批量加菜单权限（仅私聊）", "加权限 7725550001 路区集包\n加权限 7725550001 7725550002 站点签入（多人同一个菜单）\n只写菜单名就行：不用写站点、不用写菜单系统（站点PDA 等），机器人翻遍所有菜单系统的整棵树去找；找到多个只列出来让你选，不会乱授予"),
     "grant_rm": ("减菜单权限（仅私聊）", "减权限 7725550001 路区集包\n减权限 7725550001 7725550002 站点签入（多人同一个菜单）\n只去掉这一个菜单和它的下级，其他权限不动；必须写手机号或工号"),
     "create": ("创建临时工账号", "创建 <组织/车队> <岗位> <部门> <手机号…> <邮箱>\n一个手机号一个账号，最多 5 个，初始密码发到该邮箱；创建后不能撤回"),
+    "create_ext": ("创建外部员工（司机）", "创建外部员工\n机器人发一张卡片：填姓名、手机号、邮箱、车队，再点选岗位；初始密码发到该邮箱；创建后不能撤回"),
     "reset": ("重置密码", "重置 <手机号> <邮箱>\n内部员工：重置 内部 <手机号>"),
     "status": ("离职 / 复职", "离职 <手机号>\n复职 <手机号>"),
     "change_phone": ("改司机手机号", "改手机号 <旧号> <新号>\n之后回复：验证码 <码>"),
@@ -363,6 +367,8 @@ def route(text: str) -> Route | None:
         return Route(FLEET_SWAP, phones[0] if phones else None, dry=dry, phones=phones,
                      words=tuple(_trim_suffix(w) for w in ws if not _phone_word(w) and w not in _FILLER
                                  and w.casefold() not in {"到", "去", "为", "成", "to"}))
+    if _CREATE_EXT_WORD.search(t):            # always the card: name / phone / mailbox / fleet are typed there, the post is picked
+        return Route(CREATE_EXT, None, dry=dry)
     c = _CREATE_WORD.search(t)
     if c:                                     # "创建 TAL-AMG Station Sorter NE Team 7725550001 a@gmail.com", any order
         ws = re.sub(r"试运行|\bdry\b", " ", t[:c.start()] + " " + t[c.end():], flags=re.I)

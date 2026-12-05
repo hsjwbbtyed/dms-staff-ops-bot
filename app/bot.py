@@ -28,6 +28,7 @@ from .core.security import RateLimiter, check_access, mask_phone, validate_phone
 from .features.change_phone import ChangePhoneService
 from .features.create_staff import CreateService
 from .features.create_staff import confirm_card as create_card
+from .features.create_external import CreateExternalService, confirm_card as create_ext_card
 from .features.reset_pwd import RESET_NEED_EMAIL, ResetService, choice_card, confirm_card
 from .features.fleet_add import FleetService, PICK, StaffChoice, SwapChoice, FleetSuggest
 from .features.fleet_add import confirm_card as fleet_card
@@ -45,7 +46,7 @@ from .features.multi_delivery import MultiDeliveryService
 from .features.multi_delivery import confirm_card as multi_card
 from .features.status import StatusService
 from .features.status import confirm_card as status_card
-from .router import (MULTI, _squash, MAX_QUERY_TARGETS, CHANGE_PHONE, CREATE, FLEET_SWAP, CHANGE_PHONE_CONFIRM, FLEET, FLEET_MULTI, FLEET_REMOVE, GRANT, HELP_CMD, MENU_CMD, MENU_ITEMS, RECALL_MSG, HELP_LINES, MENU_FORMS, OPTIONAL_FIELDS, QUERY, QUERY_ORG, RESET, UNDO, STATUS,
+from .router import (MULTI, _squash, MAX_QUERY_TARGETS, CHANGE_PHONE, CREATE, CREATE_EXT, FLEET_SWAP, CHANGE_PHONE_CONFIRM, FLEET, FLEET_MULTI, FLEET_REMOVE, GRANT, HELP_CMD, MENU_CMD, MENU_ITEMS, RECALL_MSG, HELP_LINES, MENU_FORMS, OPTIONAL_FIELDS, QUERY, QUERY_ORG, RESET, UNDO, STATUS,
                      UNKNOWN, Route, help_text, route)
 
 log = logging.getLogger(__name__)
@@ -53,16 +54,16 @@ log = logging.getLogger(__name__)
 # route.feature / card act -> the feature key used by BOT_OPEN_FEATURES and the help text
 _CUR_TEXT: contextvars.ContextVar[str] = contextvars.ContextVar("cur_text", default="")
 _KEY = {STATUS: "status", RESET: "reset", GRANT: "grant", FLEET: "fleet", FLEET_REMOVE: "fleet", FLEET_MULTI: "fleet", FLEET_SWAP: "fleet", MULTI: "fleet", QUERY: "query", QUERY_ORG: "query", UNDO: "fleet",
-        CHANGE_PHONE: "change_phone", CHANGE_PHONE_CONFIRM: "change_phone", CREATE: "create"}
+        CHANGE_PHONE: "change_phone", CHANGE_PHONE_CONFIRM: "change_phone", CREATE: "create", CREATE_EXT: "create"}
 # a command word with nothing after it ("转车队", "离职", "查") opens the same form card as its menu button
 _BARE_FORM = {(QUERY, False): "query", (FLEET, False): "fleet", (FLEET_REMOVE, False): "fleet", (FLEET_SWAP, False): "fleet_swap",
               (STATUS, False): "status", (RESET, False): "reset", (CHANGE_PHONE, False): "change_phone",
               (GRANT, False): "grant", (GRANT, True): "grant_rm", (CREATE, False): "create"}
 _ACT_KEY = {"staff_pick": "fleet", "grant_pick": "grant", "grant_rm": "grant", "undo": "fleet", "reset": "reset", "grant": "grant", "fleet": "fleet", "fleet_rm": "fleet", "fleet_multi": "fleet", "fleet_swap": "fleet", "multi": "fleet",
-            "status": "status", "create": "create"}
+            "status": "status", "create": "create", "create_ext": "create"}
 ADMIN_ONLY = "这个功能需要管理员权限。"
 NEVER_OPEN = frozenset({"grant", "grant_rm"})            # 菜单权限 (加/减): only BOT_ALLOWED_OPEN_IDS / the owner, even if BOT_OPEN_FEATURES lists it
-IT_ONLY = frozenset({"reset", "status", "create"})      # only the owner and the IT group (RESET_IT_*), whatever BOT_OPEN_FEATURES says
+IT_ONLY = frozenset({"reset", "status", "create", "create_ext"})      # only the owner and the IT group (RESET_IT_*), whatever BOT_OPEN_FEATURES says
 
 
 class StaffOpsBot:
@@ -93,6 +94,9 @@ class StaffOpsBot:
             pass
         self.chats = ChatRegistry(cfg.audit_db_path)      # groups the bot is in (open to anyone for cfg.open_features)
         self.change_phone = ChangePhoneService(dms, audit, dry_run=cfg.change_phone.dry_run)
+        self.create_ext = CreateExternalService(dms, audit, self.fleet, dry_run=cfg.create.dry_run,
+                                                email_domains=cfg.reset_email_domains,
+                                                target_email_domains=cfg.reset_target_email_domains)
         self.create = CreateService(dms, audit, self.fleet, dry_run=cfg.create.dry_run,
                                     email_domains=cfg.reset_email_domains,
                                     target_email_domains=cfg.reset_target_email_domains)
@@ -120,7 +124,7 @@ class StaffOpsBot:
             return self.cfg.query
         if feature in (CHANGE_PHONE, CHANGE_PHONE_CONFIRM):
             return self.cfg.change_phone
-        if feature == CREATE:
+        if feature in (CREATE, CREATE_EXT):
             return self.cfg.create
         return self.cfg.reset
 
@@ -179,7 +183,7 @@ class StaffOpsBot:
     def _features_on(self, open_id: str = "") -> set[str]:
         c = self.cfg
         on = {k for k, f in (("query", c.query), ("fleet", c.fleet), ("fleet_swap", c.fleet), ("undo", c.fleet), ("grant", c.grant), ("grant_rm", c.grant), ("reset", c.reset),
-                             ("status", c.status), ("change_phone", c.change_phone), ("create", c.create)) if f.enabled}
+                             ("status", c.status), ("change_phone", c.change_phone), ("create", c.create), ("create_ext", c.create)) if f.enabled}
         if open_id and not self._sender_allowed(open_id):          # everyone else sees only what is open to them
             opened = set(c.open_features) - NEVER_OPEN
             if "fleet" in opened:                                   # 换车队 and 撤回 are part of 添加/移除岗位 (same access key)
@@ -231,6 +235,9 @@ class StaffOpsBot:
         if not self.limiter.allow(clicker):
             return toast("error", "操作过于频繁，请稍后再试。")
         label, usage = MENU_ITEMS[key]
+        if key == "create_ext":
+            self._pool.submit(self._send_ext_form, chat_id, card_msg, clicker, bool(value.get("private")))
+            return toast("info", "请在下面的卡片里填写。")
         if key == "create":                        
             self._slow_pool.submit(self._send_create_form, chat_id, card_msg, clicker, bool(value.get("private")))
             return toast("info", "请在下面的卡片里填写。")
@@ -428,6 +435,67 @@ class StaffOpsBot:
             log.exception("create form check failed")
             self._safe_reply(card_msg, "核对时出错了，请稍后再试，或直接发指令创建。")
 
+    # ---- 创建外部员工: a form for the four typed things; the post (that fleet's posts) and 多人派送 are picked on the confirm card
+    def _send_ext_form(self, chat_id: str, card_msg: str, requester: str, private: bool,
+                       keep: dict | None = None, hint: str = "") -> None:
+        keep = keep or {}
+
+        def inp(name: str, label: str, hint_: str) -> dict:
+            el = {"tag": "input", "name": name, "required": True, "label": {"tag": "plain_text", "content": label},
+                  "label_position": "top", "placeholder": {"tag": "plain_text", "content": hint_}, "max_length": 100}
+            if keep.get(name):
+                el["default_value"] = str(keep[name])[:100]
+            return el
+        els = [inp("name", "姓名", "司机的姓名，如 John Smith"), inp("phone", "手机号", "10 位号码，如 7725550001"),
+               inp("email", "邮箱（接收初始密码）", "如 name@gmail.com"),
+               inp("fleet", "车队", "车队名，如 LDJ-M88（不分大小写；写错了会列出相近的）"),
+               {"tag": "button", "name": "submit", "action_type": "form_submit", "type": "primary",
+                "text": {"tag": "plain_text", "content": "提交"},
+                "value": {"act": "ext_form", "requester": requester, "private": private}}]
+        note = ((hint + "\n") if hint else "") + "提交后机器人先核对，再弹确认卡；岗位和多人派送在确认卡上点选，你确认后才会真正创建，创建后不能撤回。"
+        card = {"config": {"wide_screen_mode": True},
+                "header": {"title": {"tag": "plain_text", "content": "创建外部员工"}, "template": "blue"},
+                "elements": [{"tag": "form", "name": "f", "elements": els},
+                             {"tag": "note", "elements": [{"tag": "plain_text", "content": note}]}]}
+        try:
+            if not self.lark.send(chat_id, "interactive", card):
+                self._safe_reply(card_msg, "卡片没能发出来（飞书拒绝了），请稍后再发「创建外部员工」。")
+        except Exception:  # noqa: BLE001
+            log.exception("external create form failed")
+            self._safe_reply(card_msg, "没能生成填写卡片，请稍后再发「创建外部员工」。")
+
+    def _on_ext_step(self, value: dict, form: dict, clicker: str, chat_id: str, card_msg: str, toast) -> P2CardActionTriggerResponse:
+        if clicker != value.get("requester"):
+            return toast("error", "只有发起人本人可以提交。")
+        fcfg = self._menu_fcfg("create_ext")
+        denied = self._access(fcfg, chat_id, clicker, "create")
+        if denied or not fcfg.enabled or "create_ext" not in self._features_on(clicker):
+            return toast("error", denied or "该功能暂未开通，或你没有使用权限。")
+        vals = {k: " ".join(str((form or {}).get(k) or "").split())[:200] for k in ("name", "phone", "email", "fleet")}
+        for k, label in (("name", "姓名"), ("phone", "手机号"), ("email", "邮箱"), ("fleet", "车队")):
+            if not vals[k]:
+                return toast("error", f"请填写「{label}」。")
+        if not self.limiter.allow(clicker):
+            return toast("error", "操作过于频繁，请稍后再试。")
+        self._slow_pool.submit(self._ext_from_form, chat_id, card_msg, clicker, bool(value.get("private")), vals)
+        return toast("info", "已提交，正在核对…")
+
+    def _ext_from_form(self, chat_id: str, card_msg: str, requester: str, private: bool, vals: dict) -> None:
+        """Check what was typed against DMS. A problem: the same form comes back with the rest kept and the reason (and close
+        fleet names) in its note. All good: the confirm card follows, with the post and 多人派送 to pick."""
+        try:
+            ctx = Ctx(requester, chat_id, card_msg, private=private)
+            out, plan = self.create_ext.prepare(vals["name"], vals["phone"], vals["email"], vals["fleet"], ctx)
+            if plan is None:
+                if out.kind in (INVALID, NOTFOUND):
+                    return self._send_ext_form(chat_id, card_msg, requester, private, keep=vals,
+                                               hint="⚠️ " + out.text.strip()[:300] + "\n请改正有问题的那一项再提交，其他项已经帮你保留。")
+                return self._deliver(out, ctx, None, what="创建外部员工")
+            self._send_card(ctx, create_ext_card(plan, ctx, self.cfg.create.dry_run, uuid.uuid4().hex, int(time.time())))
+        except Exception:  # noqa: BLE001
+            log.exception("external create form check failed")
+            self._safe_reply(card_msg, "核对时出错了，请稍后再试。")
+
     def _forward_reset(self, ctx: Ctx, text: str, denied: str) -> None:
         """Someone who may not reset passwords asked anyway: tell the owner (DM) who/where/what, and tell the asker that
         it was handed over. Nothing is executed. Rate-limited per person so it cannot be used to spam the owner."""
@@ -570,7 +638,7 @@ class StaffOpsBot:
     def _menu_fcfg(self, key: str):
         return {"query": self.cfg.query, "fleet": self.cfg.fleet, "fleet_swap": self.cfg.fleet, "undo": self.cfg.fleet,
                 "grant": self.cfg.grant, "grant_rm": self.cfg.grant, "reset": self.cfg.reset, "status": self.cfg.status,
-                "change_phone": self.cfg.change_phone, "create": self.cfg.create}[key]
+                "change_phone": self.cfg.change_phone, "create": self.cfg.create, "create_ext": self.cfg.create}[key]
 
     def _safe_reply(self, message_id: str, text: str) -> None:
         try:
@@ -767,6 +835,9 @@ class StaffOpsBot:
                 if r.feature == RESET:                          # not theirs to run, but never a dead end: route it to the owner
                     return self._forward_reset(ctx, text, denied)
                 return self.lark.reply(ctx.message_id, denied)
+            if r.feature == CREATE_EXT:                         # the card is the only way in: name / phone / mailbox / fleet typed, post picked
+                self.lark.react(ctx.message_id)
+                return self._send_ext_form(ctx.chat_id, ctx.message_id, ctx.requester, ctx.private)
             if r.feature == CHANGE_PHONE and (not (r.phone and r.new_phone) or r.phone == r.new_phone):
                 return self.lark.reply(ctx.message_id, "改手机号需要同时写出旧号和新号两个不同的手机号，"
                                                        "如：改手机号 <旧号> <新号>。")
@@ -1126,21 +1197,26 @@ class StaffOpsBot:
             return self._on_menu_form(value, getattr(ev.action, "form_value", None) or {}, clicker, chat_id, card_msg, toast)
         if act == "create_form":
             return self._on_create_step(act, value, getattr(ev.action, "form_value", None) or {}, clicker, chat_id, card_msg, toast)
+        if act == "ext_form":
+            return self._on_ext_step(value, getattr(ev.action, "form_value", None) or {}, clicker, chat_id, card_msg, toast)
+        if act == "create_ext":                      # the post and the 多人派送 switch come with the click (a form_submit)
+            fv = getattr(ev.action, "form_value", None) or {}
+            value = {**value, "post": str(fv.get("post") or ""), "multi": str(fv.get("multi") or "0")}
         if act == "undo_open":
             return self._on_undo_open(value, clicker, chat_id, card_msg, toast)
-        if act not in ("reset", "grant", "grant_pick", "fleet", "fleet_rm", "fleet_multi", "fleet_swap", "multi", "status", "undo", "create", "staff_pick"):
+        if act not in ("reset", "grant", "grant_pick", "fleet", "fleet_rm", "fleet_multi", "fleet_swap", "multi", "status", "undo", "create", "create_ext", "staff_pick"):
             return toast("error", "未知操作")
         if clicker != value.get("requester"):
             return toast("error", "只有发起人本人可以确认。")
         fcfg = {"grant": self.cfg.grant, "grant_pick": self.cfg.grant, "fleet": self.cfg.fleet, "fleet_rm": self.cfg.fleet, "fleet_multi": self.cfg.fleet, "fleet_swap": self.cfg.fleet, "multi": self.cfg.fleet,
-                "staff_pick": self.cfg.fleet, "undo": self.cfg.fleet, "status": self.cfg.status, "create": self.cfg.create}.get(act, self.cfg.reset)
+                "staff_pick": self.cfg.fleet, "undo": self.cfg.fleet, "status": self.cfg.status, "create": self.cfg.create, "create_ext": self.cfg.create}.get(act, self.cfg.reset)
         denied = None if self._owner_fwd(act == "reset", value, clicker) else self._access(fcfg, chat_id, clicker, _ACT_KEY.get(act, ""))
         if denied or not fcfg.enabled:
             return toast("error", denied or "该功能暂未开通。")
         issued = float(value.get("ts") or 0)                 # a card without a timestamp predates this rule: expired
         if self.cfg.card_ttl_s > 0 and time.time() - issued > self.cfg.card_ttl_s:
             return toast("error", f"这张卡片已过期（超过 {max(1, self.cfg.card_ttl_s // 60)} 分钟），请重新发起。")
-        key = f"{card_msg}:{value.get('nonce') if act in ('grant', 'grant_pick', 'staff_pick', 'fleet', 'fleet_rm', 'fleet_multi', 'fleet_swap', 'status', 'undo', 'create') or value.get('nonce') else value.get('uid', '')}"
+        key = f"{card_msg}:{value.get('nonce') if act in ('grant', 'grant_pick', 'staff_pick', 'fleet', 'fleet_rm', 'fleet_multi', 'fleet_swap', 'status', 'undo', 'create', 'create_ext') or value.get('nonce') else value.get('uid', '')}"
         with self._lock:
             if key in self._cancelled:
                 return toast("info", "这个请求已经取消，没有执行。")
@@ -1150,7 +1226,7 @@ class StaffOpsBot:
         # must answer within ~3s
         job = {"grant": self._do_grant, "grant_pick": self._do_grant_pick, "fleet": self._do_fleet, "fleet_rm": self._do_fleet,
                "fleet_multi": self._do_fleet_multi, "fleet_swap": self._do_fleet_swap, "multi": self._do_multi, "status": self._do_status, "undo": self._do_undo,
-               "create": self._do_create, "staff_pick": self._do_staff_pick}.get(act, self._do_reset)
+               "create": self._do_create, "create_ext": self._do_create_ext, "staff_pick": self._do_staff_pick}.get(act, self._do_reset)
         self._pool.submit(self._guarded, job, chat_id, card_msg, clicker, value)
         return toast("info", "处理中，结果稍后在群里通知。")
 
@@ -1177,7 +1253,7 @@ class StaffOpsBot:
 
     _OF = {"reset": ("reset_pwd", "重置密码"), "grant": ("menu_grant", "批量加菜单权限"), "fleet": ("fleet_add", "添加组织/岗位"),
            "fleet_rm": ("fleet_add", "移除岗位"), "fleet_multi": ("fleet_add", "修改岗位"), "fleet_swap": ("fleet_add", "换车队"), "multi": ("multi_delivery", "多人派送"),
-           "status": ("status", "改在职状态"), "undo": ("undo", "撤回操作"), "create": ("create_staff", "创建账号")}
+           "status": ("status", "改在职状态"), "undo": ("undo", "撤回操作"), "create": ("create_staff", "创建账号"), "create_ext": ("create_external", "创建外部员工")}
 
     def _guarded(self, job, chat_id: str, card_msg: str, clicker: str, value: dict) -> None:
         """Run a card job; an exception that gets out of it (after the DMS write, say) must not vanish with the thread."""
@@ -1213,7 +1289,7 @@ class StaffOpsBot:
         if clicker != value.get("requester"):
             return toast("error", "只有发起人本人可以取消。")
         fcfg = {"grant": self.cfg.grant, "fleet": self.cfg.fleet, "fleet_rm": self.cfg.fleet, "fleet_multi": self.cfg.fleet, "fleet_swap": self.cfg.fleet, "multi": self.cfg.fleet,
-                "undo": self.cfg.fleet, "status": self.cfg.status, "create": self.cfg.create}.get(of, self.cfg.reset)
+                "undo": self.cfg.fleet, "status": self.cfg.status, "create": self.cfg.create, "create_ext": self.cfg.create}.get(of, self.cfg.reset)
         denied = None if self._owner_fwd(of == "reset", value, clicker) else self._access(fcfg, chat_id, clicker, _ACT_KEY.get(of, ""))
         if denied or not fcfg.enabled:
             return toast("error", denied or "该功能暂未开通。")
@@ -1235,10 +1311,9 @@ class StaffOpsBot:
         """Send a confirm card. Every button carries the id of the message that asked for it (`qid`), so that when the
         change is done the bot can put the 完成 emoji on the ORIGINAL question."""
         for el in card.get("elements") or []:
-            if el.get("tag") == "action":
-                for btn in el.get("actions") or []:
-                    if isinstance(btn.get("value"), dict):
-                        btn["value"]["qid"] = ctx.message_id
+            for btn in (el.get("actions") or []) + (el.get("elements") or [] if el.get("tag") == "form" else []):
+                if isinstance(btn.get("value"), dict):
+                    btn["value"]["qid"] = ctx.message_id
         self.lark.send(ctx.chat_id, "interactive", card, reply_to=ctx.message_id)
 
     def _ack(self, out: Outcome, value: dict) -> None:
@@ -1339,6 +1414,24 @@ class StaffOpsBot:
         self._ack(out, value)
         if out.kind == ESCALATE:
             self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：创建账号\n"
+                               f"{self.lark.who(requester, chat_id)}")
+
+    def _do_create_ext(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
+        ctx = Ctx(requester, chat_id, card_msg)
+        try:
+            out = self.create_ext.execute(int(value["gid"]), int(value["post"]), str(value.get("name", "")),
+                                          str(value.get("phone", "")), str(value.get("email", "")),
+                                          value.get("multi") == "1", bool(value.get("dry")), ctx)
+        except (KeyError, ValueError):
+            out = Outcome(INVALID, "没有选岗位，没有创建账号，请重新发起。")
+        except Exception:  # noqa: BLE001
+            log.exception("create external staff failed")
+            out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "create_external execute raised, see log")
+        self._note_not_undoable(out, "create_external", "创建外部员工", requester, value)
+        self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> {out.text}'})
+        self._ack(out, value)
+        if out.kind == ESCALATE:
+            self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：创建外部员工\n"
                                f"{self.lark.who(requester, chat_id)}")
 
     def _do_undo(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:

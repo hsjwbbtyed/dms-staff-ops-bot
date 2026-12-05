@@ -559,6 +559,19 @@ class DmsClient:
             raise DmsError(body.get("code"), f"create returned no userId: {body.get('data')!r}")
         return uid
 
+    def add_external(self, user_no: str, name: str, phone: str, email: str, group_dtos: list[dict], multi: bool = False,
+                     area_code: str = "+1") -> str:
+        """Create an external staff member (外部员工管理 → 新增; HAR: getUserNo -> externalStaffUserAdd -> sendUserPwd).
+        userMold "0", userType "01". Returns the encrypted userId (what sendUserPwd wants)."""
+        body = self._call("POST", "/bas-baseapi/pc/user-info/externalStaffUserAdd", retry_limited=1, json={
+            "userName": name, "status": "0", "userMold": "0", "areaCode": area_code, "email": email, "userNo": user_no,
+            "openLogin": 0, "userType": "01", "isMultiDelivery": int(bool(multi)), "phoneNumber": phone,
+            "baseUserGroupsDTOList": group_dtos})
+        uid = str((body.get("data") or {}).get("userId") or "")
+        if not uid:
+            raise DmsError(body.get("code"), f"create returned no userId: {body.get('data')!r}")
+        return uid
+
     def send_user_pwd(self, user_id_str: str, email: str) -> None:
         self._call("POST", "/bas-baseapi/pc/user-info/sendUserPwd", json={"email": email, "userId": user_id_str},
                    retry_limited=1)
