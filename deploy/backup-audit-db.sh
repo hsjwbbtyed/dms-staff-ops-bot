@@ -16,8 +16,11 @@ APP_DIR="${APP_DIR:-$HOME/dms-staff-ops-bot}"
 DB="${AUDIT_DB_PATH:-$APP_DIR/audit.db}"
 DEST="${BACKUP_DIR:-$HOME/audit-backups}"
 KEEP="${KEEP_DAYS:-14}"
-PY="${PYTHON:-$APP_DIR/venv/bin/python}"
-[ -x "$PY" ] || PY=python3
+PY="${PYTHON:-}"
+if [ -z "$PY" ]; then
+  for c in "$APP_DIR/.venv/bin/python" "$APP_DIR/venv/bin/python"; do [ -x "$c" ] && PY="$c" && break; done
+fi
+[ -x "${PY:-}" ] || PY=python3
 
 [ -f "$DB" ] || { echo "找不到库文件：$DB" >&2; exit 1; }
 mkdir -p "$DEST"

@@ -12,7 +12,7 @@ import time
 from ..core.audit import Audit
 from ..core.card import with_cancel
 from ..core.dms import per_user, STATUS_NAME, DmsAuthError, DmsClient, DmsError, same_phone
-from ..core.outcome import CONFIRM, DENIED, DONE, ESCALATE, INVALID, NOOP, NOTFOUND, Ctx, Outcome
+from ..core.outcome import CONFIRM, DENIED, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, Ctx, Outcome
 from ..core.security import validate_phone
 from ..core.undo import Entry, UndoStore, same_state, state_of
 
@@ -24,8 +24,35 @@ NOTHING = ("没有可撤回的记录。只有机器人改过的「添加/移除�
 
 
 class UndoService:
-    def __init__(self, dms: DmsClient, audit: Audit, store: UndoStore, dry_run: bool = False):
+    def __init__(self, dms: DmsClient, audit: Audit, store: UndoStore, dry_run: bool = False,
+                 dry_features: dict[str, bool] | None = None):
+        """dry_run: the fleet switch (FLEET_DRY_RUN), the default for every step. dry_features: a different switch for
+        steps made by another feature (e.g. {"status": STATUS_DRY_RUN}). A dry-run feature never writes, undo included."""
         self.dms, self.audit, self.store, self.dry_run = dms, audit, store, dry_run
+        self.dry_features = dry_features or {}
+        self.tasks = None                     # TaskBackup, set by the bot: his 派送任务 are copied before undo removes a 车队/岗位
+
+    def _dry(self, feature: str) -> bool:
+        return self.dry_features.get(feature, self.dry_run)
+
+    def _backup_tasks(self, ctx: Ctx, detail: dict, new_dtos, base: dict) -> Outcome | None:
+        """Undoing an "add" takes a 车队/岗位 away: copy his tasks and waybills first. None = done or nothing to protect;
+        an Outcome = the copy failed and the caller must return it WITHOUT writing."""
+        if not self.tasks:
+            return None
+        have = {(int(g["groupId"]), int(p)) for g in detail.get("baseUserGroupsInfoVOS") or [] for p in g.get("postList") or []}
+        keep = {(int(d["groupId"]), int(p)) for d in new_dtos for p in d.get("postList") or []}
+        if not (have - keep):
+            return None
+        try:
+            n_tasks, n_way = self.tasks.save(FEATURE, ctx.requester, detail, "撤回")
+        except Exception as e:  # noqa: BLE001 - no backup means no change
+            self.audit.log(event="task_backup_failed", target_user_no=str(detail.get("userNo", "")), detail=repr(e)[:200], **base)
+            return Outcome(ESCALATE, f"工号 {detail.get('userNo', '')} 名下的任务没能先备份，所以没有撤回。请稍后重试，仍不行请找 IT。",
+                           f"task backup failed: {e!r}"[:300])
+        self.audit.log(event="task_backup", target_user_no=str(detail.get("userNo", "")),
+                       detail=f"tasks={n_tasks} waybills={n_way}", **base)
+        return None
 
     def _base(self, ctx: Ctx, **kw) -> dict:
         return dict(feature=FEATURE, requester=ctx.requester, chat_id=ctx.chat_id, message_id=ctx.message_id,
@@ -136,6 +163,16 @@ class UndoService:
                 return Outcome(INVALID, "这位员工之后又有新的操作，请重新发「撤回」。")
             detail = self.dms.get_detail(uid)
             user_no = str(detail.get("userNo", ""))
+            if self._dry(entry.feature):
+                self.audit.log(event="dry_run", target_user_no=user_no, detail=f"undo step {entry.id}: {entry.label}"[:200], **base)
+                return Outcome(DRY, f"[试运行] 工号 {user_no} 将撤回：{entry.label}，未写入 DMS。")
+            bad = self._backup_tasks(ctx, detail, list(entry.before["dtos"]), base)
+            if bad:
+                return bad
+            # the record as it is NOW is copied (raw) before it is overwritten; a copy that cannot be stored stops the write.
+            # The row is marked undone at once so it never shows up as a step of its own (an undo is not chained).
+            sid = self.store.snapshot(FEATURE, ctx.requester, uid, detail, f"撤回前：{entry.label}"[:300])
+            self.store.undone(sid)
             self.audit.log(event="attempt", target_user_no=user_no, detail=f"undo step {entry.id}: {entry.label}"[:200], **base)
             self.dms.update_external_state(detail, entry.before["status"], list(entry.before["dtos"]), entry.before.get("multi"))
             after = self.dms.get_detail(uid)

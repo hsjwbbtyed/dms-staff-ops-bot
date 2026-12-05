@@ -104,7 +104,7 @@ def test_query_several_numbers_one_per_line(tmp_path):
     b, lark = bot(tmp_path, FakeDms())
     seen = []
 
-    def fake_run(phone, ctx, job=""):
+    def fake_run(phone, ctx, job="", full=True):
         seen.append((phone, job))
         return (Outcome(DONE, "ok"), {"elements": [{"text": {"content": phone}}]}) if phone != "7725550002" \
             else (Outcome(NOTFOUND, "查不到"), None)

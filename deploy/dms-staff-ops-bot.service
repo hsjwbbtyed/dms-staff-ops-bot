@@ -13,6 +13,8 @@ WorkingDirectory=/opt/dms-staff-ops-bot
 # secrets (LARK_APP_SECRET, DMS login / token plugin config) live ONLY in this file, mode 600, never in git
 EnvironmentFile=/etc/dms-staff-ops-bot/bot.env
 ExecStart=/opt/dms-staff-ops-bot/.venv/bin/python main.py
+# files the bot creates (audit.db holds raw employee records) are readable by the bot user only
+UMask=0077
 Restart=always
 RestartSec=10
 # a bot that cannot start (bad config) should not loop forever silently

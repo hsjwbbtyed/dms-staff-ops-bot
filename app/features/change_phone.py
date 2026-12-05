@@ -146,8 +146,24 @@ class ChangePhoneService:
             return Outcome(INVALID, "没有待确认的改手机号请求（或验证码已过期），请重新发起修改。")
         base = self._base(ctx, phone=pending.old_phone, target_user_no=pending.user_no)
         try:
-            self.audit.log(event="attempt", detail=f"new={mask_phone(pending.new_phone)}", **base)
-            self.dms.update_external_phone(pending.detail, pending.new_phone, code)
+            # one write per employee at a time, and the write is built from the record as it is NOW: the one stored when
+            # the SMS was sent can be minutes old (a 换车队 / 离职 in between would be silently undone by it)
+            with self.dms._user_lock(str(pending.user_id_str)):
+                fresh = self.dms.get_detail(pending.user_id_str)
+                if not same_phone(fresh.get("phoneNumber", ""), pending.old_phone):
+                    with self._lock:
+                        self._pending.pop(key, None)
+                    reason = "确认时员工详情里的手机号已不是原来的号码"
+                    self.audit.log(event="stale_pending", detail=reason, **base)
+                    return Outcome(INVALID, f"工号 {pending.user_no} 的资料在你发起之后被改动过（手机号已变），"
+                                            "为避免覆盖，没有修改。请重新发起「改手机号」。")
+                if str(fresh.get("status", "")) != ACTIVE:
+                    with self._lock:
+                        self._pending.pop(key, None)
+                    self.audit.log(event="stale_pending", detail="no longer active", **base)
+                    return Outcome(DENIED, f"工号 {pending.user_no} 现在不是在职状态，没有修改手机号。")
+                self.audit.log(event="attempt", detail=f"new={mask_phone(pending.new_phone)}", **base)
+                self.dms.update_external_phone(fresh, pending.new_phone, code)
             after = self.dms.get_detail(pending.user_id_str).get("phoneNumber", "")
             if not same_phone(after, pending.new_phone):
                 reason = f"保存后手机号仍为 {after!r}，与预期 {pending.new_phone} 不符"

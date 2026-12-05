@@ -86,7 +86,9 @@ class StaffOpsBot:
         self.status.undo = self.fleet.undo = self.multi.undo = self.undo_store
         self.task_backup = TaskBackup(dms, cfg.audit_db_path)   # his tasks are copied before he loses a 车队/岗位 or goes 离职
         self.status.tasks = self.fleet.tasks = self.task_backup
-        self.undo = UndoService(dms, audit, self.undo_store)
+        self.undo = UndoService(dms, audit, self.undo_store, dry_run=cfg.fleet.dry_run,
+                                dry_features={"status": cfg.status.dry_run})   # an undo is a write: dry-run features never write
+        self.undo.tasks = self.task_backup
         self.sentlog = SentLog(cfg.audit_db_path)        # what we sent, for 撤回消息
         try:
             self.lark.sentlog = self.sentlog
@@ -887,7 +889,7 @@ class StaffOpsBot:
             if r.feature == QUERY and len(r.targets) > 1:
                 return self._query_many(r, ctx)
             if r.feature == QUERY:
-                out, card = self.query.run(r.phone, ctx, r.job)
+                out, card = self.query.run(r.phone, ctx, r.job, full=self._query_full(ctx.requester))
                 if card:
                     self._send_card(ctx, card)
                 else:
@@ -995,13 +997,21 @@ class StaffOpsBot:
             except Exception:  # noqa: BLE001 - the user notice is best effort
                 log.exception("could not tell the requester about the error")
 
+    def _query_full(self, open_id: str) -> bool:
+        """Full name and phone in a 查询 card only for admins and the IT group; everyone else gets them masked
+        (QUERY_MASK_OPEN_USERS=false turns the masking off)."""
+        if not self.cfg.query_mask_open_users:
+            return True
+        return self._sender_allowed(open_id) or self._it_member(open_id)
+
     def _query_many(self, r: Route, ctx: Ctx) -> None:
         """One lookup per line of the message: a card for each person found, one summary for the numbers that failed."""
         if len(r.targets) > MAX_QUERY_TARGETS:
             return self.lark.reply(ctx.message_id, f"一次最多查 {MAX_QUERY_TARGETS} 个号码，你发了 {len(r.targets)} 个，请分批。")
         failed, found = [], 0
+        full = self._query_full(ctx.requester)
         for phone, job in r.targets:
-            out, card = self.query.run(phone, ctx, job)
+            out, card = self.query.run(phone, ctx, job, full=full)
             if card:
                 found += 1
                 self._send_card(ctx, card)

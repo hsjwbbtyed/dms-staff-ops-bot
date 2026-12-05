@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from ..core.audit import Audit
 from ..core.dms import STATUS_NAME, DmsAuthError, DmsClient, DmsError, Staff, digits
 from ..core.outcome import DONE, ESCALATE, INVALID, NOTFOUND, TOKEN_HELP, Ctx, Outcome
+from ..core.security import mask_phone
 from .fleet_add import FleetService
 from .menu_grant import _walk
 
@@ -101,14 +102,19 @@ class QueryService:
         return "\n".join(lines)
 
     # ------------------------------------------------------------------ lookup
-    def _section(self, kind: str, staff: Staff, detail: dict, phone: str) -> str:
+    @staticmethod
+    def _mask_name(name: str) -> str:
+        """First character only ("张三" -> "张*"); a name DMS already masked is kept as it is."""
+        return name if "*" in name or len(name) <= 1 else name[0] + "*" * (len(name) - 1)
+
+    def _section(self, kind: str, staff: Staff, detail: dict, phone: str, full: bool = True) -> str:
         internal = kind == "internal"
         mold = {"0": "正式员工", "1": "临时工"}.get(str(detail.get("userMold", staff.mold)), "")
         status = STATUS_NAME.get(str(detail.get("status", staff.status)), "未知")
         lines = [f"**{'内部员工' if internal else '外部员工（司机）'}**",
-                 f"**姓名**：{detail.get('userName') or staff.name_masked}",
+                 f"**姓名**：{(detail.get('userName') or staff.name_masked) if full else self._mask_name(staff.name_masked or detail.get('userName') or '')}",
                  f"**工号**：{staff.job_number or staff.user_no}",
-                 f"**手机**：{detail.get('phoneNumber') or phone}",
+                 f"**手机**：{(detail.get('phoneNumber') or phone) if full else mask_phone(digits(detail.get('phoneNumber') or phone))}",
                  f"**状态**：{status}"]
         if internal and mold:
             lines.append(f"**类型**：{mold}")
@@ -157,9 +163,12 @@ class QueryService:
                     out.setdefault(staff.user_id_str, (kind, staff))
         return list(out.values())
 
-    def run(self, raw_phone: str | None, ctx: Ctx, job: str = "") -> tuple[Outcome, dict | None]:
+    def run(self, raw_phone: str | None, ctx: Ctx, job: str = "", full: bool = True) -> tuple[Outcome, dict | None]:
+        """full=False (asker is not an admin / IT member): the card shows the name and phone masked. The phone the
+        asker typed is already known to them; what must not leak is the full record of someone they only know by
+        employee number."""
         if job:
-            out, card = self._run_job(job, ctx)
+            out, card = self._run_job(job, ctx, full)
             if card or not raw_phone:
                 return out, card                                    # found, or nothing else to try as a phone number
         phone = digits(raw_phone or "")
@@ -178,7 +187,7 @@ class QueryService:
                     continue                                        # fuzzy hit on somebody else
                 users.append(staff.user_no)
                 if len(sections) < MAX_MATCHES:
-                    sections.append(self._section(kind, staff, detail, phone))
+                    sections.append(self._section(kind, staff, detail, phone, full))
         except DmsAuthError as e:
             self.audit.log(event="auth_error", detail=str(e), **base)
             return Outcome(ESCALATE, "DMS 登录已失效，已通知管理员，请稍后再试。", f"DMS token 失效/无权限：{e}\n{TOKEN_HELP}"), None
@@ -193,7 +202,7 @@ class QueryService:
         return Outcome(DONE, f"{phone} 查到 {len(users)} 人"), _card(sections, len(users))
 
 
-    def _run_job(self, job: str, ctx: Ctx) -> tuple[Outcome, dict | None]:
+    def _run_job(self, job: str, ctx: Ctx, full: bool = True) -> tuple[Outcome, dict | None]:
         base = self._base(ctx, phone=job)
         sections: list[str] = []
         users: list[str] = []
@@ -202,7 +211,7 @@ class QueryService:
                 detail = self.dms.get_detail(staff.user_id_str)
                 users.append(staff.user_no)
                 if len(sections) < MAX_MATCHES:
-                    sections.append(self._section(kind, staff, detail, ""))
+                    sections.append(self._section(kind, staff, detail, "", full))
         except DmsAuthError as e:
             self.audit.log(event="auth_error", detail=str(e), **base)
             return Outcome(ESCALATE, "DMS 登录已失效，已通知管理员，请稍后再试。", f"DMS token 失效/无权限：{e}\n{TOKEN_HELP}"), None

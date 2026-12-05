@@ -114,7 +114,10 @@ PAGE_SIZE, MAX_PAGES = 50, 40
 
 class TokenProvider(Protocol):
     def get(self) -> str: ...
-    def refresh(self) -> str: ...
+    def refresh(self, stale: str = "") -> str:
+        """A new token. `stale` = the token the failed request used: if the provider already holds a different one,
+        another thread has just refreshed it and that token is returned without logging in again."""
+        ...
 
 
 class StaticTokenProvider:
@@ -123,15 +126,19 @@ class StaticTokenProvider:
 
     def __init__(self, token: str, fallback: "TokenProvider | None" = None):
         self._token, self._fallback = token, fallback
+        self._lock = threading.Lock()
 
     def get(self) -> str:
         return self._token
 
-    def refresh(self) -> str:
-        if self._fallback is None:
-            raise DmsAuthError(CODE_UNAUTHORIZED, "token expired; set DMS_USERNAME/DMS_PASSWORD for auto login")
-        self._token = self._fallback.refresh()
-        return self._token
+    def refresh(self, stale: str = "") -> str:
+        with self._lock:
+            if stale and self._token != stale:
+                return self._token                    # another thread already replaced the expired token
+            if self._fallback is None:
+                raise DmsAuthError(CODE_UNAUTHORIZED, "token expired; set DMS_USERNAME/DMS_PASSWORD for auto login")
+            self._token = self._fallback.refresh()
+            return self._token
 
 
 class LoginNeedsHuman(DmsAuthError):
@@ -194,8 +201,10 @@ class LoginTokenProvider:
                 self._token = self._do_login()
             return self._token
 
-    def refresh(self) -> str:
+    def refresh(self, stale: str = "") -> str:
         with self._lock:
+            if stale and self._token and self._token != stale:
+                return self._token                    # someone else logged in while this call waited for the lock
             self._token = self._do_login()
             return self._token
 
@@ -245,8 +254,10 @@ class PluginTokenProvider:
                 self._token = self._run(False)
             return self._token
 
-    def refresh(self) -> str:
+    def refresh(self, stale: str = "") -> str:
         with self._lock:
+            if stale and self._token and self._token != stale:
+                return self._token                    # someone else forced a fresh token while this call waited
             self._token = self._run(True)
             return self._token
 
@@ -320,11 +331,12 @@ class DmsClient:
         """retry_limited: how many times to wait and retry on DMS's 1100020 "请求频繁".
         A rejected request was not executed (data=null), so retrying a write is safe; only
         reset calls opt in, searches/reads just fail fast."""
-        headers = {"Authorization": f"Bearer {self._tokens.get()}"}
+        used = self._tokens.get()
+        headers = {"Authorization": f"Bearer {used}"}
         resp = self._http.request(method, path, json=json, headers=headers)
         if resp.status_code == 401 and _retry:
-            self._tokens.refresh()
-            return self._call(method, path, json=json, _retry=False)
+            self._tokens.refresh(used)
+            return self._call(method, path, json=json, _retry=False, retry_limited=retry_limited)
         resp.raise_for_status()
         body = resp.json()
         code = body.get("code")
@@ -338,8 +350,8 @@ class DmsClient:
             raise DmsRateLimited(code, body.get("msg", ""))
         if code == CODE_UNAUTHORIZED:
             if _retry:
-                self._tokens.refresh()
-                return self._call(method, path, json=json, _retry=False)
+                self._tokens.refresh(used)
+                return self._call(method, path, json=json, _retry=False, retry_limited=retry_limited)
             raise DmsAuthError(code, body.get("msg", ""))
         raise DmsError(code, body.get("msg", ""))
 

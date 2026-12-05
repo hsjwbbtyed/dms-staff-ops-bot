@@ -104,3 +104,19 @@ class RateLimiter:
                 for k in [k for k, v in self._hits.items() if not v or now - v[-1] > self.window_s]:
                     del self._hits[k]
             return True
+
+
+def restrict_file_mode(path: str) -> list[str]:
+    """chmod 600 the SQLite file and its -wal/-shm/-journal companions (they hold raw employee records, task data and
+    open_ids): owner only. SQLite gives new -wal/-shm files the mode of the main file. Returns the paths changed."""
+    import os
+    changed = []
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        f = path + suffix
+        try:
+            if os.path.isfile(f) and (os.stat(f).st_mode & 0o777) != 0o600:
+                os.chmod(f, 0o600)
+                changed.append(f)
+        except OSError:
+            pass                                              # not ours to chmod: the log line below is the only warning
+    return changed
