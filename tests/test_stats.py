@@ -33,3 +33,23 @@ def test_every_snapshot_keeps_the_full_raw_record(tmp_path, capsys):
     assert len(capsys.readouterr().out.strip().splitlines()) == 16
     main(["x", f"--db={p}", "--show=1"])
     assert json.loads(capsys.readouterr().out)["extra"] == {"deep": [1, 2]}
+
+
+def test_drivers_are_found_by_phone_or_name_and_exported_by_name(tmp_path, capsys):
+    import os
+    from app.backup import main
+    from app.core.tasks import TaskBackup
+
+    class D:
+        def driver_tasks(self, i): return [{"id": 1}]
+        def task_waybills(self, t): return [{"waybillNo": "W1"}]
+    p = str(tmp_path / "t.db")
+    tb = TaskBackup(D(), p)
+    tb.save("fleet_add", "ou_1", {"userId": 7, "userNo": "7", "userName": "Xuran  You", "phoneNumber": "7725550001"}, "swap")
+    tb.save("fleet_add", "ou_1", {"userId": 8, "userNo": "8", "userName": "Other One", "phoneNumber": "9996660002"}, "swap")
+    for args, n in ((["--phone=(772) 555-0001"], 1), (["--phone=0002"], 1), (["--name=xuran"], 1), (["--name=o"], 2), ([], 2)):
+        main(["x", "--tasks", f"--db={p}", *args])
+        assert len(capsys.readouterr().out.strip().splitlines()) == n, args
+    out = str(tmp_path / "out")
+    main(["x", "--tasks", f"--db={p}", "--name=Xuran", f"--export={out}"])
+    assert [f for f in os.listdir(out)][0].startswith("Xuran_You_7_")

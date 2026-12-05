@@ -1,7 +1,8 @@
 """Look at the full employee-record copies the bot stored before each change (read-only):
-    python -m app.backup [--user-no=496358] [--days=30] [--show=<id>] [--db=audit.db]
-Tasks:  python -m app.backup --tasks [--user-no=…] [--export=DIR]  lists the 派送任务/运单 copies taken before a change
-(--export writes one JSON file per copy, named 工号_姓名_时间.json).
+    python -m app.backup [--phone=7725550001] [--name=Xuran] [--user-no=496358] [--days=30] [--show=<id>] [--db=audit.db]
+Find a driver by --phone=<号码，后几位也行> or --name=<名字的一部分>; --user-no=<员工编号> also works.
+Tasks:  python -m app.backup --tasks [--phone=… | --name=… | --user-no=…] [--export=DIR]  lists the 派送任务/运单 copies taken before a change
+(--export writes one JSON file per copy, named 姓名_员工编号_时间.json).
 Without --show it lists (id, time, who, feature, what); with --show=<id> it prints that raw record as JSON,
 which is what DMS held right before the bot wrote. Holds real phone numbers and names: keep audit.db private."""
 from __future__ import annotations
@@ -12,6 +13,27 @@ import sys
 
 from .core.undo import UndoStore
 from .timeutil import utc_text_to_et
+
+
+def _filters(opts: dict, name_col: str) -> tuple[list[str], list]:
+    """--phone (digits, any formatting; the full number or its last digits), --name (part of the name, any case),
+    --user-no (DMS 员工编号). External drivers are normally found by phone or name."""
+    import re
+    where, params = [], []
+    if opts.get("phone"):
+        digits = re.sub(r"\D", "", opts["phone"])
+        where.append("raw LIKE ?")
+        params.append(f"%{digits}%")
+    if opts.get("name"):
+        where.append(f"(raw LIKE ? OR {name_col} LIKE ?)")
+        params += [f"%{opts['name']}%", f"%{opts['name']}%"]
+    if opts.get("user-no"):
+        where.append("user_no = ?")
+        params.append(opts["user-no"])
+    if opts.get("days", "").isdigit():
+        where.append("ts >= datetime('now', ?)")
+        params.append(f"-{int(opts['days'])} days")
+    return where, params
 
 
 def main(argv: list[str]) -> None:
@@ -25,13 +47,7 @@ def main(argv: list[str]) -> None:
         row = conn.execute("SELECT raw FROM backup WHERE id=?", (int(opts["show"]),)).fetchone()
         print(row[0] if row else "没有这条备份。")
         return
-    where, params = [], []
-    if opts.get("user-no"):
-        where.append("user_no = ?")
-        params.append(opts["user-no"])
-    if opts.get("days", "").isdigit():
-        where.append("ts >= datetime('now', ?)")
-        params.append(f"-{int(opts['days'])} days")
+    where, params = _filters(opts, "''")
     sql = "SELECT id, ts, requester, feature, user_no, label FROM backup" + (" WHERE " + " AND ".join(where) if where else "")
     for r in conn.execute(sql + " ORDER BY id DESC LIMIT 100", params).fetchall()[::-1]:
         print(f"#{r[0]} | {utc_text_to_et(r[1])} | 工号 {r[4] or '-'} | {r[3]} | {r[5]} | by {r[2] or '-'}")
@@ -45,10 +61,7 @@ def tasks_main(argv: list[str]) -> None:
     from .core.tasks import TaskBackup
     TaskBackup(None, path)
     conn = sqlite3.connect(path)
-    where, params = [], []
-    if opts.get("user-no"):
-        where.append("user_no = ?")
-        params.append(opts["user-no"])
+    where, params = _filters(opts, "user_name")
     rows = conn.execute("SELECT id, ts, user_no, user_name, label, tasks, waybills, truncated, requester, raw FROM task_backup"
                         + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY id DESC LIMIT 100", params).fetchall()
     for r in rows[::-1]:
@@ -56,7 +69,7 @@ def tasks_main(argv: list[str]) -> None:
               f"{'（运单只存了最新的任务）' if r[7] else ''} | by {r[8] or '-'}")
         if opts.get("export"):
             os.makedirs(opts["export"], exist_ok=True)
-            name = re.sub(r"[^\w.-]+", "_", f"{r[2]}_{r[3]}_{r[1]}") + ".json"
+            name = re.sub(r"[^\w.-]+", "_", f"{r[3]}_{r[2]}_{r[1]}") + ".json"          # 姓名_员工编号_时间
             with open(os.path.join(opts["export"], name), "w", encoding="utf-8") as f:
                 f.write(r[9])
             os.chmod(os.path.join(opts["export"], name), 0o600)

@@ -71,7 +71,8 @@ class TaskBackup:
         waybills = {str(t["id"]): wl for t, wl in zip(fetch, lists)}
         n_way = sum(len(v) for v in waybills.values())
         raw = json.dumps({"driver": {"userId": detail.get("userId"), "userNo": detail.get("userNo"),
-                                     "userName": detail.get("userName")},
+                                     "userName": detail.get("userName"),
+                                     "phoneNumber": detail.get("phoneNumber")},
                           "tasks": tasks, "waybills": waybills}, ensure_ascii=False, default=str)
         try:
             with self._lock:
