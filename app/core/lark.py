@@ -113,7 +113,7 @@ class Lark:
         """True when Lark accepted the message (callers that promise something to a person check it)."""
         req = (CreateMessageRequest.builder().receive_id_type(id_type)
                .request_body(CreateMessageRequestBody.builder().receive_id(receive_id)
-                             .msg_type(msg_type).content(json.dumps(content)).build()).build())
+                             .msg_type(msg_type).content(json.dumps(content, ensure_ascii=False)).build()).build())   # CJK as UTF-8: half the bytes against Feishu's ~30 KB card limit
         resp = self.client.im.v1.message.create(req)
         if not resp.success():
             log.error("send failed: %s %s", resp.code, resp.msg)

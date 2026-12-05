@@ -630,3 +630,21 @@ def test_owner_private_chat_needs_no_group_whitelist_but_others_still_do(tmp_pat
     assert b._access(cfg.create, "oc_dm", "ou_own", "create") is None
     assert b._access(cfg.create, "oc_dm", "ou_it", "create")                       # someone else, same chat id: still denied
     assert b._access(cfg.create, "oc_group", "ou_own", "create")                   # and a group stays whitelist-only
+
+
+def test_create_form_with_a_huge_department_tree_types_the_department_and_always_reports_a_refused_send(tmp_path):
+    from app.core.dms import Group
+    cfg = Config(create=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=["ou_1"])
+    lark = FakeLark()
+    c = FakeMenuDms().client()
+    c.list_groups_cached = lambda: [Group(7, "TAL-AMG", 2)]
+    c.group_posts_cached = lambda gid: [(1, "DSP Sorter", "S")]
+    c.dept_paths_cached = lambda: [(i, f"部门{i}", "总部 / 华东大区 / 上海分拣中心 / " + f"第{i}号分拣管理部" * 3) for i in range(1, 400)]
+    b = StaffOpsBot(cfg, c, Audit(str(tmp_path / "d.db")), lark)
+    b._send_create_form("oc_1", "m", "ou_1", True, "TAL-AMG")
+    els = lark.sent[-1][1]["elements"][0]["elements"]
+    assert [e["tag"] for e in els[1:3]] == ["select_static", "input"] and "太多" in str(lark.sent[-1][1]["elements"][1])
+    assert len(__import__("json").dumps(lark.sent[-1][1], ensure_ascii=False).encode()) < 26000
+    lark.send = lambda *a, **k: False                                   # Feishu refused the card: say so, never stay silent
+    b._send_create_form("oc_1", "m", "ou_1", True, "TAL-AMG")
+    assert "卡片没能发出来" in lark.replies[-1]

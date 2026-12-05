@@ -306,7 +306,8 @@ class StaffOpsBot:
 
     # ---- 创建临时工账号: dropdowns that mirror the DMS dialog. 岗位 depends on 组织 there too, so: pick the organisation
     # first (dropdown, or type a keyword when the list is too long for a card), then one card with 岗位 / 部门 dropdowns.
-    _CARD_BUDGET = 24000          # Feishu refuses cards over ~30 KB
+    _CARD_BUDGET = 15000          # one dropdown; the whole card must stay under _CARD_TOTAL (Feishu's limit is ~30 KB)
+    _CARD_TOTAL = 26000
 
     @staticmethod
     def _opts(items: list[tuple[str, str]]) -> list[dict]:
@@ -377,17 +378,32 @@ class StaffOpsBot:
             def inp(name: str, label: str, hint: str) -> dict:
                 return {"tag": "input", "name": name, "required": True, "label": {"tag": "plain_text", "content": label},
                         "label_position": "top", "placeholder": {"tag": "plain_text", "content": hint}, "max_length": 200}
+            posts = [n for n in posts if n.strip()]
+            depts = [(p, v) for p, v in depts if p.strip()]
             post_el, _ = self._select_or_input("post", "岗位", [(n, n) for n in posts], "如 DSP Sorter")
-            dept_el, _ = self._select_or_input("dept", "部门", depts, "如 NE Team")
-            els = [{"tag": "div", "text": {"tag": "plain_text", "content": f"组织 / 车队：{group.name}"}}, post_el, dept_el,
-                   inp("phones", "手机号（多个用空格、逗号隔开，最多 5 个）", "如 7725550001 7725550002"),
-                   inp("email", "接收初始密码的邮箱", "如 name@gmail.com"),
-                   {"tag": "button", "name": "submit", "action_type": "form_submit", "type": "primary",
-                    "text": {"tag": "plain_text", "content": "提交"},
-                    "value": {"act": "create_form", "requester": requester, "private": private, "org": group.name}}]
-            self.lark.send(chat_id, "interactive", self._create_card(
-                els, "第 2 步 / 共 2 步。岗位是这个组织在 DMS 里可分配的岗位；部门按 DMS 的部门树显示（上级 / 下级）。"
-                     "提交后机器人先核对，会弹确认卡，你确认后才会真正创建；创建后不能撤回。"))
+
+            def build(dept_el: dict, note: str) -> dict:
+                els = [{"tag": "div", "text": {"tag": "plain_text", "content": f"组织 / 车队：{group.name}"}}, post_el, dept_el,
+                       inp("phones", "手机号（多个用空格、逗号隔开，最多 5 个）", "如 7725550001 7725550002"),
+                       inp("email", "接收初始密码的邮箱", "如 name@gmail.com"),
+                       {"tag": "button", "name": "submit", "action_type": "form_submit", "type": "primary",
+                        "text": {"tag": "plain_text", "content": "提交"},
+                        "value": {"act": "create_form", "requester": requester, "private": private, "org": group.name}}]
+                return self._create_card(els, note)
+            note = ("第 2 步 / 共 2 步。岗位是这个组织在 DMS 里可分配的岗位；部门按 DMS 的部门树显示（上级 / 下级）。"
+                    "提交后机器人先核对，会弹确认卡，你确认后才会真正创建；创建后不能撤回。")
+            dept_el, _drop = self._select_or_input("dept", "部门", depts, "如 NE Team")
+            if not _drop and depts:
+                note += "\n（部门太多放不进卡片，请直接写部门名。）"
+            card = build(dept_el, note)
+            size = len(json.dumps(card, ensure_ascii=False).encode())
+            if size > self._CARD_TOTAL:                    # a card over Feishu's limit loses its form: type the department instead
+                dept_el, _drop = self._select_or_input("dept", "部门", [], "写 DMS 里的部门名，如 NE Team")
+                card = build(dept_el, note + ("" if "太多" in note else "\n（部门太多放不进卡片，请直接写部门名。）"))
+                size = len(json.dumps(card, ensure_ascii=False).encode())
+            log.info("create form: org=%s posts=%d depts=%d card_bytes=%d dept_dropdown=%s", group.name, len(posts), len(depts), size, _drop)
+            if not self.lark.send(chat_id, "interactive", card):
+                self._safe_reply(card_msg, "卡片没能发出来（飞书拒绝了），可以直接发指令：创建 <组织/车队> <岗位> <部门> <手机号…> <邮箱>")
         except Exception:  # noqa: BLE001
             log.exception("create form step 2 failed")
             self._safe_reply(card_msg, "没能生成岗位/部门下拉卡片（DMS 暂时读不到），可以直接发指令：创建 <组织/车队> <岗位> <部门> <手机号…> <邮箱>")
