@@ -77,7 +77,7 @@ _MULTI_ON = re.compile(r"开通|开启|打开|启用|开一下|\b(?:enable|turn\
 _CREATE_WORD = re.compile(r"创建|新建|开户|建账号|建账户|建号|开账号|\b(?:create|new\s+accounts?)\b", re.I)
 _CREATE_FILLER = {"账号", "账户", "帐号", "个", "临时工", "account", "accounts", "for", "of"}
 # "<号码> 这个是谁" / "who is <号码>" / "<号码> 是谁的号" / "<号码> 什么情况": asking about a number is a lookup
-_WHO_WORD = re.compile(r"是谁|谁的|哪位|哪个人|什么人|是啥|什么情况|怎么回事|啥情况|信息|资料|详情|账号情况|"
+_WHO_WORD = re.compile(r"是谁|谁是|谁的|(?<![\u4e00-\u9fff])谁(?![\u4e00-\u9fff])|哪位|哪个人|什么人|是啥|什么情况|怎么回事|啥情况|信息|资料|详情|账号情况|"
                        r"\b(?:who|whose|who's|info|details?|belongs?\s+to|owner)\b", re.I)
 _CAPTCHA_WORD = re.compile(r"验证码|captcha", re.I)
 
@@ -154,7 +154,7 @@ HELP_LINES = {          # the bot lists only the features that are switched on (
 }
 # 功能菜单: key (same keys as HELP_LINES) -> (button text, what to type). The button only shows the usage; it runs nothing.
 MENU_ITEMS = {
-    "query": ("查询某人 / 查询车队（站点、岗位、权限）", "查 <手机号或6位工号>\n这个号码是谁 <手机号>\n查车队 <车队名>"),
+    "query": ("查询某人 / 查询车队（站点、岗位、权限）", "查 <手机号或6位工号>\n这个号码是谁 <手机号>\n谁 <手机号或工号>（也可以写在号码后面）\n查车队 <车队名>"),
     "fleet": ("添加 / 移除岗位", "添加 <手机号> <组织或车队> <岗位>\n移除 <手机号> <组织或车队> <岗位>\n顺序不限，一条里可以同时加和移除"),
     "fleet_swap": ("换车队（岗位不变）", "换车队 <手机号> <新车队>\n原车队自动识别；他挂着多个车队时把要换掉的也写上"),
     "grant": ("批量加菜单权限（仅私聊）", "加权限 7725550001 路区集包\n加权限 7725550001 7725550002 站点签入（多人同一个菜单）\n只写菜单名就行：不用写站点、不用写菜单系统（站点PDA 等），机器人翻遍所有菜单系统的整棵树去找；找到多个只列出来让你选，不会乱授予"),

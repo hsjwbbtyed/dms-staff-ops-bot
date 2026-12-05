@@ -159,3 +159,12 @@ def test_asking_who_a_number_is_means_query():
         assert r and r.feature == "query" and r.phone == phone and r.job == job, t
     assert route("@_user_1 你好") is None and route("@_user_1 112***2600 是谁") is None
     assert route("@_user_1 7725550004 离职").feature == "status" and route("@_user_1 重置 7725550004 a@gofo.com").feature == "reset_pwd"
+
+
+def test_a_bare_who_next_to_a_number_is_a_lookup_either_order():
+    from app.router import QUERY
+    for text, num in (("谁8132032728", "8132032728"), ("415641352谁", "415641352"), ("谁 8132032728", "8132032728"),
+                      ("8132032728 谁", "8132032728"), ("谁是8132032728", "8132032728")):
+        r = route(text)
+        assert r and r.feature == QUERY and r.phone == num, text
+    assert route("谁") is None and route("谁来处理 7725550001") is None          # no number / part of another word
