@@ -22,15 +22,18 @@ def state_of(detail: dict) -> dict:
     for g in detail.get("baseUserGroupsInfoVOS") or []:
         groups.append({"groupId": int(g["groupId"]), "postList": sorted(int(p) for p in g.get("postList") or [])})
     groups.sort(key=lambda g: g["groupId"])
-    return {"status": str(detail.get("status", "")), "dtos": groups}
+    return {"status": str(detail.get("status", "")), "dtos": groups, "multi": 1 if str(detail.get("isMultiDelivery") or 0) in ("1", "True", "true") else 0}
 
 
 def same_state(a: dict, b: dict) -> bool:
-    return state_of_normal(a) == state_of_normal(b)
+    x, y = state_of_normal(a), state_of_normal(b)
+    if x["multi"] is None or y["multi"] is None:          # an old snapshot without the 多人派送 switch
+        x, y = {**x, "multi": None}, {**y, "multi": None}
+    return x == y
 
 
 def state_of_normal(s: dict) -> dict:
-    return {"status": str(s.get("status", "")),
+    return {"status": str(s.get("status", "")), "multi": s.get("multi"),
             "dtos": sorted(({"groupId": int(g["groupId"]), "postList": sorted(int(p) for p in g.get("postList") or [])}
                             for g in s.get("dtos") or []), key=lambda g: g["groupId"])}
 

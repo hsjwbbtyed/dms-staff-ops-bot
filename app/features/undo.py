@@ -45,6 +45,8 @@ class UndoService:
             lines.append(f"· {KIND.get(g.type, '组织') if g else '组织'} {g.name if g else d['groupId']}：{posts}")
         if not state.get("dtos"):
             lines.append("· （没有组织）")
+        if state.get("multi"):
+            lines.append("多人派送：已开通")
         return "\n".join(lines)
 
     # ------------------------------------------------------------------ step 1
@@ -135,7 +137,7 @@ class UndoService:
             detail = self.dms.get_detail(uid)
             user_no = str(detail.get("userNo", ""))
             self.audit.log(event="attempt", target_user_no=user_no, detail=f"undo step {entry.id}: {entry.label}"[:200], **base)
-            self.dms.update_external_state(detail, entry.before["status"], list(entry.before["dtos"]))
+            self.dms.update_external_state(detail, entry.before["status"], list(entry.before["dtos"]), entry.before.get("multi"))
             after = self.dms.get_detail(uid)
             if not same_state(state_of(after), entry.before):
                 reason = "撤回后员工详情与撤回前的快照不符"

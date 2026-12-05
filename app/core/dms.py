@@ -405,9 +405,11 @@ class DmsClient:
             raise DmsError(None, "empty user detail")
         return body["data"]
 
-    def update_external(self, detail: dict, status: str) -> None:
-        body = self._call("POST", "/bas-baseapi/pc/user-info/externalStaffUserUpdate",
-                          json=build_update_payload(detail, status))
+    def update_external(self, detail: dict, status: str, multi: int | None = None) -> None:
+        payload = build_update_payload(detail, status)
+        if multi is not None:                                  # 多人派送 switch (HAR: isMultiDelivery 0/1)
+            payload["isMultiDelivery"] = int(multi)
+        body = self._call("POST", "/bas-baseapi/pc/user-info/externalStaffUserUpdate", json=payload)
         if body.get("data") is not True:
             raise DmsError(body.get("code"), f"update returned data={body.get('data')!r}")
 
@@ -461,10 +463,12 @@ class DmsClient:
         if body.get("data") is not True:
             raise DmsError(body.get("code"), f"update returned data={body.get('data')!r}")
 
-    def update_external_state(self, detail: dict, status: str, group_dtos: list[dict]) -> None:
+    def update_external_state(self, detail: dict, status: str, group_dtos: list[dict], multi: int | None = None) -> None:
         """Save an external employee with exactly this status and organisation/post list (撤回 restores a snapshot)."""
-        body = self._call("POST", "/bas-baseapi/pc/user-info/externalStaffUserUpdate",
-                          json=build_update_payload(detail, status, group_dtos), retry_limited=1)
+        payload = build_update_payload(detail, status, group_dtos)
+        if multi is not None:
+            payload["isMultiDelivery"] = int(multi)
+        body = self._call("POST", "/bas-baseapi/pc/user-info/externalStaffUserUpdate", json=payload, retry_limited=1)
         if body.get("data") is not True:
             raise DmsError(body.get("code"), f"update returned data={body.get('data')!r}")
 

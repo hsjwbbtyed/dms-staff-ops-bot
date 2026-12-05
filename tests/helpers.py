@@ -70,6 +70,7 @@ class FakeDms:
             self.updates.append(body)
             if self.update_works:
                 self.detail["status"] = body["status"]
+                self.detail["isMultiDelivery"] = body.get("isMultiDelivery", 0)
                 if "phoneCaptcha" in body:
                     self.phone_updates.append(body)
                     self.detail["phoneNumber"] = body["phoneNumber"]

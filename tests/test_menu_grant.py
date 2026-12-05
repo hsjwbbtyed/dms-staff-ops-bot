@@ -572,7 +572,7 @@ def test_create_menu_is_one_card_with_a_dropdown_for_org_post_and_dept_and_keeps
         return bot.on_card(NS(event=NS(action=NS(value=v, form_value=form or {}), operator=NS(open_id=who),
                                        context=NS(open_chat_id=chat, open_message_id="c"))))
     assert click({"act": "menu_pick", "requester": "ou_1", "key": "create", "private": True}).toast.type == "info"
-    b._pool.shutdown(wait=True)
+    b._slow_pool.shutdown(wait=True)
     b._pool = __import__("concurrent.futures").futures.ThreadPoolExecutor(max_workers=2)
     els = lark.sent[-1][1]["elements"][0]["elements"]
     sel = {e["name"]: [o["value"] for o in e["options"]] for e in els if e["tag"] == "select_static"}
