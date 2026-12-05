@@ -88,6 +88,13 @@ cd ~/dms-staff-ops-bot && git pull origin merge-staff-ops && sudo systemctl rest
 
 ### 运维
 - **放行新的邮箱域名 `gofoexpress.com`**（UTC 15:07，美东 10:07）：纯配置，没有改代码。手填邮箱（创建账号、重置密码共用）允许哪些域名，由服务器 `.env` 里的 `RESET_TARGET_EMAIL_DOMAINS` 控制；之前 `.env` 里没有这一行，用的是默认的 `gmail.com`、`outlook.com`，现在加了一行把三个域名都写上（`gmail.com,outlook.com,gofoexpress.com`），改完重启服务生效，用户确认已改好。`RESET_EMAIL_DOMAINS`（`gofo.com`）管的是发起人本人的邮箱，不用改。
+- **开放范围的配置说明**（UTC 14:34–14:55）：想让「所有人」能用查询、外部员工加减岗位，要在服务器 `.env` 里设 `AUTO_WHITELIST_GROUPS=true`、`BOT_OPEN_TO_ALL=true`、`BOT_OPEN_FEATURES=query,fleet`（`fleet` 已含换车队、撤回），改完重启。检查你的配置时发现 `BOT_OPEN_FEATURES` 里写了 `query,status,grant,fleet,change_phone`，这会把加减菜单权限、改手机号也开放给所有人：代码里加了保护，**加 / 减菜单权限即使写进 `BOT_OPEN_FEATURES` 也不对所有人开放**（4acf6ee）；建议 `BOT_OPEN_FEATURES` 只留 `query`、`fleet`，`status`、`change_phone` 去掉。
+- **不用 sudo 看日志**（UTC 14:52–15:42）：`sudo journalctl …` 要密码，而 `sudo systemctl restart dms-staff-ops-bot` 不要（同事只给了这个服务的 systemctl 免密）。办法：在 `.env` 里设 `LOG_FILE=/home/Sophia/dms-staff-ops-bot/bot.log`，重启后日志同时写进这个文件，直接 `tail` / `grep` 即可。同一天的目录列表里已经有 `bot.log`（约 2 MB）。
+- **每天自动备份 `audit.db`，并传到飞书云盘**（UTC 约 20:00–21:00）：
+  - 新增 `deploy/backup-audit-db.sh`：用 SQLite 在线备份拷一份、做完整性检查、压缩成 `audit-日期时间.db.gz` 放在 `~/audit-backups/`（权限 700 / 600，本机保留 14 天），再用 `app/drive_upload.py` 以**机器人自己的凭证**传到飞书云盘的专用文件夹；云盘里的旧文件不会自动删。
+  - 开放平台里给「DMS staff ops bot」这个应用开通 `drive:file:upload` 并发布新版本；把云盘文件夹共享给机器人（可编辑）。先试过 `lark-cli`，它用的是另一个应用（Sophia 的 Feishu CLI），没有权限，所以改成机器人自己的凭证。
+  - 服务器上：`git pull`；`chmod 600 ~/dms-staff-ops-bot/.env`（原来是 `-rw-rw-r--`，同机其他用户能读）；建议同样收紧 `audit.db`、`bot.log`；手动跑通一次后，在 `crontab -e` 里加每天一次的任务（服务器是 UTC，`17 3 * * *` 是美东前一天 22:17）。变量：`DRIVE_FOLDER_TOKEN`、`ENV_FILE=/home/Sophia/dms-staff-ops-bot/.env`。
+  - 单个文件上限 20 MB（单次上传接口的限制），超过会报错，本机备份仍会先做好。
 - 启动日志多一行 `version: commit=… dir=…`，确认服务跑的是哪一版代码、哪个目录。（fb2b4cd）
 - 新环境变量：`TASK_BACKUP_WORKERS`（默认 6，同时拉取几个任务的运单）、`TASK_BACKUP_MAX_TASKS`（默认 0 = 每个任务的运单都备份）。
 - 卡片回调的线程池：主池 8 个，另有 2 个专用于耗时的部门树卡片，避免帮助等指令被拖慢。
@@ -108,6 +115,13 @@ cd ~/dms-staff-ops-bot && git pull origin merge-staff-ops && sudo systemctl rest
 - 查询：多个号码（每行一个，最多 10 个）；任意位数；员工工号；同号多个员工时忽略离职、多个在职则弹选择卡。
 - 帮助、菜单更好打：`help`、`/help`、`h`、`?`、`menu`、`/m` 等。
 - 可选日志文件：`LOG_FILE`（滚动、仅本人可读，不用 sudo 就能看）。
+
+### 运维和配置（补写）
+- **打开「创建账号」**（UTC 13:02–13:05）：服务器 `.env` 里追加 `CREATE_ENABLED=true`、`CREATE_DRY_RUN=false`（用户要求直接允许真实创建，不要试运行），再 `git pull` + 重启。创建外部员工（12-05）沿用这两项。
+- **指定一位同事能用重置密码**（UTC 17:32，之后用户回复「已授权」）：服务器 `.env` 里追加 `RESET_ALLOWED_EMPLOYEE_NOS=<该同事的飞书工号>`（工号这里不写）；他只能用重置密码，其他功能仍关闭，仍要在指令里写邮箱。
+- **日志文件**（UTC 12-04 02:05，美东 12-03 21:05）：服务器 `.env` 里加 `LOG_FILE=bot.log`，重启后连发两次查询，用 `tail` 看日志。
+- **只能有一个机器人实例**：每次更新后 `pgrep -af main.py` 检查；服务器上还有别人自己的 `main.py` 进程（`.venv/bin/python -X utf8 main.py`，另一个服务），只要看到路径是 `/home/Sophia/dms-staff-ops-bot/venv/bin/python main.py` 的只有一个就对，别的不要动。
+- **服务器更新步骤**：`cd ~/dms-staff-ops-bot && git pull origin merge-staff-ops && sudo systemctl restart dms-staff-ops-bot`；`.env` 只在启动时读一次，改了必须重启；`.env` 必须在工作目录里。
 
 ### 修复和加固
 - 粘贴文本归一化：怪异连字符、不可见字符、全角数字不再破坏手机号。
@@ -133,6 +147,17 @@ cd ~/dms-staff-ops-bot && git pull origin merge-staff-ops && sudo systemctl rest
 - 可选的 DMS token 插件：`DMS_TOKEN_PLUGIN_CONFIG` 保活，遇到 401 强制重新登录一次。（e61eaaa）
 - 部署：`deploy/` 下新增 systemd 服务、安装脚本、环境变量模板。（91eca03）
 - 帮助里写了怎么重置内部员工的密码。（4eabf07）
+
+### 运维和配置（补写）
+- **飞书开放平台要开的权限、事件、回调**（UTC 20:37 整理，用户说「我一并加上，然后发布新版本」）：权限 `im:message.group_at_msg:readonly`、`im:message.p2p_msg:readonly`、`im:message:send_as_bot`、`im:message.reactions:write_only`、`im:chat:readonly`、`im:chat.members:read`（读群成员，IT 组白名单用）、`contact:user.base:readonly`、可选 `contact:user.employee_id:readonly`；长连接事件 `im.message.receive_v1`、`im.chat.member.bot.added_v1`（被拉进群 → 自动白名单）、`im.chat.member.bot.deleted_v1`、`im.chat.disbanded_v1`；回调 `card.action.trigger`。可以取消订阅的多余事件：`im.message.message_read_v1`、`im.message.reaction.created_v1`、`im.message.reaction.deleted_v1`。发布新版本后生效。
+- **IT 组白名单的变量**（UTC 20:37–23:14）：`RESET_IT_CHAT_IDS=<IT 组的群 chat_id>`（成员每 10 分钟刷新，机器人必须在群里）和 / 或 `RESET_IT_OPEN_IDS=ou_xxx,ou_yyy`；`.env` 里这一段默认是被 `#` 注释掉的，要去掉 `#` 再填。建议用只有 IT 人员的小群，不要用 150–200 人的区域求助群。
+- **第一次在服务器上跑起来时的 `.env` 调整**（UTC 21:44–23:15）：
+  - 私聊 / 群提示「该功能尚未配置允许的群」：服务器 `.env` 缺 `BOT_ALLOWED_OPEN_IDS`（只填了 `OWNER_OPEN_ID`），`TRUSTED_ANY_CHAT=true` 只对 `BOT_ALLOWED_OPEN_IDS` 里的人生效；代码已改成只设 `OWNER_OPEN_ID` 时也生效（见上）。
+  - 服务器上的代码是**上传的，没有 `.git`**：把旧目录改名 `dms-staff-ops-bot.old`，重新 `git clone -b merge-staff-ops`，把 `.env`、`audit.db` 拷过来，重建 `venv`。
+  - `STATUS_DRY_RUN`、`RESET_DRY_RUN`、`FLEET_DRY_RUN` 设成 `false`（示例默认是 true，只预览不写入）；`INTERNAL_ENABLED=true`（允许重置内部员工密码，注释下面那一行，不是新加一行）。
+  - 机器人只在启动时读一次 `.env`，改完必须重启；要在项目目录里启动，否则读不到 `.env`。
+  - token 保活：装浏览器（`playwright install`，用 `DMS_USERNAME` / `DMS_PASSWORD`）或用令牌插件（`DMS_TOKEN_PLUGIN_CONFIG`）二选一，后者更稳，最终用了插件。
+  - 同时只能跑一个实例：手动前台运行的要停掉，只留 systemd 管的那一个。
 
 ### 部署到常驻服务器（Yixuan 的服务器）和保活插件（Xavier）
 > 时间为 UTC，括号里是美东。服务器归 Yixuan、插件来自 Xavier，是用户说明的；当时的会话记录里只写了「同事」，没有具名（Xavier 在记录里只作为服务器上另一个用户出现，名下有一个自己的 `main.py` 进程，与本机器人无关，没动）。信息整理自「win 常驻 bot服务器部署配置」「Mac 常驻 bot」两个会话。
