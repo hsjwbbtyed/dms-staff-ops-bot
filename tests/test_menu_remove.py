@@ -6,7 +6,7 @@ from app.config import Config, FeatureCfg
 from app.core.audit import Audit
 from app.core.outcome import CONFIRM, DONE, DRY, INVALID, NOOP, Ctx
 from app.router import FLEET_REMOVE, GRANT, UNDO, route
-from tests.helpers import FakeLark
+from tests.helpers import FakeLark, sent_text
 from tests.test_menu_grant import FakeMenuDms, _click, svc
 
 CTX = Ctx("ou_1", "oc_1", "om_1")
@@ -109,7 +109,7 @@ def test_bot_remove_card_click_and_access(tmp_path):
     b.cfg = type(b.cfg)(**{**b.cfg.__dict__, "bot_allowed_open_ids": []})
     assert "处理中" in b.on_card(_click(value)).toast.content
     b._pool.shutdown(wait=True)
-    assert ids(fake, "P1") == [] and "已移除 1 人" in lark.sent[-1][1]["text"]
+    assert ids(fake, "P1") == [] and "已移除 1 人" in sent_text(lark.sent[-1])
 
 
 def test_remove_command_is_denied_to_people_outside_bot_allowed_open_ids(tmp_path):
@@ -174,7 +174,7 @@ def test_undo_of_an_add_never_removes_a_sub_menu_the_person_already_had(tmp_path
     assert ids(fake, "P1") == [16805]                          # exactly what the add created is gone, nothing else
     un2 = dict(un, un="expired")
     b._do_grant("oc_1", "card3", "ou_1", un2)
-    assert "已失效" in lark.sent[-1][1]["text"]
+    assert "已失效" in sent_text(lark.sent[-1])
 
 
 def test_confirm_card_marks_who_already_has_the_menu(tmp_path):

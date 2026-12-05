@@ -10,7 +10,7 @@ from app.core.dms import DmsClient, StaticTokenProvider
 from app.core.outcome import CONFIRM, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, Ctx, Outcome
 from app.features.menu_grant import MenuGrantService
 from app.router import GRANT, route
-from tests.helpers import FakeLark
+from tests.helpers import FakeLark, sent_text
 
 CTX = Ctx("ou_1", "oc_1", "om_1")
 SYSTEMS = [{"key": 0, "label": "业务系统"}, {"key": 4, "label": "站点PDA"}, {"key": 2, "label": "Hub PDA"}]
@@ -209,7 +209,7 @@ def test_bot_flow_card_then_confirm_then_wrong_person(tmp_path):
     value = card["elements"][1]["actions"][0]["value"]
     assert value["act"] == "grant" and value["gid"] == 14 and value["mid"] == 16790
     b._do_grant("oc_1", "card1", "ou_1", value)
-    assert len(fake.binds) == 2 and "已新增 2 人" in lark.sent[-1][1]["text"] and lark.owner == []
+    assert len(fake.binds) == 2 and "已新增 2 人" in sent_text(lark.sent[-1]) and lark.owner == []
 
 
 def test_bot_grant_whitelist_and_help(tmp_path):
@@ -597,3 +597,11 @@ def test_a_huge_department_tree_becomes_a_typed_box_and_a_refused_send_is_report
     lark.send = lambda *a, **k: False
     b._send_create_form("oc_1", "m", "ou_1", True)
     assert "卡片没能发出来" in lark.replies[-1]
+
+
+def test_result_menus_are_grouped_by_parent_for_the_card():
+    from app.features.menu_grant import _group_paths
+    got = dict(_group_paths(["运力规划", "运力规划/运输管理", "运力规划/运输管理/出发到达管理",
+                             "运力规划/运输管理/出发到达管理/查看", "运力规划/运输管理/出发到达管理/导出", "服务质量/问题件管理/问题件查询"]))
+    assert got["运力规划/运输管理/出发到达管理"] == ["查看", "导出"] and got["服务质量/问题件管理"] == ["问题件查询"]
+    assert "运力规划/运输管理" not in got and "运力规划" not in got          # containers are not listed on their own

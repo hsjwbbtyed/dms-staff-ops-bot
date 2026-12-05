@@ -1357,7 +1357,13 @@ class StaffOpsBot:
                                     {"st": info["st"], "mid": info["mid"], "who": info["who"], "ids": info["added"]})
         else:
             self._note_not_undoable(out, "menu_grant", "批量加菜单权限", requester, value)
-        self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> {out.text}'})
+        card = getattr(out, "card", None)
+        sent = False
+        if card:                                         # the result as a card (mention first); the text is the fallback
+            card["elements"].insert(0, {"tag": "div", "text": {"tag": "lark_md", "content": f"<at id={requester}></at>"}})
+            sent = self.lark.send(chat_id, "interactive", card) is not False
+        if not sent:
+            self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> {out.text}'})
         self._ack(out, value)
         if out.kind == ESCALATE:
             self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：批量加菜单权限\n"

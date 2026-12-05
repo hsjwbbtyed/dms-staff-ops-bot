@@ -59,6 +59,12 @@ class Target:
 
 
 @dataclass(frozen=True)
+class GrantOutcome(Outcome):
+    """The result of a batch run; `card` is the same information as a card (the text stays as the fallback)."""
+    card: dict | None = None
+
+
+@dataclass(frozen=True)
 class ChoiceOutcome(Outcome):
     """Several menus fit the words: `options` = ((system_key, system_label, "分拣/路区集包", menu_id), ...). Nothing is
     granted; the bot shows a card with one button per option (at most MAX_CHOICES), the text is the fallback."""
@@ -616,8 +622,15 @@ class MenuGrantService:
                                              "added": added_by}
             while len(self.run_info) > 200:                     # never grows: the bot pops what it uses
                 self.run_info.pop(next(iter(self.run_info)))
-        current = "" if dry else self._current_menus(tree, plan.target.system_label, done + had)
-        return self._summary(plan, label, dry, done, had, would, failed, abort, base, detail, current, remove)
+        rows = [] if dry else self._menu_rows(tree, done + had)
+        current = self._menus_text(rows, plan.target.system_label, len(done + had))
+        out = self._summary(plan, label, dry, done, had, would, failed, abort, base, detail, current, remove)
+        try:
+            card = _result_card(plan, label, dry, done, had, would, failed, abort, rows, remove, out.kind)
+        except Exception:  # noqa: BLE001 - the text version is the fallback
+            log.exception("result card failed")
+            card = None
+        return GrantOutcome(out.kind, out.text, out.owner_note, card)
 
     def _safe_log(self, event: str, wb: dict, detail: str) -> None:
         try:
@@ -625,31 +638,41 @@ class MenuGrantService:
         except Exception:  # noqa: BLE001
             log.exception("audit also failed")
 
-    def _current_menus(self, tree: list[dict], system_label: str, workers: list[TempWorker]) -> str:
-        """Each handled person's menus right now. Up to SHOW_MENUS_FOR people get the names (inside the system that
-        was edited; other systems are only counted); more than that, just a count each. Never raises."""
+    def _menu_rows(self, tree: list[dict], workers: list[TempWorker]) -> list[dict]:
+        """Each handled person's menus right now: [{who, total, mine (menu paths in the edited system), other, err}].
+        Up to SHOW_MENUS_FOR people get the paths, more than that just counts. Never raises."""
         if not workers:
-            return ""
+            return []
         names = {int(n["menuId"]): "/".join(p) for n, p, _a in _walk(tree)}
-        lines = []
+        rows = []
         for w in workers[:SHOW_MENUS_FOR] if len(workers) <= SHOW_MENUS_FOR else workers[:SHOW]:
             try:
                 ids = self.dms.user_menu_ids(w.user_id_str)
             except DmsError:
                 ids = None
-            who = f"{w.user_no} {w.name or w.name_masked}"
-            if ids is None:
-                lines.append(f"· {who}：读取失败，请到 DMS 页面查看")
-                continue
-            mine = [names[i] for i in sorted(ids) if i in names]
-            other = len(ids) - len(mine)
-            if len(workers) > SHOW_MENUS_FOR:
-                lines.append(f"· {who}：共 {len(ids)} 项菜单权限（{system_label} {len(mine)} 项，其他系统 {other} 项）")
-                continue
-            shown = "、".join(mine[:MAX_NAMES]) + (f"…等共 {len(mine)} 项" if len(mine) > MAX_NAMES else "")
-            lines.append(f"· {who}：{system_label}（{len(mine)} 项）{shown or '无'}"
-                         + (f"；其他系统 {other} 项" if other else ""))
-        head = "\n目前的菜单权限：" if len(workers) <= SHOW_MENUS_FOR else "\n目前的菜单权限（人数较多，只显示数量）："
+            row = {"who": f"{w.user_no} {w.name or w.name_masked}", "err": ids is None}
+            if ids is not None:
+                mine = [names[i] for i in sorted(ids) if i in names]
+                row.update(total=len(ids), mine=mine, other=len(ids) - len(mine), counts_only=len(workers) > SHOW_MENUS_FOR)
+            rows.append(row)
+        return rows
+
+    @staticmethod
+    def _menus_text(rows: list[dict], system_label: str, n_people: int) -> str:
+        if not rows:
+            return ""
+        lines = []
+        for r in rows:
+            if r["err"]:
+                lines.append(f"· {r['who']}：读取失败，请到 DMS 页面查看")
+            elif r["counts_only"]:
+                lines.append(f"· {r['who']}：共 {r['total']} 项菜单权限（{system_label} {len(r['mine'])} 项，其他系统 {r['other']} 项）")
+            else:
+                mine = r["mine"]
+                shown = "、".join(mine[:MAX_NAMES]) + (f"…等共 {len(mine)} 项" if len(mine) > MAX_NAMES else "")
+                lines.append(f"· {r['who']}：{system_label}（{len(mine)} 项）{shown or '无'}"
+                             + (f"；其他系统 {r['other']} 项" if r["other"] else ""))
+        head = "\n目前的菜单权限：" if n_people <= SHOW_MENUS_FOR else "\n目前的菜单权限（人数较多，只显示数量）："
         return head + "\n" + "\n".join(lines)
 
     def _summary(self, plan: Plan, label: str, dry: bool, done, had, would, failed, abort, base, detail,
@@ -683,6 +706,79 @@ class MenuGrantService:
         if dry:
             return Outcome(DRY, text)
         return Outcome(DONE if done else NOOP, text)
+
+
+def _group_paths(paths: list[str]) -> list[tuple[str, list[str]]]:
+    """["运力规划/运输管理/出发到达管理", ".../出发到达管理/查看", ...] -> [(上级路径, [叶子, ...])]: one line per parent,
+    the leaves joined, so 13 menus read as a few lines instead of a wall of long paths."""
+    parents = {p for p in paths}
+    out: dict[str, list[str]] = {}
+    for p in paths:
+        parts = p.split("/")
+        if not any(q.startswith(p + "/") for q in parents):          # a menu with sub-menus is only a container: skip it
+            out.setdefault("/".join(parts[:-1]), []).append(parts[-1])
+    return list(out.items())
+
+
+def _result_card(plan: Plan, label: str, dry: bool, done, had, would, failed, abort, rows: list[dict], remove: bool,
+                 kind: str) -> dict:
+    verb = "移除" if remove else "新增"
+    title = ("试运行" if dry else ("部分失败" if kind == ESCALATE else f"已{verb}权限"))
+    color = "yellow" if dry else ("red" if kind == ESCALATE else ("green" if done else "grey"))
+    t = plan.target
+    n = len(plan.single)
+    who = "指定手机号或工号" if t.group is None else "单站点临时工"
+    chips = []
+    if dry:
+        chips.append(f"🧪 **将{verb} {len(would)} 人**")
+    else:
+        chips.append(f"✅ **已{verb} {len(done)} 人**")
+    if had:
+        chips.append(f"⏭ {'本来就没有' if remove else '本来就有，已跳过'} {len(had)} 人")
+    if failed:
+        chips.append(f"❌ **失败 {len(failed)} 人**")
+    head = f"**{label}**\n{who} 共 {n} 人\n\n" + "　".join(chips)
+    els: list[dict] = [{"tag": "div", "text": {"tag": "lark_md", "content": head}}]
+    if failed:
+        els.append({"tag": "div", "text": {"tag": "lark_md", "content": "**失败：**\n" + "\n".join(
+            f"· {w.user_no}（{str(r)[:60]}）" for w, r in failed[:SHOW])}})
+    if abort and (n - len(done) - len(had) - len(would) - len(failed)):
+        els.append({"tag": "div", "text": {"tag": "lark_md", "content":
+                    f"⚠️ 已中止，还有 {n - len(done) - len(had) - len(would) - len(failed)} 人未处理，请人工检查后重发（已处理的会被跳过）。"}})
+    if rows:
+        els.append({"tag": "hr"})
+        els.append({"tag": "div", "text": {"tag": "lark_md", "content": f"**目前的菜单权限**（{t.system_label}）"}})
+        for r in rows:
+            if r["err"]:
+                body = f"**{r['who']}**\n读取失败，请到 DMS 页面查看"
+            elif r["counts_only"]:
+                body = f"**{r['who']}**\n共 {r['total']} 项（{t.system_label} {len(r['mine'])} 项，其他系统 {r['other']} 项）"
+            else:
+                lines = [f"**{r['who']}**　{t.system_label} {len(r['mine'])} 项" + (f"，其他系统 {r['other']} 项" if r["other"] else "")]
+                shown = 0
+                for parent, leaves in _group_paths(r["mine"]):
+                    if shown >= MAX_NAMES:
+                        lines.append("…")
+                        break
+                    shown += max(1, len(leaves))
+                    lines.append(f"▫ {parent or '（顶层）'}：{'、'.join(leaves)}")
+                body = "\n".join(lines)
+            els.append({"tag": "div", "text": {"tag": "lark_md", "content": body}})
+    extra = []
+    if plan.multi:
+        extra.append(f"**多站点临时工 {len(plan.multi)} 人，未修改，请人工确认：**\n{_people(plan.multi)}")
+    if plan.left:
+        extra.append(f"离职临时工 {plan.left} 人已忽略。")
+    if plan.problems:
+        extra.append(f"**以下 {len(plan.problems)} 个号码未处理：**\n" + "\n".join(f"· {p}" for p in plan.problems[:SHOW]))
+    if extra:
+        els.append({"tag": "hr"})
+        els.append({"tag": "div", "text": {"tag": "lark_md", "content": "\n\n".join(extra)}})
+    if done and not dry:
+        els.append({"tag": "note", "elements": [{"tag": "plain_text", "content":
+                    "发「撤回」可以取消这次" + ("移除" if remove else "新增") + "的权限。"}]})
+    return {"config": {"wide_screen_mode": True},
+            "header": {"title": {"tag": "plain_text", "content": title}, "template": color}, "elements": els}
 
 
 def _confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str, phones: tuple[str, ...] = (), remove: bool = False) -> dict:

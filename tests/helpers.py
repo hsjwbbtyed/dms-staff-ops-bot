@@ -147,4 +147,6 @@ class FakeLark:
 def sent_text(msg) -> str:
     """Text of a message the bot sent: a plain text, or the body of a result card (the 撤回 button card)."""
     content = msg[1]
-    return content["text"] if "text" in content else content["elements"][0]["text"]["content"]
+    if "text" in content:
+        return content["text"]
+    return "\n".join(e["text"]["content"] for e in content["elements"] if e.get("tag") == "div")
