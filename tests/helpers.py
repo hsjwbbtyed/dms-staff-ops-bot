@@ -41,6 +41,7 @@ class FakeDms:
         self.records, self.update_works = records, update_works
         self.updates, self.resets, self.sends, self.calls = [], [], [], 0
         self.sms_captchas, self.phone_updates = [], []
+        self.multi_by_user: dict = {}
 
     def handler(self, req: httpx.Request):
         self.calls += 1
@@ -81,12 +82,13 @@ class FakeDms:
                 if e["userIdStr"] == uid:
                     return httpx.Response(200, json={"code": 200, "data": dict(
                         DETAIL, userId=e["userNo"], userNo=e["userNo"], status=e.get("status", "0"),
-                        phoneNumber=e["phone"])})
+                        phoneNumber=e["phone"], isMultiDelivery=self.multi_by_user.get(e["userNo"], 0))})
             return httpx.Response(200, json={"code": 200, "data": self.detail})
         if path.endswith("/externalStaffUserUpdate"):
             body = json.loads(req.content)
             self.updates.append(body)
             if self.update_works:
+                self.multi_by_user[body.get("userId")] = body.get("isMultiDelivery", 0)      # per extra_external driver
                 self.detail["status"] = body["status"]
                 self.detail["isMultiDelivery"] = body.get("isMultiDelivery", 0)
                 if "phoneCaptcha" in body:

@@ -142,7 +142,7 @@ HELP_LINES = {          # the bot lists only the features that are switched on (
     "fleet": "· 添加岗位：添加 / 新增 / 加入 / add / assign / append <手机号> <组织或车队> <岗位>\n"
              "· 移除岗位：移除 / 移出 / 删除 / 去掉 / remove / delete / del / drop / revoke <手机号> <组织或车队> <岗位>\n"
              "  顺序不限；一条里可同时添加并移除；换岗位写「把A换成B」/ replace / swap\n"
-             "· 多人派送：开通多人派送 / 关闭多人派送 <手机号>（司机；一次一个号码，可发「撤回」改回）",
+             "· 多人派送：开通多人派送 / 关闭多人派送 <手机号或工号>（司机；多人时每行写一个，可发「撤回」改回）",
     # shown only in a private chat with an allowed person (help_text(private=True)); never in groups
     "grant": "· 加权限：加权限 / add menu / add permission / grant <手机号或工号…> <菜单名>，给这几个人加菜单权限。菜单名说个大概就行（如 路区集包），机器人会翻遍所有菜单系统自己找，不用写站点、也不用写菜单系统，顺序不限；想给某站点所有单站点临时工一起开，写 加权限 <站点> <菜单名>",
     "grant_rm": "· 减权限：减权限 / 删权限 / 取消权限 / remove menu / revoke <手机号或工号…> <菜单名>，去掉这几个人的某个菜单权限（只去掉这个菜单和它的下级，其他权限不动；加错了也可以用它改回来，或直接发「撤回」撤销刚才那次加权限）",
@@ -342,8 +342,16 @@ def route(text: str) -> Route | None:
         if off or on:
             to = "0" if off and (not on or off.start() < on.start()) else "1"
             rest = re.sub(r"试运行|\bdry\b", " ", _MULTI_WORD.sub(" ", t), flags=re.I)
-            ph = [d for w in re.split(r"[\s,，、;；]+", rest) if (d := _phone_word(w))]
-            return Route(MULTI, ph[0] if ph else None, status=to, phones=tuple(dict.fromkeys(ph)),
+            many_lines = _multi_targets(t) if re.search(r"[\r\n]", t) else ()
+            if len(many_lines) > 1:             # one person per line: a batch (phone wins over employee number on a line)
+                return Route(MULTI, many_lines[0][0], status=to, targets=many_lines, job="",
+                             dry="试运行" in t or bool(re.search(r"\bdry\b", t, re.I)))
+            words = [w for w in re.split(r"[\s,，、;；]+", rest) if w]
+            ph = [d for w in words if (d := _phone_word(w))]
+            jobs = [] if ph else list(dict.fromkeys(j for w in words if (j := _job_word(w))))   # a phone wins over an employee number
+            # more than one employee number is carried in `phones` too, so the bot's "one number at a time" check refuses it
+            many = tuple(dict.fromkeys(ph)) if ph else (tuple(jobs) if len(jobs) > 1 else ())
+            return Route(MULTI, ph[0] if ph else None, status=to, phones=many, job=jobs[0] if len(jobs) == 1 else "",
                          dry="试运行" in t or bool(re.search(r"\bdry\b", t, re.I)))
     if _GRANT_RM_WORD.search(t):            # "减权限 <号码…> <菜单名>" / "remove menu …": before 撤销…, which would be the DMS undo
         words = re.sub(r"试运行|\bdry\b", " ", _GRANT_RM_WORD.sub(" ", t, count=1), flags=re.I)

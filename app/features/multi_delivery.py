@@ -18,6 +18,9 @@ from ..core.security import validate_phone
 log = logging.getLogger(__name__)
 FEATURE = "multi_delivery"
 NAME = {"1": "开通", "0": "关闭"}
+MAX_BATCH = 20
+# an outcome that means "DMS itself is in trouble": the rest of a batch is not attempted
+_STOP = ("DMS 登录已失效", "DMS 提示请求过于频繁", "DMS 调用失败", "机器人内部错误")
 
 
 @dataclass(frozen=True)
@@ -26,6 +29,13 @@ class Plan:
     phone: str
     to: str                      # "1" on / "0" off
     name: str
+
+
+@dataclass(frozen=True)
+class BatchPlan:
+    plans: tuple                 # of Plan: the people that will be changed
+    problems: tuple              # of str: "<number>：<why this one is skipped>"
+    to: str
 
 
 def _on(detail: dict) -> str:
@@ -45,24 +55,38 @@ class MultiDeliveryService:
     def _who(staff: Staff, name: str) -> str:
         return f"工号 {staff.user_no}（{name or staff.name_masked} · {staff.post_name} · {staff.group_names}）"
 
-    def prepare(self, raw_phone: str, to: str, ctx: Ctx, force_dry: bool = False) -> tuple[Outcome, Plan | None]:
+    def prepare(self, raw_phone: str, to: str, ctx: Ctx, force_dry: bool = False,
+                job: str = "") -> tuple[Outcome, Plan | None]:
+        """By phone number, or (no phone given) by the driver's employee number `job` (6 digits, exact match)."""
         dry = force_dry or self.global_dry_run
         base = self._base(ctx, to, dry)
-        phone, err = validate_phone(raw_phone)
-        if not phone:
-            self.audit.log(event="invalid_phone", phone=raw_phone, detail=err, **base)
-            return Outcome(INVALID, err), None
-        base["phone"] = phone
+        by_job = bool(job) and not raw_phone
+        if by_job:
+            phone = ""
+            base["phone"] = job
+        else:
+            phone, err = validate_phone(raw_phone)
+            if not phone:
+                self.audit.log(event="invalid_phone", phone=raw_phone, detail=err, **base)
+                return Outcome(INVALID, err), None
+            base["phone"] = phone
         user_no = ""
         try:
-            found = self.dms.search_external_by_phone(phone)
+            if by_job:
+                if job.upper().startswith("GL"):                     # GL… is an internal employee's number
+                    self.audit.log(event="not_found", detail="internal employee number", **base)
+                    return Outcome(NOTFOUND, f"{job} 是内部员工的工号。多人派送只适用于外部员工（司机），请核对工号。"), None
+                found = self.dms.search_external_by_user_no(job)
+            else:
+                found = self.dms.search_external_by_phone(phone)
             if not found:
                 self.audit.log(event="not_found", **base)
-                return Outcome(NOTFOUND, f"{phone} 不存在（外部员工）。多人派送只适用于外部员工（司机），请核对手机号。"), None
+                what = f"工号 {job}" if by_job else phone
+                return Outcome(NOTFOUND, f"{what} 不存在（外部员工）。多人派送只适用于外部员工（司机），请核对{'工号' if by_job else '手机号'}。"), None
             active = [s for s in found if s.status == ACTIVE]
             if not active:
                 self.audit.log(event="not_active", **base)
-                return Outcome(INVALID, f"{phone} 对应的员工都已离职，不能修改。"), None
+                return Outcome(INVALID, f"{job if by_job else phone} 对应的员工都已离职，不能修改。"), None
             if len(active) > 1:
                 reason = f"匹配到 {len(active)} 个在职员工"
                 self.audit.log(event="escalate", detail=reason, **base)
@@ -71,7 +95,13 @@ class MultiDeliveryService:
             user_no = staff.user_no
             detail = self.dms.get_detail(staff.user_id_str)
             name = detail.get("userName") or ""
-            if not same_phone(detail.get("phoneNumber", ""), phone):
+            if by_job:
+                phone = detail.get("phoneNumber") or ""              # the confirm step re-checks the record against this phone
+                if not phone:
+                    reason = "详情里没有手机号，无法核对"
+                    self.audit.log(event="escalate", target_user_no=user_no, detail=reason, **base)
+                    return Outcome(ESCALATE, f"{reason}，已转人工处理。", reason), None
+            elif not same_phone(detail.get("phoneNumber", ""), phone):
                 reason = "详情中的手机号与查询手机号不一致"
                 self.audit.log(event="escalate", target_user_no=user_no, detail=reason, **base)
                 return Outcome(ESCALATE, f"{reason}，已转人工处理。", reason), None
@@ -82,6 +112,62 @@ class MultiDeliveryService:
             return Outcome(CONFIRM, ""), Plan(staff, phone, to, name)
         except Exception as e:  # noqa: BLE001
             return self._fail(e, base, user_no), None
+
+    # ------------------------------------------------------------------ several people at once
+    def prepare_batch(self, targets, to: str, ctx: Ctx, force_dry: bool = False) -> tuple[Outcome, BatchPlan | None]:
+        """`targets`: (phone, employee number) pairs, one per person. Each one is checked exactly like a single request;
+        the people that can be changed go on one confirm card, the others are listed with the reason."""
+        if len(targets) > MAX_BATCH:
+            return Outcome(INVALID, f"一次最多改 {MAX_BATCH} 个人，你发了 {len(targets)} 个，请分批。"), None
+        plans, problems, seen = [], [], set()
+        for i, (phone, job) in enumerate(targets):
+            label = job if job else (phone or "")
+            out, plan = self.prepare("" if job else (phone or ""), to, ctx, force_dry, job=job)
+            if out.kind == CONFIRM and plan:
+                if plan.staff.user_id_str in seen:
+                    problems.append(f"{label}：和前面的是同一个人，只算一次")
+                    continue
+                seen.add(plan.staff.user_id_str)
+                plans.append(plan)
+                continue
+            problems.append(f"{label}：{out.text}")
+            if out.kind in (ESCALATE, DENIED) and out.text.startswith(_STOP):
+                problems.extend(f"{(j or p or '')}：没有检查（前面 DMS 出了问题）" for p, j in targets[i + 1:])
+                break
+        if not plans:
+            return Outcome(INVALID, "没有可以修改的人：\n" + "\n".join(f"· {x}" for x in problems)), None
+        return Outcome(CONFIRM, ""), BatchPlan(tuple(plans), tuple(problems), to)
+
+    def execute_batch(self, items, to: str, force_dry: bool, ctx: Ctx) -> Outcome:
+        """`items`: (user_id_str, phone) pairs from the confirm card. Each person goes through `execute` (re-read, phone
+        re-check, snapshot, write, verify). A failure of one person does not stop the others; DMS trouble does."""
+        items = list(items)[:MAX_BATCH]
+        done, same, failed, skipped, notes = [], [], [], [], []
+        stop = False
+        for uid, phone in items:
+            if stop:
+                skipped.append(f"{phone or uid}")
+                continue
+            out = self.execute(str(uid), str(phone), to, force_dry, ctx)
+            line = out.text.replace("\n", " ")
+            if out.kind in (DONE, DRY):
+                done.append(line)
+            elif out.kind == NOOP:
+                same.append(line)
+            else:
+                failed.append(line)
+                if out.owner_note:
+                    notes.append(out.owner_note)
+                if out.kind in (ESCALATE, DENIED) and out.text.startswith(_STOP):
+                    stop = True
+        head = f"批量{NAME[to]}多人派送：成功 {len(done)} 人" + (f"，无需修改 {len(same)} 人" if same else "") + \
+               (f"，失败 {len(failed)} 人" if failed else "") + (f"，未处理 {len(skipped)} 人" if skipped else "") + "。"
+        lines = [head] + [f"✅ {x}" for x in done] + [f"➖ {x}" for x in same] + [f"⚠️ {x}" for x in failed] + \
+                [f"⏸ {x}：没有处理（前面 DMS 出了问题），请稍后重发" for x in skipped]
+        if done:
+            lines.append("每个人都可以单独撤回：发「撤回 <手机号>」。")
+        text = "\n".join(lines)
+        return Outcome(ESCALATE, text, "\n".join(notes) or "批量多人派送有失败") if (failed or skipped) else Outcome(DONE, text)
 
     @per_user
     def execute(self, user_id_str: str, phone: str, to: str, force_dry: bool, ctx: Ctx) -> Outcome:
@@ -158,3 +244,24 @@ def confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
                     "value": {"act": "multi", "requester": ctx.requester, "uid": s.user_id_str, "phone": plan.phone,
                               "to": plan.to, "dry": dry, "nonce": nonce}}]}]}
     return with_cancel(card, ctx.requester, "multi", nonce)
+
+
+def confirm_card_batch(plan: BatchPlan, ctx: Ctx, dry: bool, nonce: str) -> dict:
+    act = NAME[plan.to]
+    people = "\n".join(f"· 工号 {p.staff.user_no}（{p.name or p.staff.name_masked} · {p.staff.post_name or '-'} · {p.staff.group_names or '-'}）"
+                       f"：{'未开通 → 开通' if plan.to == '1' else '已开通 → 关闭'}" for p in plan.plans)
+    body = f"**{act}多人派送，共 {len(plan.plans)} 人：**\n{people}"
+    if plan.problems:
+        body += "\n\n**不会处理的（请核对）：**\n" + "\n".join(f"· {x}" for x in plan.problems)
+    tail = "确认后逐个写入 DMS；每个人都可以单独发「撤回 <手机号>」改回。"
+    if dry:
+        tail = "**【试运行】点确认只预览，不会写入 DMS。**\n" + tail
+    card = {"config": {"wide_screen_mode": True},
+            "header": {"title": {"tag": "plain_text", "content": f"批量{act}多人派送"}, "template": "green" if plan.to == "1" else "orange"},
+            "elements": [
+                {"tag": "div", "text": {"tag": "lark_md", "content": f"{body}\n\n{tail}"}},
+                {"tag": "action", "actions": [{
+                    "tag": "button", "type": "primary", "text": {"tag": "plain_text", "content": f"确认{act} {len(plan.plans)} 人"},
+                    "value": {"act": "multi_batch", "requester": ctx.requester, "to": plan.to, "dry": dry, "nonce": nonce,
+                              "items": [[p.staff.user_id_str, p.phone] for p in plan.plans]}}]}]}
+    return with_cancel(card, ctx.requester, "multi_batch", nonce)

@@ -91,3 +91,112 @@ def test_same_access_as_fleet_and_only_the_requester_may_press(tmp_path):
     b3 = StaffOpsBot(Config(bot_allowed_open_ids=["ou_1"]), fake.client(), Audit(str(tmp_path / "o.db")), FakeLark())
     b3._handle(CTX, "@_user_1 开通多人派送 7725550001")                              # fleet switched off: no card, a reason
     assert b3.lark.sent == []
+
+
+# ---------------------------------------------------------------- by employee number (工号)
+DRIVER = {"userIdStr": "E7", "userNo": "496358", "phone": "3015237486", "status": "0"}
+
+
+def test_router_reads_an_employee_number_instead_of_a_phone():
+    r = route("开通多人派送 496358")
+    assert r.feature == MULTI and r.phone is None and r.job == "496358" and r.status == "1"
+    assert route("关闭多人派送 工号 496358").job == "496358"
+    r = route("开通多人派送 496358 7725550001")                       # a phone wins over a number
+    assert r.phone == "7725550001" and r.job == ""
+    r = route("开通多人派送 496358 496359")                           # two people: carried in phones so the bot refuses
+    assert len(r.phones) == 2 and r.job == ""
+
+
+def test_switch_by_employee_number_confirms_then_writes_and_checks_the_phone_on_execute(tmp_path):
+    fake = FakeDms(extra_external=[DRIVER])
+    b, lark = bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 开通多人派送 496358")
+    (_k, card), = lark.sent
+    assert "496358" in str(card) and fake.updates == []
+    value = next(a for e in card["elements"] if e.get("tag") == "action" for a in e["actions"]
+                 if a["text"]["content"].startswith("确认"))["value"]
+    assert value["phone"] == "3015237486"                              # the card carries the phone read from DMS
+    b.on_card(click(value))
+    b._pool.shutdown(wait=True)
+    assert len(fake.updates) == 1 and fake.updates[0]["isMultiDelivery"] == 1
+
+
+def test_employee_number_that_is_unknown_internal_or_left_is_refused(tmp_path):
+    b, lark = bot(tmp_path, FakeDms(records=0))
+    b._handle(CTX, "@_user_1 开通多人派送 496358")
+    assert "工号 496358 不存在（外部员工）" in lark.replies[-1] and lark.sent == []
+    b._handle(CTX, "@_user_1 开通多人派送 GL700509")
+    assert "内部员工的工号" in lark.replies[-1] and lark.sent == []
+    b, lark = bot(tmp_path, FakeDms(extra_external=[dict(DRIVER, status="1")]))
+    b._handle(CTX, "@_user_1 开通多人派送 496358")
+    assert "已离职" in lark.replies[-1] and lark.sent == []
+    b._handle(CTX, "@_user_1 开通多人派送 496358 496359")
+    assert "一次只能改一个号码" in lark.replies[-1]
+
+
+# ---------------------------------------------------------------- several people, one per line
+D1 = {"userIdStr": "E7", "userNo": "496358", "phone": "3015237486", "status": "0"}
+D2 = {"userIdStr": "E8", "userNo": "496359", "phone": "3015237487", "status": "0"}
+
+
+def _confirm_value(card):
+    return next(a for e in card["elements"] if e.get("tag") == "action" for a in e["actions"]
+                if a["text"]["content"].startswith("确认"))["value"]
+
+
+def test_router_reads_one_person_per_line_as_a_batch():
+    r = route("开通多人派送\n7725550001\n496359")
+    assert r.feature == MULTI and r.status == "1" and r.targets == (("7725550001", ""), ("496359", "496359"))
+    assert route("关闭多人派送\n7725550001\n7725550001").targets == ()                 # the same person twice is one
+    assert route("开通多人派送 7725550001").targets == ()                              # a single person is the old path
+
+
+def test_batch_one_card_lists_everyone_then_one_click_changes_each_and_reports(tmp_path):
+    fake = FakeDms(extra_external=[D1, D2])
+    b, lark = bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 开通多人派送\n3015237486\n496359")
+    (_k, card), = lark.sent
+    t = card["elements"][0]["text"]["content"]
+    assert "共 2 人" in t and "496358" in t and "496359" in t and fake.updates == []
+    value = _confirm_value(card)
+    assert value["act"] == "multi_batch" and len(value["items"]) == 2
+    assert "处理中" in b.on_card(click(value)).toast.content
+    b._pool.shutdown(wait=True)
+    assert [u["isMultiDelivery"] for u in fake.updates] == [1, 1]
+    done = lark.sent[-1][1]["text"] if lark.sent[-1][0] == "text" else str(lark.sent[-1][1])
+    assert "成功 2 人" in done and "撤回" in done
+    again = b.on_card(click(value))                                                      # a second click does nothing
+    assert "已处理过" in again.toast.content and len(fake.updates) == 2
+
+
+def test_batch_skips_the_ones_that_cannot_be_changed_and_says_why(tmp_path):
+    fake = FakeDms(extra_external=[D1, dict(D2, status="1")])                            # the second one has left
+    b, lark = bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 开通多人派送\n496358\n496359\nGL700509")
+    (_k, card), = lark.sent
+    t = card["elements"][0]["text"]["content"]
+    assert "共 1 人" in t and "不会处理的" in t and "496359：" in t and "已离职" in t and "GL700509：" in t
+    b.on_card(click(_confirm_value(card)))
+    b._pool.shutdown(wait=True)
+    assert len(fake.updates) == 1
+
+
+def test_batch_with_nobody_valid_or_too_many_is_refused(tmp_path):
+    b, lark = bot(tmp_path, FakeDms(records=0))
+    b._handle(CTX, "@_user_1 开通多人派送\n496358\n496359")
+    assert "没有可以修改的人" in lark.replies[-1] and lark.sent == []
+    b._handle(Ctx("ou_1", "oc_1", "om_2"), "@_user_1 开通多人派送\n" + "\n".join(str(500000 + i) for i in range(21)))
+    assert "一次最多改 20 个人" in lark.replies[-1]
+
+
+def test_batch_card_only_the_requester_can_press_and_dms_trouble_stops_the_rest(tmp_path):
+    fake = FakeDms(extra_external=[D1, D2])
+    b, lark = bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 开通多人派送\n496358\n496359")
+    (_k, card), = lark.sent
+    assert "只有发起人" in b.on_card(click(_confirm_value(card), who="ou_9")).toast.content
+    from app.core.outcome import ESCALATE, Outcome
+    calls = []
+    b.multi.execute = lambda uid, phone, to, dry, ctx: (calls.append(uid) or Outcome(ESCALATE, "DMS 调用失败，已转人工处理。", "boom"))
+    out = b.multi.execute_batch([("E7", "3015237486"), ("E8", "3015237487")], "1", False, CTX)
+    assert calls == ["E7"] and out.kind == ESCALATE and "未处理 1 人" in out.text
