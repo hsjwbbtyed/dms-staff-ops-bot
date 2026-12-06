@@ -462,12 +462,13 @@ class StaffOpsBot:
                 el["default_value"] = str(keep[name])[:100]
             return el
         els = [inp("name", "姓名 · Name", "司机的姓名，如 John Smith · the driver's name, e.g. John Smith"), inp("phone", "手机号 · Phone", "10 位号码，如 · 10 digits, e.g. 7725550001"),
-               inp("email", "邮箱（接收初始密码）· Email (receives the initial password)", "如 · e.g. name@gmail.com"),
+               inp("email", "邮箱（接收初始密码）· Email (receives the initial password)", "任意邮箱，如 · any mailbox, e.g. name@example.com"),
                inp("fleet", "车队 · Fleet", "车队名，如 LDJ-M88（写错了会列出相近的）· e.g. LDJ-M88 (close names are suggested if it is wrong)"),
+               inp("post", "岗位 · Post", "如 Driver（写一部分也行，写错了会列出相近的）· e.g. Driver (part of the name is fine; close names are suggested)"),
                {"tag": "button", "name": "submit", "action_type": "form_submit", "type": "primary",
                 "text": {"tag": "plain_text", "content": "提交 Submit"},
                 "value": {"act": "ext_form", "requester": requester, "private": private}}]
-        note = ((hint + "\n") if hint else "") + "提交后机器人先核对，再弹确认卡；岗位和多人派送在确认卡上点选，你确认后才会真正创建，创建后不能撤回。\nThe bot checks first, then shows a confirm card where you pick the post and multi-delivery; nothing is created until you confirm, and it cannot be undone."
+        note = ((hint + "\n") if hint else "") + "提交后机器人先核对，再弹确认卡；多人派送在确认卡上点选（岗位也可再改），你确认后才会真正创建，创建后不能撤回。\nThe bot checks first, then shows a confirm card where you pick the post and multi-delivery; nothing is created until you confirm, and it cannot be undone."
         card = {"config": {"wide_screen_mode": True},
                 "header": {"title": {"tag": "plain_text", "content": "创建外部员工 · Create external staff"}, "template": "blue"},
                 "elements": [{"tag": "form", "name": "f", "elements": els},
@@ -486,8 +487,8 @@ class StaffOpsBot:
         denied = self._access(fcfg, chat_id, clicker, "create")
         if denied or not fcfg.enabled or "create_ext" not in self._features_on(clicker):
             return toast("error", denied or "该功能暂未开通，或你没有使用权限。")
-        vals = {k: " ".join(str((form or {}).get(k) or "").split())[:200] for k in ("name", "phone", "email", "fleet")}
-        for k, label in (("name", "姓名"), ("phone", "手机号"), ("email", "邮箱"), ("fleet", "车队")):
+        vals = {k: " ".join(str((form or {}).get(k) or "").split())[:200] for k in ("name", "phone", "email", "fleet", "post")}
+        for k, label in (("name", "姓名"), ("phone", "手机号"), ("email", "邮箱"), ("fleet", "车队"), ("post", "岗位")):
             if not vals[k]:
                 return toast("error", f"请填写「{label}」。")
         if not self.limiter.allow(clicker):
@@ -500,7 +501,7 @@ class StaffOpsBot:
         fleet names) in its note. All good: the confirm card follows, with the post and 多人派送 to pick."""
         try:
             ctx = Ctx(requester, chat_id, card_msg, private=private)
-            out, plan = self.create_ext.prepare(vals["name"], vals["phone"], vals["email"], vals["fleet"], ctx)
+            out, plan = self.create_ext.prepare(vals["name"], vals["phone"], vals["email"], vals["fleet"], ctx, post_text=vals["post"])
             if plan is None:
                 if out.kind in (INVALID, NOTFOUND):
                     return self._send_ext_form(chat_id, card_msg, requester, private, keep=vals,

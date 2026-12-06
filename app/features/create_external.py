@@ -9,6 +9,7 @@ Two steps like the others: prepare() -> confirm card -> execute() (re-reads ever
 from __future__ import annotations
 
 import logging
+import difflib
 import re
 from dataclasses import dataclass
 
@@ -46,8 +47,7 @@ class CreateExternalService:
                     target_kind="external", dry_run=dry, **kw)
 
     def _email_ok(self, email: str) -> bool:
-        allowed = list(self.email_domains) + [d for d in self.target_email_domains if d not in self.email_domains]
-        return bool(_EMAIL.match(email)) and email_allowed(allowed if self.email_domains else [], email)
+        return bool(_EMAIL.match(email))      # external staff: any mailbox domain (the domain list only restricts internal staff)
 
     def _exists(self, phone: str) -> str:
         found = self.dms.search_external_by_phone(phone) or self.dms.search_internal_by_phone(phone)
@@ -59,7 +59,7 @@ class CreateExternalService:
 
     # ------------------------------------------------------------------ step 1
     def prepare(self, name: str, phone: str, email: str, fleet_text: str, ctx: Ctx,
-                dry: bool = False) -> tuple[Outcome, Plan | None]:
+                dry: bool = False, post_text: str = "") -> tuple[Outcome, Plan | None]:
         dry = dry or self.dry_run
         base = self._base(ctx, dry)
         name = " ".join(name.split())
@@ -70,9 +70,8 @@ class CreateExternalService:
             return Outcome(INVALID, err or "手机号不对，请填 10 位号码。"), None
         email = email.strip()
         if not self._email_ok(email):
-            self.audit.log(event="email_domain_denied", email=email, **base)
-            allowed = list(self.email_domains) + list(self.target_email_domains)
-            return Outcome(INVALID, "邮箱格式不对或域名不在允许范围内" + (f"（允许：{'、'.join(allowed)}）" if self.email_domains else "") + "。"), None
+            self.audit.log(event="email_invalid", email=email, **base)
+            return Outcome(INVALID, "邮箱格式不对，请检查（例：name@example.com）。"), None
         try:
             group, _pos, bad = self.fleet._lookup_group([[fleet_text.strip()]])
             if bad:
@@ -92,6 +91,21 @@ class CreateExternalService:
         if not posts:
             return Outcome(INVALID, f"「{group.name}」在 DMS 里没有可以分配的岗位，没有创建。"), None
         default = next((pid for pid, n in posts if n.strip().casefold() == "driver"), posts[0][0])
+        if post_text.strip():
+            try:
+                hit, bad = self.fleet._find_post(group, post_text.strip())
+            except DmsAuthError as e:
+                return self._auth(e, base), None
+            except DmsError as e:
+                log.exception("DMS error")
+                return Outcome(ESCALATE, "DMS 调用失败，已转人工处理。", str(e)), None
+            if bad:
+                self.audit.log(event="not_found", detail=f"post={post_text[:40]}", **base)
+                near = difflib.get_close_matches(post_text.strip().casefold(), [n.casefold() for _i, n in posts], n=3, cutoff=0.5)
+                names = [n for _i, n in posts if n.casefold() in near]
+                hint = f" 你是不是想写：{'、'.join(names)}？" if names else ""
+                return Outcome(bad.kind, bad.text.split(" 可选：")[0] + hint + " 可选：" + "、".join(n for _i, n in posts[:15])), None
+            default = hit[0]
         self.audit.log(event="prepared", detail=f"{group.name} posts={len(posts)}", **base)
         return Outcome(CONFIRM, group.name), Plan(name, p, email, group, posts, default)
 

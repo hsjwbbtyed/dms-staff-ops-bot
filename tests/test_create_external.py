@@ -78,7 +78,7 @@ def test_prepare_refusals_keep_the_reason_and_close_fleet_names(tmp_path):
     cases = [(("", "7725550001", EMAIL, "LDJ-M88"), INVALID, "姓名"),
              (("A", "12345", EMAIL, "LDJ-M88"), INVALID, "位"),
              (("A", "7725550001", "not-an-email", "LDJ-M88"), INVALID, "邮箱"),
-             (("A", "7725550001", "x@evil.com", "LDJ-M88"), INVALID, "邮箱"),
+             (("A", "7725550001", "not-an-email", "LDJ-M88"), INVALID, "邮箱"),
              (("A", "7725550001", EMAIL, "LDJ-M8"), NOTFOUND, "LDJ-M88"),          # a typo lists the close name
              (("A", "7725550002", EMAIL, "LDJ-M88"), INVALID, "已经有账号"),
              (("A", "7725550001", EMAIL, "NOPOST-1"), INVALID, "没有可以分配的岗位")]
@@ -107,7 +107,7 @@ def test_dry_run_existing_phone_and_tampered_values_write_nothing(tmp_path):
     s2, _ = svc(tmp_path, fake)
     assert s2.execute(2700, 115, "A", "7725550003", EMAIL, False, False, CTX).kind == INVALID
     assert s2.execute(2700, 999, "A", "7725550001", EMAIL, False, False, CTX).kind == NOTFOUND      # a post that is not that fleet's
-    assert s2.execute(2700, 115, "A", "7725550001", "x@evil.com", False, False, CTX).kind == INVALID
+    assert s2.execute(2700, 115, "A", "7725550001", "not-an-email", False, False, CTX).kind == INVALID
     assert fake.created == []
 
 
@@ -140,19 +140,19 @@ def test_bot_flow_form_then_confirm_card_with_post_dropdown(tmp_path):
     b, lark = _bot(tmp_path, fake)
     b._handle(CTX, "@_user_1 创建外部员工")
     (_t, form), = lark.sent
-    assert list(_inputs(form)) == ["name", "phone", "email", "fleet"]
+    assert list(_inputs(form)) == ["name", "phone", "email", "fleet", "post"]
     submit = form["elements"][0]["elements"][-1]["value"]
     assert submit["act"] == "ext_form"
-    assert b.on_card(_click(submit, {"name": "A", "phone": "", "email": EMAIL, "fleet": "x"}, who="ou_1")).toast.content.startswith("请填写")
-    assert b.on_card(_click(submit, {"name": "A", "phone": "7725550001", "email": EMAIL, "fleet": "LDJ-M8"}, who="ou_evil")).toast.content.startswith("只有发起人")
+    assert b.on_card(_click(submit, {"name": "A", "phone": "", "email": EMAIL, "fleet": "x", "post": "Driver"}, who="ou_1")).toast.content.startswith("请填写")
+    assert b.on_card(_click(submit, {"name": "A", "phone": "7725550001", "email": EMAIL, "fleet": "LDJ-M8", "post": "Driver"}, who="ou_evil")).toast.content.startswith("只有发起人")
     # a typo: the form comes back, everything typed kept, with the close name in the note
-    b.on_card(_click(submit, {"name": "John Smith", "phone": "7725550001", "email": EMAIL, "fleet": "LDJ-M8"}))
+    b.on_card(_click(submit, {"name": "John Smith", "phone": "7725550001", "email": EMAIL, "fleet": "LDJ-M8", "post": "Driver"}))
     b._slow_pool.shutdown(wait=True)
     back = lark.sent[-1][1]
-    assert _inputs(back) == {"name": "John Smith", "phone": "7725550001", "email": EMAIL, "fleet": "LDJ-M8"}
+    assert _inputs(back) == {"name": "John Smith", "phone": "7725550001", "email": EMAIL, "fleet": "LDJ-M8", "post": "Driver"}
     assert "LDJ-M88" in back["elements"][1]["elements"][0]["content"] and fake.created == []
     b2, lark2 = _bot(tmp_path, fake)
-    b2.on_card(_click(submit, {"name": "John Smith", "phone": "7725550001", "email": EMAIL, "fleet": "ldj-m88"}))
+    b2.on_card(_click(submit, {"name": "John Smith", "phone": "7725550001", "email": EMAIL, "fleet": "ldj-m88", "post": "Driver"}))
     b2._slow_pool.shutdown(wait=True)
     card = lark2.sent[-1][1]
     assert card["header"]["title"]["content"] == "创建外部员工" and fake.created == []
@@ -203,7 +203,7 @@ def test_access_is_it_and_owner_only_like_the_other_create(tmp_path):
     assert lark2.replies == ["该功能暂未开通。"] and not lark2.sent
     b3, lark3 = _bot(tmp_path, fake)                                           # a forged form submit from someone not allowed
     sub = {"act": "ext_form", "requester": "ou_9"}
-    assert b3.on_card(_click(sub, {"name": "A", "phone": "7725550001", "email": EMAIL, "fleet": "LDJ-M88"}, who="ou_9")).toast.content
+    assert b3.on_card(_click(sub, {"name": "A", "phone": "7725550001", "email": EMAIL, "fleet": "LDJ-M88", "post": "Driver"}, who="ou_9")).toast.content
     assert fake.created == [] and not lark3.sent
 
 
@@ -213,5 +213,20 @@ def test_menu_has_the_button_and_it_opens_the_form(tmp_path):
     btn = next(e["actions"][0] for e in lark.sent[0][1]["elements"] if e["tag"] == "action" and "创建外部员工" in e["actions"][0]["text"]["content"])
     assert "卡片里填写" in b.on_card(_click(btn["value"])).toast.content
     b._pool.shutdown(wait=True)
-    assert list(_inputs(lark.sent[-1][1])) == ["name", "phone", "email", "fleet"]
+    assert list(_inputs(lark.sent[-1][1])) == ["name", "phone", "email", "fleet", "post"]
     assert "创建外部员工" in b._help("ou_1")
+
+
+def test_external_email_domain_is_not_restricted_but_format_is_checked(tmp_path):
+    s, _ = svc(tmp_path, FakeDms())
+    out, plan = s.prepare("A", "7725550001", "Operations@northroutegroupllc.com", "LDJ-M88", CTX)
+    assert out.kind == CONFIRM and plan.email == "Operations@northroutegroupllc.com"
+    assert s.prepare("A", "7725550001", "no-at-sign", "LDJ-M88", CTX)[0].kind == INVALID
+
+
+def test_post_typed_is_resolved_and_a_typo_gets_close_names(tmp_path):
+    s, _ = svc(tmp_path, FakeDms())
+    out, plan = s.prepare("A", "7725550001", "a@b.com", "LDJ-M88", CTX, post_text="dsp owner")
+    assert out.kind == CONFIRM and plan.default_post == 113
+    out, plan = s.prepare("A", "7725550001", "a@b.com", "LDJ-M88", CTX, post_text="Drivr")
+    assert plan is None and out.kind == NOTFOUND and "你是不是想写：Driver" in out.text
