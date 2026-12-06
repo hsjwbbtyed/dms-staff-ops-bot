@@ -1079,3 +1079,46 @@ def test_add_remove_and_swap_accept_the_employee_id_instead_of_the_phone(tmp_pat
     assert not lark.sent and "员工ID 999999 没查到" in lark.replies[-1]
     b._handle(CTX, "@_user_1 add GL700509 LDJ-M88 driver")                    # GL…: an internal employee
     assert not lark.sent and "内部员工的工号" in lark.replies[-1]
+
+
+def test_router_newline_lines_become_one_batch():
+    r = route("添加 7725550001 LDJ-M88 driver\n移除 7725550002 LDJ-M88 driver")
+    assert r.feature == "fleet_batch" and [b[0] for b in r.batch] == ["add", "remove"]
+    assert [b[1] for b in r.batch] == ["7725550001", "7725550002"]
+    assert route("添加 7725550001 LDJ-M88 driver\n你好").feature != "fleet_batch"
+
+
+def test_bot_batch_one_card_and_click_writes(tmp_path):
+    fake = FakeFleetDms()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "添加 7725550001 LDJ-M88 driver\n添加 7725550001 LDJ-M88 driver")   # second line is a duplicate
+    (msg_type, card), = lark.sent
+    assert msg_type == "interactive" and fake.updates == []
+    value = card["elements"][1]["actions"][0]["value"]
+    assert value["act"] == "fleet_batch" and len(value["items"]) == 1
+    assert "和前面重复" in str(card)
+    assert b.on_card(_click(value, who="ou_evil")).toast.content.startswith("只有发起人")
+    assert "处理中" in b.on_card(_click(value)).toast.content
+    b._pool.shutdown(wait=True)
+    assert len(fake.updates) == 1 and "批量添加" in sent_text(lark.sent[-1])
+    assert "已处理过" in b.on_card(_click(value)).toast.content and len(fake.updates) == 1
+
+
+def test_batch_all_lines_unusable_sends_reasons_not_a_card(tmp_path):
+    fake = FakeFleetDms()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "添加 7725550001 NOPE-XX driver\n添加 7725550001 NOPE-YY driver")
+    assert lark.sent == [] and fake.updates == []
+    assert "没有可以执行的行" in " ".join(lark.replies) + " ".join(sent_text(m) for m in lark.sent)
+
+
+def test_batch_respects_the_bot_wide_allowlist(tmp_path):
+    fake = FakeFleetDms()
+    b, lark = _bot(tmp_path, fake, allowed=["ou_other"])
+    b._handle(CTX, "添加 7725550001 LDJ-M88 driver\n添加 7725550002 LDJ-M88 driver")
+    assert lark.sent == [] and fake.updates == []
+    b2, lark2 = _bot(tmp_path, fake)
+    b2._handle(CTX, "添加 7725550001 LDJ-M88 driver\n添加 7725550002 LDJ-M88 driver")
+    value = lark2.sent[0][1]["elements"][1]["actions"][0]["value"]
+    b3, _ = _bot(tmp_path, fake, allowed=["ou_other"])
+    assert not b3.on_card(_click(value)).toast.content.startswith("处理中")

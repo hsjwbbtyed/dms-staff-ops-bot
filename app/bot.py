@@ -33,6 +33,7 @@ from .features.reset_pwd import RESET_NEED_EMAIL, ResetService, choice_card, con
 from .features.fleet_add import FleetService, PICK, StaffChoice, SwapChoice, FleetSuggest
 from .features.fleet_add import confirm_card as fleet_card
 from .features.fleet_add import confirm_card_multi as fleet_multi_card
+from .features.fleet_add import confirm_card_batch as fleet_batch_card
 from .core.tasks import TaskBackup
 from .core.undo import UndoStore
 from .features.undo import UndoService
@@ -48,20 +49,20 @@ from .features.multi_delivery import MultiDeliveryService
 from .features.multi_delivery import confirm_card as multi_card, confirm_card_batch as multi_batch_card
 from .features.status import StatusService
 from .features.status import confirm_card as status_card
-from .router import (MULTI, _squash, MAX_QUERY_TARGETS, CHANGE_PHONE, CREATE, CREATE_EXT, FLEET_SWAP, CHANGE_PHONE_CONFIRM, FLEET, FLEET_MULTI, FLEET_REMOVE, GRANT, HELP_CMD, MENU_CMD, MENU_ITEMS, RECALL_MSG, HELP_LINES, HELP_EN, MENU_FORMS, OPTIONAL_FIELDS, QUERY, QUERY_ORG, RESET, UNDO, STATUS,
+from .router import (MULTI, _squash, MAX_QUERY_TARGETS, CHANGE_PHONE, CREATE, CREATE_EXT, FLEET_SWAP, CHANGE_PHONE_CONFIRM, FLEET, FLEET_BATCH, FLEET_MULTI, FLEET_REMOVE, GRANT, HELP_CMD, MENU_CMD, MENU_ITEMS, RECALL_MSG, HELP_LINES, HELP_EN, MENU_FORMS, OPTIONAL_FIELDS, QUERY, QUERY_ORG, RESET, UNDO, STATUS,
                      UNKNOWN, Route, help_text, route)
 
 log = logging.getLogger(__name__)
 
 # route.feature / card act -> the feature key used by BOT_OPEN_FEATURES and the help text
 _CUR_TEXT: contextvars.ContextVar[str] = contextvars.ContextVar("cur_text", default="")
-_KEY = {STATUS: "status", RESET: "reset", GRANT: "grant", FLEET: "fleet", FLEET_REMOVE: "fleet", FLEET_MULTI: "fleet", FLEET_SWAP: "fleet", MULTI: "fleet", QUERY: "query", QUERY_ORG: "query", UNDO: "fleet",
+_KEY = {STATUS: "status", RESET: "reset", GRANT: "grant", FLEET: "fleet", FLEET_BATCH: "fleet", FLEET_REMOVE: "fleet", FLEET_MULTI: "fleet", FLEET_SWAP: "fleet", MULTI: "fleet", QUERY: "query", QUERY_ORG: "query", UNDO: "fleet",
         CHANGE_PHONE: "change_phone", CHANGE_PHONE_CONFIRM: "change_phone", CREATE: "create", CREATE_EXT: "create"}
 # a command word with nothing after it ("转车队", "离职", "查") opens the same form card as its menu button
 _BARE_FORM = {(QUERY, False): "query", (FLEET, False): "fleet", (FLEET_REMOVE, False): "fleet", (FLEET_SWAP, False): "fleet_swap",
               (STATUS, False): "status", (RESET, False): "reset", (CHANGE_PHONE, False): "change_phone",
               (GRANT, False): "grant", (GRANT, True): "grant_rm", (CREATE, False): "create"}
-_ACT_KEY = {"change_phone": "change_phone", "staff_pick": "fleet", "grant_pick": "grant", "grant_rm": "grant", "undo": "fleet", "reset": "reset", "grant": "grant", "fleet": "fleet", "fleet_rm": "fleet", "fleet_multi": "fleet", "fleet_swap": "fleet", "multi": "fleet", "multi_batch": "fleet",
+_ACT_KEY = {"change_phone": "change_phone", "staff_pick": "fleet", "grant_pick": "grant", "grant_rm": "grant", "undo": "fleet", "reset": "reset", "grant": "grant", "fleet": "fleet", "fleet_batch": "fleet", "fleet_rm": "fleet", "fleet_multi": "fleet", "fleet_swap": "fleet", "multi": "fleet", "multi_batch": "fleet",
             "status": "status", "create": "create", "create_ext": "create"}
 ADMIN_ONLY = "这个功能需要管理员权限。"
 NEVER_OPEN = frozenset({"grant", "grant_rm"})            # 菜单权限 (加/减): only BOT_ALLOWED_OPEN_IDS / the owner, even if BOT_OPEN_FEATURES lists it
@@ -123,7 +124,7 @@ class StaffOpsBot:
             return self.cfg.status
         if feature == GRANT:
             return self.cfg.grant
-        if feature in (FLEET, FLEET_REMOVE, FLEET_MULTI, FLEET_SWAP, UNDO, MULTI):
+        if feature in (FLEET, FLEET_BATCH, FLEET_REMOVE, FLEET_MULTI, FLEET_SWAP, UNDO, MULTI):
             return self.cfg.fleet
         if feature in (QUERY, QUERY_ORG):
             return self.cfg.query
@@ -940,7 +941,7 @@ class StaffOpsBot:
                 if miss:
                     return self._deliver(miss, ctx, r)
                 r = dataclasses.replace(r, phone=phone, phones=(phone,), job="")
-            if r.feature not in (GRANT, CHANGE_PHONE_CONFIRM, UNDO, QUERY_ORG) and not r.phone and not r.job and not r.phones and not r.name:   # 查车队 has no number at all
+            if r.feature not in (GRANT, CHANGE_PHONE_CONFIRM, UNDO, QUERY_ORG) and not r.phone and not r.job and not r.phones and not r.name and not r.batch:   # 查车队 has no number at all
                 self.alerts.note(INVALID, r.feature, "没有识别到手机号", _CUR_TEXT.get())
                 return self.lark.reply(ctx.message_id, "没有识别到手机号，请发完整的 10 位号码。" + (
                     "\n查询支持这几种写法：\n· 手机号：查 8132032728 或 谁8132032728\n· 工号：查 GL700509 或 查 700001"
@@ -983,6 +984,13 @@ class StaffOpsBot:
                     self._send_card(ctx, card)
                 else:
                     self._deliver(out, ctx, r, what="查询")
+                return
+            if r.feature == FLEET_BATCH:
+                out, plan = self.fleet.prepare_batch(r.batch, ctx, r.dry)
+                if out.kind == CONFIRM and plan:
+                    self._send_card(ctx, fleet_batch_card(plan, ctx, r.dry or self.cfg.fleet.dry_run, uuid.uuid4().hex))
+                else:
+                    self._deliver(out, ctx, r, what="批量添加/移除岗位")
                 return
             if r.feature in (FLEET, FLEET_REMOVE, FLEET_MULTI, FLEET_SWAP) and len(r.phones) > 1:
                 return self.lark.reply(ctx.message_id, "一次只能给一个手机号操作。")
@@ -1328,11 +1336,11 @@ class StaffOpsBot:
             value = {**value, "post": str(fv.get("post") or ""), "multi": str(fv.get("multi") or "0")}
         if act == "undo_open":
             return self._on_undo_open(value, clicker, chat_id, card_msg, toast)
-        if act not in ("reset", "grant", "grant_pick", "fleet", "fleet_rm", "fleet_multi", "fleet_swap", "multi", "multi_batch", "status", "undo", "create", "create_ext", "staff_pick", "change_phone"):
+        if act not in ("reset", "grant", "grant_pick", "fleet", "fleet_rm", "fleet_multi", "fleet_swap", "multi", "multi_batch", "fleet_batch", "status", "undo", "create", "create_ext", "staff_pick", "change_phone"):
             return toast("error", "未知操作")
         if clicker != value.get("requester"):
             return toast("error", "只有发起人本人可以确认。")
-        fcfg = {"grant": self.cfg.grant, "grant_pick": self.cfg.grant, "fleet": self.cfg.fleet, "fleet_rm": self.cfg.fleet, "fleet_multi": self.cfg.fleet, "fleet_swap": self.cfg.fleet, "multi": self.cfg.fleet, "multi_batch": self.cfg.fleet,
+        fcfg = {"grant": self.cfg.grant, "grant_pick": self.cfg.grant, "fleet": self.cfg.fleet, "fleet_rm": self.cfg.fleet, "fleet_multi": self.cfg.fleet, "fleet_swap": self.cfg.fleet, "multi": self.cfg.fleet, "multi_batch": self.cfg.fleet, "fleet_batch": self.cfg.fleet,
                 "staff_pick": self.cfg.fleet, "undo": self.cfg.fleet, "status": self.cfg.status, "create": self.cfg.create, "create_ext": self.cfg.create, "change_phone": self.cfg.change_phone}.get(act, self.cfg.reset)
         denied = None if self._owner_fwd(act == "reset", value, clicker) else self._access(fcfg, chat_id, clicker, _ACT_KEY.get(act, ""))
         if denied or not fcfg.enabled:
@@ -1340,7 +1348,7 @@ class StaffOpsBot:
         issued = float(value.get("ts") or 0)                 # a card without a timestamp predates this rule: expired
         if self.cfg.card_ttl_s > 0 and time.time() - issued > self.cfg.card_ttl_s:
             return toast("error", f"这张卡片已过期（超过 {max(1, self.cfg.card_ttl_s // 60)} 分钟），请重新发起。")
-        key = f"{card_msg}:{value.get('nonce') if act in ('grant', 'grant_pick', 'staff_pick', 'fleet', 'fleet_rm', 'fleet_multi', 'fleet_swap', 'multi_batch', 'status', 'undo', 'create', 'create_ext', 'change_phone') or value.get('nonce') else value.get('uid', '')}"
+        key = f"{card_msg}:{value.get('nonce') if act in ('grant', 'grant_pick', 'staff_pick', 'fleet', 'fleet_rm', 'fleet_multi', 'fleet_swap', 'multi_batch', 'fleet_batch', 'status', 'undo', 'create', 'create_ext', 'change_phone') or value.get('nonce') else value.get('uid', '')}"
         with self._lock:
             if key in self._cancelled:
                 return toast("info", "这个请求已经取消，没有执行。")
@@ -1349,7 +1357,7 @@ class StaffOpsBot:
             self._done.add(key)
         # must answer within ~3s
         job = {"grant": self._do_grant, "grant_pick": self._do_grant_pick, "fleet": self._do_fleet, "fleet_rm": self._do_fleet,
-               "fleet_multi": self._do_fleet_multi, "fleet_swap": self._do_fleet_swap, "multi": self._do_multi, "multi_batch": self._do_multi_batch, "status": self._do_status, "undo": self._do_undo,
+               "fleet_multi": self._do_fleet_multi, "fleet_swap": self._do_fleet_swap, "multi": self._do_multi, "multi_batch": self._do_multi_batch, "fleet_batch": self._do_fleet_batch, "status": self._do_status, "undo": self._do_undo,
                "create": self._do_create, "create_ext": self._do_create_ext, "staff_pick": self._do_staff_pick, "change_phone": self._do_change_phone}.get(act, self._do_reset)
         self._pool.submit(self._guarded, job, chat_id, card_msg, clicker, value)
         return toast("info", "处理中，结果稍后在群里通知。")
@@ -1376,7 +1384,7 @@ class StaffOpsBot:
         return toast("info", "正在打开撤回确认卡…")
 
     _OF = {"reset": ("reset_pwd", "重置密码"), "grant": ("menu_grant", "批量加菜单权限"), "fleet": ("fleet_add", "添加组织/岗位"),
-           "fleet_rm": ("fleet_add", "移除岗位"), "fleet_multi": ("fleet_add", "修改岗位"), "fleet_swap": ("fleet_add", "换车队"), "multi": ("multi_delivery", "多人派送"), "multi_batch": ("multi_delivery", "批量多人派送"),
+           "fleet_rm": ("fleet_add", "移除岗位"), "fleet_multi": ("fleet_add", "修改岗位"), "fleet_swap": ("fleet_add", "换车队"), "multi": ("multi_delivery", "多人派送"), "multi_batch": ("multi_delivery", "批量多人派送"), "fleet_batch": ("fleet_add", "批量添加/移除岗位"),
            "status": ("status", "改在职状态"), "undo": ("undo", "撤回操作"), "create": ("create_staff", "创建账号"), "create_ext": ("create_external", "创建外部员工"),
            "change_phone": ("change_phone", "改手机号")}
 
@@ -1413,7 +1421,7 @@ class StaffOpsBot:
             return toast("error", "未知操作")
         if clicker != value.get("requester"):
             return toast("error", "只有发起人本人可以取消。")
-        fcfg = {"grant": self.cfg.grant, "fleet": self.cfg.fleet, "fleet_rm": self.cfg.fleet, "fleet_multi": self.cfg.fleet, "fleet_swap": self.cfg.fleet, "multi": self.cfg.fleet, "multi_batch": self.cfg.fleet,
+        fcfg = {"grant": self.cfg.grant, "fleet": self.cfg.fleet, "fleet_rm": self.cfg.fleet, "fleet_multi": self.cfg.fleet, "fleet_swap": self.cfg.fleet, "multi": self.cfg.fleet, "multi_batch": self.cfg.fleet, "fleet_batch": self.cfg.fleet,
                 "undo": self.cfg.fleet, "status": self.cfg.status, "create": self.cfg.create, "create_ext": self.cfg.create,
                 "change_phone": self.cfg.change_phone}.get(of, self.cfg.reset)
         denied = None if self._owner_fwd(of == "reset", value, clicker) else self._access(fcfg, chat_id, clicker, _ACT_KEY.get(of, ""))
@@ -1592,6 +1600,19 @@ class StaffOpsBot:
         self._ack(out, value)
         if out.kind == ESCALATE:
             self.alerts.fault(f"⚠️ 需人工处理：{out.owner_note}\n功能：多人派送\n{self.lark.who(requester, chat_id)}")
+
+    def _do_fleet_batch(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
+        ctx = Ctx(requester, chat_id, card_msg)
+        try:
+            items = [tuple(i) for i in value.get("items") or [] if isinstance(i, (list, tuple)) and len(i) == 5]
+            out = self.fleet.execute_batch(items, bool(value.get("dry")), ctx)
+        except Exception:  # noqa: BLE001
+            log.exception("batch fleet change failed")
+            out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "fleet batch raised, see log")
+        self._send_done(chat_id, requester, out)
+        self._ack(out, value)
+        if out.kind == ESCALATE:
+            self.alerts.fault(f"⚠️ 需人工处理：{out.owner_note}\n功能：批量添加/移除岗位\n{self.lark.who(requester, chat_id)}")
 
     def _do_multi_batch(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
         ctx = Ctx(requester, chat_id, card_msg)

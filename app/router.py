@@ -11,6 +11,7 @@ HELP_CMD = "help"
 RECALL_MSG = "recall_msg"          # delete messages the BOT sent (not 撤回 = undo a DMS change)
 MENU_CMD = "menu"                  # 功能菜单卡片: one button per feature, shows how to type it
 MULTI = "multi_delivery"           # switch 多人派送 on / off for a driver (external employee)
+FLEET_BATCH = "fleet_batch"        # several lines, each one 添加 / 移除 <手机号> <组织> <岗位>: one confirm card for all of them
 FLEET_MULTI = "fleet_multi"        # one message that adds and removes posts of the same person in the same group
 UNDO = "undo"                      # put an employee back to the state before the bot's last change
 QUERY_ORG = "query_org"            # "does fleet X exist?" (read-only, same switch as 查询)
@@ -144,6 +145,7 @@ class Route:
     new_phone: str | None = None  # change_phone: raw digits of the new number
     targets: tuple[tuple[str | None, str], ...] = ()   # query: several (phone, employee number) pairs, one per line
     job: str = ""                 # reset: an internal employee's 员工工号 (no phone given); query: an employee number
+    batch: tuple = ()             # fleet_batch: (("add" | "remove", phone, words), ...) one per line
     name: str = ""                # query: a driver's full name (外部员工), asked for with 名字 / name
     count: int = 0                # recall_msg: how many of the latest bot messages (0 = one)
     remove: bool = False          # grant: 减权限 (take the menu away instead of adding it)
@@ -401,6 +403,12 @@ def route(text: str) -> Route | None:
     rm = _RECALL_MSG_WORD.match(t)
     if rm:                                  # "撤回消息 [3]": delete the bot's own messages; NOT the DMS undo below
         return Route(RECALL_MSG, None, count=int(rm.group(1) or 0))
+    blines = [l for l in re.split(r"[\r\n]+", strip_mentions(text)) if l.strip()]
+    if len(blines) > 1:                     # "添加 Driver AUS-DOM 7372…\n添加 Driver AUS-DOM 7379…": every line is its own add / remove
+        subs = [route(l) for l in blines]
+        if all(x and x.feature in (FLEET, FLEET_REMOVE) and x.phone and len(x.phones) <= 1 and x.words for x in subs):
+            return Route(FLEET_BATCH, subs[0].phone, dry=any(x.dry for x in subs),
+                         batch=tuple(("remove" if x.feature == FLEET_REMOVE else "add", x.phone, x.words) for x in subs))
     nq = _NAME_QUERY.match(strip_mentions(text))
     if nq:                                  # "查名字 John Smith" / "find name John Smith": an external driver by full name
         n = " ".join(re.sub(r"试运行|\bdry\b", " ", nq.group("n"), flags=re.I).split())

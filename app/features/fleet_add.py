@@ -138,6 +138,16 @@ def _describe_multi(plan: MultiPlan) -> str:
     return "，并".join(parts)
 
 
+MAX_BATCH = 20
+_STOP = ("DMS 登录已失效", "DMS 提示请求过于频繁", "DMS 调用失败", "机器人内部错误")
+
+
+@dataclass(frozen=True)
+class BatchPlan:
+    plans: tuple                 # of Plan: the changes that will be made
+    problems: tuple              # of str: "<phone>：<why this line is not done>"
+
+
 def _dtos(detail: dict) -> list[dict]:
     return [{"groupId": g["groupId"], "postList": list(g.get("postList") or [])}
             for g in detail.get("baseUserGroupsInfoVOS") or []]
@@ -439,6 +449,69 @@ class FleetService:
             self.audit.log(event="inactive", target_user_no=staff.user_no, **base)
             return None, Outcome(INVALID, f"员工ID {staff.user_no} 已离职，不能修改。")
         return (staff, detail, phone), None
+
+    def prepare_batch(self, ops, ctx: Ctx, dry: bool = False) -> tuple[Outcome, "BatchPlan | None"]:
+        """`ops`: ("add" | "remove", phone, words) per line. Each line is checked exactly like a single request. The ones that can
+        be done go on one confirm card; the others are listed with the reason (a line that needs a choice or a transfer
+        confirmation has to be sent on its own)."""
+        if len(ops) > MAX_BATCH:
+            return Outcome(INVALID, f"一次最多 {MAX_BATCH} 行，你发了 {len(ops)} 行，请分批。"), None
+        plans, problems, seen = [], [], set()
+        for i, (kind, phone, words) in enumerate(ops):
+            out, plan = self.prepare(phone, words, ctx, dry, remove=(kind == "remove"))
+            label = phone
+            if out.kind == CONFIRM and isinstance(plan, Plan):
+                if plan.kind == "transfer":
+                    problems.append(f"{label}：这一条会让他退出另一个供应商的车队，要单独确认，请单独发这一条")
+                    continue
+                key = (plan.staff.user_id_str, plan.group.group_id, plan.post_id, plan.remove)
+                if key in seen:
+                    problems.append(f"{label}：和前面重复，只算一次")
+                    continue
+                seen.add(key)
+                plans.append(plan)
+                continue
+            if out.kind == CONFIRM:                              # RemoveChoice: several of his posts fit
+                problems.append(f"{label}：有多个岗位符合，要单独选择，请单独发这一条（写具体一点的岗位名）")
+            else:
+                problems.append(f"{label}：{out.text}")
+            if out.kind in (ESCALATE,) and out.text.startswith(_STOP):
+                problems.extend(f"{p}：没有检查（前面 DMS 出了问题）" for _k, p, _w in ops[i + 1:])
+                break
+        if not plans:
+            return Outcome(INVALID, "没有可以执行的行：\n" + "\n".join(f"· {x}" for x in problems)), None
+        return Outcome(CONFIRM, ""), BatchPlan(tuple(plans), tuple(problems))
+
+    def execute_batch(self, items, dry: bool, ctx: Ctx) -> Outcome:
+        """`items`: (user_id_str, group_id, post_id, phone, remove) from the confirm card. Each one goes through `execute`
+        (re-read, re-check, snapshot, write, verify). One failing does not stop the others; DMS trouble does."""
+        items = list(items)[:MAX_BATCH]
+        done, same, failed, skipped, notes = [], [], [], [], []
+        stop = False
+        for uid, gid, pid, phone, rm in items:
+            if stop:
+                skipped.append(str(phone))
+                continue
+            out = self.execute(str(uid), int(gid), int(pid), str(phone), dry, ctx, bool(rm))
+            line = out.text.replace("\n", " ")
+            if out.kind in (DONE, DRY):
+                done.append(line)
+            elif out.kind == NOOP:
+                same.append(line)
+            else:
+                failed.append(line)
+                if out.owner_note:
+                    notes.append(out.owner_note)
+                if out.kind == ESCALATE and out.text.startswith(_STOP):
+                    stop = True
+        head = (f"批量添加 / 移除岗位：成功 {len(done)} 条" + (f"，无需修改 {len(same)} 条" if same else "")
+                + (f"，失败 {len(failed)} 条" if failed else "") + (f"，未处理 {len(skipped)} 条" if skipped else "") + "。")
+        lines = [head] + [f"✅ {x}" for x in done] + [f"➖ {x}" for x in same] + [f"⚠️ {x}" for x in failed] + \
+                [f"⏸ {x}：没有处理（前面 DMS 出了问题），请稍后重发" for x in skipped]
+        if done:
+            lines.append("每个人都可以单独撤回：发「撤回 <手机号>」。")
+        text = "\n".join(lines)
+        return Outcome(ESCALATE, text, "\n".join(notes) or "批量添加/移除岗位有失败") if (failed or skipped) else Outcome(DONE, text)
 
     # ------------------------------------------------------------------ step 1
     def prepare(self, raw_phone: str, words: tuple[str, ...], ctx: Ctx, dry: bool = False,
@@ -986,6 +1059,28 @@ def _confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
                     "value": {"act": "fleet_rm" if plan.remove else "fleet", "requester": ctx.requester,
                               "uid": s.user_id_str, "gid": plan.group.group_id, "pid": plan.post_id,
                               "phone": plan.phone, "dry": dry, "nonce": nonce, "rm": plan.remove}}]}]}
+
+
+def confirm_card_batch(plan: BatchPlan, ctx: Ctx, dry: bool, nonce: str) -> dict:
+    people = "\n".join(f"· 员工ID {p.staff.user_no}（{p.staff.name or p.staff.name_masked} · {p.phone}）：{_describe(p)}" for p in plan.plans)
+    removing = any(p.remove for p in plan.plans)
+    body = f"**批量添加 / 移除岗位，共 {len(plan.plans)} 条：**\n{people}"
+    if plan.problems:
+        body += "\n\n**不会处理的（请核对）：**\n" + "\n".join(f"· {x}" for x in plan.problems)
+    tail = "确认后逐条写入 DMS（每个人都存档）；每个人都可以单独发「撤回 <手机号>」改回。"
+    if removing:
+        tail = "含移除：被移除的人会失去对应岗位的权限，请核对无误再确认。\n" + tail
+    if dry:
+        tail = "**【试运行】点确认只预览，不会写入 DMS。**\n" + tail
+    card = {"config": {"wide_screen_mode": True},
+            "header": {"title": {"tag": "plain_text", "content": "批量添加 / 移除岗位"}, "template": "red" if removing else "orange"},
+            "elements": [
+                {"tag": "div", "text": {"tag": "lark_md", "content": f"{body}\n\n{tail}"}},
+                {"tag": "action", "actions": [{
+                    "tag": "button", "type": "danger", "text": {"tag": "plain_text", "content": f"确认执行 {len(plan.plans)} 条"},
+                    "value": {"act": "fleet_batch", "requester": ctx.requester, "dry": dry, "nonce": nonce,
+                              "items": [[p.staff.user_id_str, p.group.group_id, p.post_id, p.phone, p.remove] for p in plan.plans]}}]}]}
+    return with_cancel(card, ctx.requester, "fleet_batch", nonce)
 
 
 def _choice_card(plan: RemoveChoice, ctx: Ctx, dry: bool, nonce: str) -> dict:
