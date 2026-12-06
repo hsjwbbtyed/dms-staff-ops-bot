@@ -196,12 +196,14 @@ class StaffOpsBot:
             on &= (opened - IT_ONLY) | (IT_ONLY if self._it_member(open_id) else set())
             if self._reset_person(open_id):
                 on |= {"reset"} & {k for k, f in (("reset", c.reset),) if f.enabled}
-        if open_id and not self._grant_admin(open_id):             # 加/减菜单权限 buttons only for the owner / GRANT_ALLOWED_OPEN_IDS
+        if open_id:                                                # 加/减菜单权限 buttons only for the owner / GRANT_ALLOWED_OPEN_IDS / GRANT_ADMIN_CHAT_IDS
             on -= NEVER_OPEN
+            if self._grant_admin(open_id) and (self._sender_allowed(open_id) or self._grant_member(open_id)):
+                on |= {k for k in NEVER_OPEN if c.grant.enabled}
         return on | {"recall_msg"}
 
     def _help(self, open_id: str = "", private: bool = False) -> str:
-        return help_text(self._features_on(open_id), private=private and self._sender_allowed(open_id))
+        return help_text(self._features_on(open_id), private=private and (self._sender_allowed(open_id) or self._grant_member(open_id)))
 
     def _menu_card(self, ctx: Ctx) -> dict:
         on = self._menu_features(ctx.requester)
@@ -738,11 +740,36 @@ class StaffOpsBot:
             return False
         if self.cfg.owner_open_id and open_id.lower() == self.cfg.owner_open_id.lower():
             return True
-        return open_id in self.cfg.grant.allowed_open_ids
+        return open_id in self.cfg.grant.allowed_open_ids or self._grant_member(open_id)
+
+    def _grant_member(self, open_id: str) -> bool:
+        """A member of a GRANT_ADMIN_CHAT_IDS group (read from Lark, cached 10 min). Fails closed: a Lark error means "no"."""
+        ids = self.cfg.grant_admin_chat_ids
+        if not (open_id and ids):
+            return False
+        now = time.time()
+        with self._lock:
+            hit = getattr(self, "_grant_cache", None)
+            if hit and now < hit[0]:
+                return open_id in hit[1]
+        members: set[str] = set()
+        ok = True
+        for cid in ids:
+            try:
+                members |= self.lark.chat_member_ids(cid)
+            except Exception:  # noqa: BLE001
+                log.exception("could not read the members of grant-admin group %s", cid)
+                ok = False
+        with self._lock:
+            self._grant_cache = (now + (self._IT_TTL_S if ok else 30), members)
+        return open_id in members
 
     def _access(self, fcfg, chat_id: str, open_id: str, key: str = "") -> str | None:
-        if key in NEVER_OPEN and not self._grant_admin(open_id):
-            return ADMIN_ONLY
+        if key in NEVER_OPEN:                                      # add / remove menu permissions: owner / GRANT_ALLOWED_OPEN_IDS / GRANT_ADMIN_CHAT_IDS only
+            if not self._grant_admin(open_id):
+                return ADMIN_ONLY
+            if not self._sender_allowed(open_id) and self._grant_member(open_id):   # in a GRANT_ADMIN_CHAT_IDS group but not in BOT_ALLOWED_OPEN_IDS: a DM
+                return None                                        # is all they get (DM-only is enforced where commands arrive)
         if key == "reset" and not self._sender_allowed(open_id) and self._reset_person(open_id):
             return None                                            # RESET_ALLOWED_EMPLOYEE_NOS: 重置密码 only, anywhere
         if chat_id in self._owner_dms and open_id.lower() == self.cfg.owner_open_id.lower():
@@ -789,7 +816,8 @@ class StaffOpsBot:
         msg, sender = data.event.message, data.event.sender.sender_id.open_id
         if not self._sender_allowed(sender):
             # anyone else gets silence, except an @ to the bot inside a group the bot is in (checked below)
-            if not (msg.chat_type == "group" and self._chat_open(msg.chat_id)) and not self._reset_person(sender):
+            if not (msg.chat_type == "group" and self._chat_open(msg.chat_id)) and not self._reset_person(sender) \
+                    and not (msg.chat_type != "group" and self._grant_member(sender)):      # a grant admin may DM the bot (nothing else is theirs)
                 log.info("ignoring message from a user who may not use the bot chat_type=%s msg=%s",
                          msg.chat_type, msg.message_id)
                 return False

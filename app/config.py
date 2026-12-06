@@ -57,6 +57,7 @@ class Config:
     query_mask_open_users: bool = False  # True: 查询 shows name/phone masked unless the asker is an admin or in the IT group (default off: cards show real data)
     reset_it_chat_ids: list[str] = field(default_factory=list)   # members of these groups may use 重置密码 (nothing else)
     reset_it_open_ids: list[str] = field(default_factory=list)   # or these people, listed one by one
+    grant_admin_chat_ids: list[str] = field(default_factory=list)   # members of these groups may add / remove menu permissions (DM only)
     # people named by their Lark employee number (e.g. GL502212) who may use 重置密码 and NOTHING else, DM or group
     reset_allowed_employee_nos: list[str] = field(default_factory=list)
     trusted_any_chat: bool = False  # True: people in BOT_ALLOWED_OPEN_IDS skip the per-feature chat whitelists
@@ -106,6 +107,7 @@ class Config:
             trusted_any_chat=_bool("TRUSTED_ANY_CHAT", False),
             reset_it_chat_ids=_csv("RESET_IT_CHAT_IDS"),
             reset_it_open_ids=_csv("RESET_IT_OPEN_IDS"),
+            grant_admin_chat_ids=_csv("GRANT_ADMIN_CHAT_IDS"),
             reset_allowed_employee_nos=[n.upper() for n in _csv("RESET_ALLOWED_EMPLOYEE_NOS")],
             auto_open_groups=_bool("AUTO_WHITELIST_GROUPS", False),
             open_features=[f.lower() for f in _csv("BOT_OPEN_FEATURES")] or ["query"],

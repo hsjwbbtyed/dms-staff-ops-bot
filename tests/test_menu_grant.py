@@ -652,3 +652,25 @@ def test_grant_and_remove_commands_refuse_a_group_even_for_an_allowed_person(tmp
         b._handle(Ctx("ou_1", "oc_1", "om_1"), t)                       # ou_1 is allowed, but this is a group
         assert lark.sent == [] and "只能在和机器人的私聊里做" in lark.replies[-1]
     assert fake.binds == []
+
+
+def test_members_of_a_grant_admin_group_may_grant_in_a_dm_without_being_listed_one_by_one(tmp_path):
+    fake = FakeMenuDms()
+    cfg = Config(grant=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=["ou_boss"], owner_open_id="ou_boss",
+                 grant_admin_chat_ids=["oc_it"])
+    lark = FakeLark()
+    lark._members = {"oc_it": {"ou_it1", "ou_it2"}}
+    b = StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "m.db")), lark)
+    dm = lambda who: Ctx(who, "oc_dm_" + who, "om_1", private=True)
+    assert b._should_handle(type("D", (), {"event": type("E", (), {
+        "sender": type("S", (), {"sender_id": type("I", (), {"open_id": "ou_it1"})()})(),
+        "message": type("M", (), {"chat_type": "p2p", "chat_id": "oc_dm", "message_id": "m", "mentions": []})()})()})()) is True
+    b._handle(dm("ou_it1"), "@_user_1 加权限 DFW01 站点PDA 站点签入")
+    assert lark.sent and "多站点临时工" in str(lark.sent[-1][1])                  # an IT-group member gets the confirm card in a DM
+    n = len(lark.sent)
+    b._handle(Ctx("ou_it1", "oc_1", "om_2"), "@_user_1 加权限 DFW01 站点PDA 站点签入")      # ...but not in a group
+    assert len(lark.sent) == n and "私聊" in lark.replies[-1]
+    b._handle(dm("ou_stranger"), "@_user_1 加权限 DFW01 站点PDA 站点签入")         # a stranger: nothing
+    assert len(lark.sent) == n and "管理员" in lark.replies[-1]
+    assert "grant" in b._features_on("ou_it2") and "grant" not in b._features_on("ou_stranger")
+    assert fake.binds == []
