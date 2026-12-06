@@ -209,7 +209,7 @@ class StaffOpsBot:
         on = self._menu_features(ctx.requester)
         els = [{"tag": "div", "text": {"tag": "plain_text", "content": "请选择要办的事 · Pick what you need (a button shows how to send the command):"}}]
         for k, (label, _usage) in MENU_ITEMS.items():
-            if k in on and (ctx.private or k not in ("grant", "grant_rm")):
+            if k in on and (self._grant_room(ctx.private, ctx.requester) or k not in ("grant", "grant_rm")):
                 els.append({"tag": "action", "actions": [{
                     "tag": "button", "type": "primary" if k == "query" else "default",
                     "text": {"tag": "plain_text", "content": label},
@@ -742,6 +742,11 @@ class StaffOpsBot:
             return True
         return open_id in self.cfg.grant.allowed_open_ids or self._grant_member(open_id)
 
+    def _grant_room(self, private: bool, requester: str) -> bool:
+        """Where 加/减菜单权限 is offered / accepted: a private chat for anyone allowed, and ANY chat for a grant admin (the owner,
+        GRANT_ALLOWED_OPEN_IDS, GRANT_ADMIN_CHAT_IDS members). Everybody else never sees it in a group."""
+        return bool(private) or self._grant_admin(requester)
+
     def _grant_member(self, open_id: str) -> bool:
         """A member of a GRANT_ADMIN_CHAT_IDS group (read from Lark, cached 10 min). Fails closed: a Lark error means "no"."""
         ids = self.cfg.grant_admin_chat_ids
@@ -820,7 +825,7 @@ class StaffOpsBot:
         if not self._sender_allowed(sender):
             # anyone else gets silence, except an @ to the bot inside a group the bot is in (checked below)
             if not (msg.chat_type != "p2p" and self._chat_open(msg.chat_id)) and not self._reset_person(sender) \
-                    and not (msg.chat_type == "p2p" and self._grant_member(sender)):      # a grant admin may DM the bot (nothing else is theirs)
+                    and not self._grant_member(sender):      # a member of the IT admin group may talk to the bot anywhere (the only thing that is theirs is 加/减菜单权限)
                 log.info("ignoring message from a user who may not use the bot chat_type=%s msg=%s",
                          msg.chat_type, msg.message_id)
                 return False
@@ -885,11 +890,11 @@ class StaffOpsBot:
                 if r.feature == RESET:                          # not theirs to run, but never a dead end: route it to the owner
                     return self._forward_reset(ctx, text, denied)
                 return self.lark.reply(ctx.message_id, denied)
-            if r.feature == GRANT and not ctx.private:          # 加 / 减菜单权限: DM only, whoever is allowed
+            if r.feature == GRANT and not self._grant_room(ctx.private, ctx.requester):     # 加 / 减菜单权限: a private chat, or anywhere for a grant admin
                 self.audit.log(feature=r.feature, event="denied", requester=ctx.requester, chat_id=ctx.chat_id,
                                message_id=ctx.message_id, detail="grant in a group")
-                return self.lark.reply(ctx.message_id, "加 / 减菜单权限只能在和机器人的私聊里做，请私聊我。 "
-                                                       "Menu assign (add / remove) is only available in a private chat with the bot.")
+                return self.lark.reply(ctx.message_id, "加 / 减菜单权限只能由管理员使用，或在私聊里做，请私聊我。 "
+                                                       "Menu assign (add / remove) is for admins, or in a private chat with the bot.")
             if r.feature == CREATE_EXT:                         # the card is the only way in: name / phone / mailbox / fleet typed, post picked
                 self.lark.react(ctx.message_id)
                 return self._send_ext_form(ctx.chat_id, ctx.message_id, ctx.requester, ctx.private)
@@ -898,7 +903,7 @@ class StaffOpsBot:
                                                        "如：改手机号 <旧号> <新号>。")
             key = _BARE_FORM.get((r.feature, bool(r.remove))) or _BARE_FORM.get((r.feature, False))
             bare = re.sub(r"@_user_\d+|\s", "", text)
-            if key and (ctx.private or not key.startswith("grant")) and len(bare) <= 12 and not re.search(r"[\d*]", bare) and not (
+            if key and (self._grant_room(ctx.private, ctx.requester) or not key.startswith("grant")) and len(bare) <= 12 and not re.search(r"[\d*]", bare) and not (
                     r.phone or r.job or r.phones or r.words or r.email or r.targets or r.rest or r.site):
                 self.lark.react(ctx.message_id)               # just the command word, nothing else: open its form card
                 if key == "create":
@@ -980,7 +985,7 @@ class StaffOpsBot:
                     self._send_card(ctx, grant_choice_card(out, ctx, r.dry or self.cfg.grant.dry_run, uuid.uuid4().hex,
                                                            r.phones, asked=" ".join(r.words)))
                 else:
-                    if not ctx.private:                       # the usage line of 加权限 is shown in a private chat only
+                    if not ctx.private:                       # the usage line of 加权限 is shown in a private chat / the admin group only
                         out = dataclasses.replace(out, text=out.text.replace(grant_usage, "").replace(grant_rm_usage, "").strip()
                                                   or self._help(ctx.requester, False))
                     self._deliver(out, ctx, r, what="减菜单权限" if r.remove else "加菜单权限")

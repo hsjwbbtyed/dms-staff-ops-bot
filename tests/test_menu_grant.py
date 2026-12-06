@@ -645,12 +645,18 @@ def test_grant_is_only_for_the_owner_and_grant_allowed_open_ids_not_everyone_in_
     assert fake.binds == []
 
 
-def test_grant_and_remove_commands_refuse_a_group_even_for_an_allowed_person(tmp_path):
+def test_a_grant_admin_may_use_grant_in_any_chat_but_a_non_admin_never_gets_it_in_a_group(tmp_path):
     fake = FakeMenuDms()
-    b, lark = _bot(tmp_path, fake)
-    for t in ("@_user_1 加权限 DFW01 站点PDA 站点签入", "@_user_1 减权限 7725550001 站点签入"):
-        b._handle(Ctx("ou_1", "oc_1", "om_1"), t)                       # ou_1 is allowed, but this is a group
-        assert lark.sent == [] and "只能在和机器人的私聊里做" in lark.replies[-1]
+    cfg = Config(grant=FeatureCfg(True, False, [], ["ou_1"]), bot_allowed_open_ids=["ou_1", "ou_2"], owner_open_id="ou_boss")
+    lark = FakeLark()
+    b = StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "r.db")), lark)
+    b._handle(Ctx("ou_1", "oc_any", "om_1"), "@_user_1 菜单")
+    assert "Menu assign" in str(lark.sent[-1][1])                      # a listed admin sees the button in a group
+    b._handle(Ctx("ou_2", "oc_any", "om_2"), "@_user_1 菜单")
+    assert "Menu assign" not in str(lark.sent[-1][1])                  # ou_2 is in the bot-wide list but is not a grant admin
+    n = len(lark.sent)
+    b._handle(Ctx("ou_2", "oc_any", "om_3"), "@_user_1 加权限 DFW01 站点PDA 站点签入")
+    assert len(lark.sent) == n and "需要管理员权限" in lark.replies[-1]
     assert fake.binds == []
 
 
@@ -668,8 +674,9 @@ def test_members_of_a_grant_admin_group_may_grant_in_a_dm_without_being_listed_o
     b._handle(dm("ou_it1"), "@_user_1 加权限 DFW01 站点PDA 站点签入")
     assert lark.sent and "多站点临时工" in str(lark.sent[-1][1])                  # an IT-group member gets the confirm card in a DM
     n = len(lark.sent)
-    b._handle(Ctx("ou_it1", "oc_1", "om_2"), "@_user_1 加权限 DFW01 站点PDA 站点签入")      # ...but not in a group
-    assert len(lark.sent) == n and "私聊" in lark.replies[-1]
+    b._handle(Ctx("ou_it1", "oc_1", "om_2"), "@_user_1 加权限 DFW01 站点PDA 站点签入")      # ...and in a group too
+    assert len(lark.sent) == n + 1 and "多站点临时工" in str(lark.sent[-1][1])
+    n += 1
     b._handle(dm("ou_stranger"), "@_user_1 加权限 DFW01 站点PDA 站点签入")         # a stranger: nothing
     assert len(lark.sent) == n and "管理员" in lark.replies[-1]
     assert "grant" in b._features_on("ou_it2") and "grant" not in b._features_on("ou_stranger")
@@ -683,3 +690,21 @@ def test_a_listed_admin_can_grant_in_a_dm_without_any_grant_allowed_chat_ids(tmp
     b = StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "n.db")), lark)
     b._handle(Ctx("ou_adm", "oc_dm", "om_1", private=True), "@_user_1 加权限 DFW01 站点PDA 站点签入")
     assert lark.sent and "多站点临时工" in str(lark.sent[-1][1])            # the DM chat is not (and cannot be) in a chat whitelist
+
+
+def test_a_member_of_the_grant_admin_group_sees_the_menu_button_in_any_group_and_others_do_not(tmp_path):
+    fake = FakeMenuDms()
+    cfg = Config(grant=FeatureCfg(True, False, [], []), bot_allowed_open_ids=["ou_boss", "ou_other"], owner_open_id="ou_boss",
+                 grant_admin_chat_ids=["oc_it"])
+    lark = FakeLark()
+    lark._members = {"oc_it": {"ou_it1"}}
+    b = StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "q.db")), lark)
+    grp = lambda who, chat: Ctx(who, chat, "om_1")                     # a GROUP message (not private)
+    for chat in ("oc_it", "oc_other"):
+        b._handle(grp("ou_it1", chat), "@_user_1 菜单")
+        assert "Menu assign" in str(lark.sent[-1][1]), chat            # an IT-group member: everywhere
+    b._handle(grp("ou_other", "oc_it"), "@_user_1 菜单")
+    assert "Menu assign" not in str(lark.sent[-1][1])                  # someone else: never
+    b._handle(grp("ou_it1", "oc_other"), "@_user_1 加权限 DFW01 站点PDA 站点签入")
+    assert "多站点临时工" in str(lark.sent[-1][1])
+    assert fake.binds == []

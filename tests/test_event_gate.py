@@ -137,7 +137,7 @@ def test_other_peoples_words_are_never_logged(tmp_path, caplog):
 
 
 def test_a_topic_group_is_a_group_not_a_dm(tmp_path):
-    # Lark chat_type is "p2p" / "group" / "topic_group": only p2p is a private chat (the menu hides 加/减菜单权限 and the commands refuse in groups)
-    assert run(tmp_path, event(chat_type="topic_group", mentions=[])) == []              # not @-ing the bot: ignored, like any group
-    out = run(tmp_path, event(chat_type="topic_group", mentions=[BOT], text="@_user_1 菜单"))
+    # Lark chat_type is "p2p" / "group" / "topic_group": only p2p is a private chat (a non-admin never gets 加/减菜单权限 in a group)
+    assert run(tmp_path, event(chat_type="topic_group", mentions=[], sender="ou_x"), allowed=["ou_x"]) == []   # not @-ing the bot: ignored
+    out = run(tmp_path, event(chat_type="topic_group", mentions=[BOT], sender="ou_x", text="@_user_1 菜单"), allowed=["ou_x"])
     assert out and "菜单权限" not in out[0] and "Menu assign" not in out[0]
