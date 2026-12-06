@@ -122,7 +122,8 @@ def test_remove_command_is_denied_to_people_outside_bot_allowed_open_ids(tmp_pat
 def test_remove_menu_form_and_help_only_in_private(tmp_path):
     b, lark = _bot(tmp_path, FakeMenuDms(), allowed=["ou_1"])
     from app.router import MENU_FORMS, MENU_ITEMS
-    assert "grant_rm" in MENU_FORMS and "grant_rm" in MENU_ITEMS
+    assert "grant_rm" not in MENU_FORMS and "grant_rm" not in MENU_ITEMS      # one button, the dropdown picks 加 / 减
+    assert [v for _t, v in MENU_FORMS["grant"][1][0][2]] == ["加权限", "减权限"]
     assert "减权限" in b._help("ou_1", True) and "减权限" not in b._help("ou_1", False)
 
 

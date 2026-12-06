@@ -222,7 +222,7 @@ def test_bot_grant_whitelist_and_help(tmp_path):
     b._handle(Ctx("ou_1", "oc_1", "om_2"), "@_user_1 加权限")                                  # in a group: usage hidden
     assert "格式" not in lark.replies[-1] and "加权限" not in lark.replies[-1]
     b._handle(Ctx("ou_1", "oc_1", "om_2b", private=True), "@_user_1 加权限")                   # in a DM: the usage line
-    assert lark.sent[-1][0] == "interactive" and "批量加菜单权限" in str(lark.sent[-1][1])     # a bare 加权限 in a DM opens its form
+    assert lark.sent[-1][0] == "interactive" and "菜单权限：加 / 减" in str(lark.sent[-1][1])     # a bare 加权限 in a DM opens its form
 
 
 def _click(value, who="ou_1", chat="oc_1", card="cardX"):
@@ -505,7 +505,8 @@ def test_grant_and_create_menu_buttons_open_forms_that_run_the_normal_commands(t
     seen = []
     b._handle = lambda ctx, text: seen.append(text)
     for key, form, want in (
-            ("grant", {"phones": "7725550001，7725550002、700001", "menu": " 路区集包 "}, "加权限 7725550001 7725550002 700001 路区集包"),
+            ("grant", {"op": "加权限", "phones": "7725550001，7725550002、700001", "menu": " 路区集包 "}, "加权限 7725550001 7725550002 700001 路区集包"),
+            ("grant", {"op": "减权限", "phones": "7725550001", "menu": "路区集包"}, "减权限 7725550001 路区集包"),
             ("create", {"org": "TAL-AMG", "post": "DSP Sorter", "dept": "NE Team", "phones": "7725550001, 7725550002",
                         "email": "a@gmail.com"}, "创建 TAL-AMG DSP Sorter NE Team 7725550001 7725550002 a@gmail.com")):
         v = {"act": "menu_form", "requester": "ou_1", "key": key, "private": True}
