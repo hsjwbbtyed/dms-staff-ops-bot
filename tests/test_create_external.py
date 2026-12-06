@@ -120,7 +120,7 @@ def test_dms_refusal_and_mail_failure_reach_the_owner_with_the_facts(tmp_path):
 
 
 def _bot(tmp_path, fake, allowed=("ou_1",)):
-    cfg = Config(create=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=list(allowed),
+    cfg = Config(create=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=list(allowed), reset_it_open_ids=list(allowed),
                  reset_email_domains=["gofo.com"])
     lark = FakeLark()
     return StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "b.db")), lark), lark
@@ -195,7 +195,7 @@ def test_access_is_it_and_owner_only_like_the_other_create(tmp_path):
     fake = FakeDms()
     b, lark = _bot(tmp_path, fake, allowed=["ou_it_member"])
     b._handle(CTX, "@_user_1 创建外部员工")                                    # ou_1 is not on the list
-    assert lark.replies == ["你没有使用该机器人的权限。"] and not lark.sent
+    assert lark.replies == ["这个功能需要管理员权限。"] and not lark.sent
     cfg = Config(create=FeatureCfg(False, False, ["oc_1"], []), bot_allowed_open_ids=["ou_1"])
     lark2 = FakeLark()
     b2 = StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "c.db")), lark2)

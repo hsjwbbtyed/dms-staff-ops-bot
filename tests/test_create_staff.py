@@ -155,7 +155,7 @@ def test_execute_refuses_unknown_or_tampered_values(tmp_path):
 
 
 def _bot(tmp_path, fake, allowed=("ou_1",)):
-    cfg = Config(create=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=list(allowed),
+    cfg = Config(create=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=list(allowed), reset_it_open_ids=list(allowed),
                  reset_email_domains=["gofo.com"])
     lark = FakeLark()
     return StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "b.db")), lark), lark
@@ -185,7 +185,7 @@ def test_bot_wide_allowlist_covers_create_message_and_card_click(tmp_path):
     fake = FakeCreateDms()
     b, lark = _bot(tmp_path, fake, allowed=["ou_it_member"])
     b._handle(CTX, f"@_user_1 创建 TAL-AMG DSP Sorter NE Team 7725550001 {EMAIL}")             # ou_1 is not on the list
-    assert lark.replies == ["你没有使用该机器人的权限。"] and not lark.sent and fake.created == []
+    assert lark.replies == ["这个功能需要管理员权限。"] and not lark.sent and fake.created == []
     b._handle(Ctx("ou_it_member", "oc_1", "om_2"), f"@_user_1 创建 TAL-AMG DSP Sorter NE Team 7725550001 {EMAIL}")
     value = lark.sent[0][1]["elements"][1]["actions"][0]["value"]
     assert b.on_card(_click(value, who="ou_1")).toast.content.startswith("只有发起人")       # someone else's card
@@ -202,3 +202,22 @@ def test_create_is_off_by_default_and_never_open_to_everyone(tmp_path):
     b = StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "c.db")), lark)
     b._handle(CTX, f"@_user_1 创建 TAL-AMG DSP Sorter NE Team 7725550001 {EMAIL}")
     assert lark.replies == ["该功能暂未开通。"] and fake.created == []
+
+
+def test_create_is_only_for_the_owner_and_the_it_group_not_everyone_in_the_bot_wide_list(tmp_path):
+    fake = FakeCreateDms()
+    cfg = Config(create=FeatureCfg(True, False, ["oc_any"], []), bot_allowed_open_ids=["ou_boss", "ou_plain", "ou_it1"], owner_open_id="ou_boss",
+                 reset_it_chat_ids=["oc_it"], reset_email_domains=["gofo.com"])
+    lark = FakeLark()
+    lark._members = {"oc_it": {"ou_it1", "ou_it2"}}
+    b = StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "it.db")), lark)
+    cmd = f"@_user_1 创建 TAL-AMG DSP Sorter NE Team 7725550001 {EMAIL}"
+    for who, ok in (("ou_plain", False), ("ou_it1", True), ("ou_it2", True), ("ou_boss", True)):   # ou_it2 is in the IT group only
+        lark.sent.clear(); lark.replies.clear()
+        b._handle(Ctx(who, "oc_any", "om_" + who), "@_user_1 菜单")
+        menu = str(lark.sent[-1][1])
+        assert ("创建临时工账号" in menu and "创建外部员工" in menu) == ok, who             # the buttons are shown only to them, in any chat
+        lark.sent.clear()
+        b._handle(Ctx(who, "oc_any", "om_c" + who), cmd)
+        assert bool(lark.sent) == ok and (ok or lark.replies == ["这个功能需要管理员权限。"]), (who, lark.replies)
+    assert fake.created == []

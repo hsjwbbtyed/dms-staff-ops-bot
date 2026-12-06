@@ -499,7 +499,7 @@ def test_grant_and_create_menu_buttons_open_forms_that_run_the_normal_commands(t
     from types import SimpleNamespace as NS
     fake = FakeMenuDms()
     cfg = Config(grant=FeatureCfg(True, False, ["oc_1"], ["ou_1"]), create=FeatureCfg(True, False, ["oc_1"], []),
-                 bot_allowed_open_ids=["ou_1"])
+                 bot_allowed_open_ids=["ou_1"], reset_it_open_ids=["ou_1"])
     lark = FakeLark()
     b = StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "f.db")), lark)
     seen = []

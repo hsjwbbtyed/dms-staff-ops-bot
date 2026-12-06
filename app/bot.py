@@ -196,6 +196,10 @@ class StaffOpsBot:
             on &= (opened - IT_ONLY) | (IT_ONLY if self._it_member(open_id) else set())
             if self._reset_person(open_id):
                 on |= {"reset"} & {k for k, f in (("reset", c.reset),) if f.enabled}
+        if open_id:                                                # 创建账号 / 创建外部员工: the owner and the IT group only
+            on -= self.CREATE_KEYS
+            if self._create_admin(open_id):
+                on |= {k for k in self.CREATE_KEYS if c.create.enabled}
         if open_id:                                                # 加/减菜单权限 buttons only for the owner / GRANT_ALLOWED_OPEN_IDS / GRANT_ADMIN_CHAT_IDS
             on -= NEVER_OPEN
             if self._grant_admin(open_id) and (self._sender_allowed(open_id) or self._grant_member(open_id)):
@@ -747,6 +751,17 @@ class StaffOpsBot:
         GRANT_ALLOWED_OPEN_IDS, GRANT_ADMIN_CHAT_IDS members). Everybody else never sees it in a group."""
         return bool(private) or self._grant_admin(requester)
 
+    CREATE_KEYS = frozenset({"create", "create_ext"})
+
+    def _create_admin(self, open_id: str) -> bool:
+        """创建临时工账号 / 创建外部员工: the owner or someone in the IT group (RESET_IT_* or GRANT_ADMIN_CHAT_IDS). Being in
+        BOT_ALLOWED_OPEN_IDS is not enough. Fails closed (a Lark error means "no")."""
+        if not open_id:
+            return False
+        if self.cfg.owner_open_id and open_id.lower() == self.cfg.owner_open_id.lower():
+            return True
+        return self._it_member(open_id) or self._grant_member(open_id)
+
     def _grant_member(self, open_id: str) -> bool:
         """A member of a GRANT_ADMIN_CHAT_IDS group (read from Lark, cached 10 min). Fails closed: a Lark error means "no"."""
         ids = self.cfg.grant_admin_chat_ids
@@ -770,6 +785,11 @@ class StaffOpsBot:
         return open_id in members
 
     def _access(self, fcfg, chat_id: str, open_id: str, key: str = "") -> str | None:
+        if key == "create":                                        # 创建账号: the owner / the IT group only, in any chat
+            if not self._create_admin(open_id):
+                return ADMIN_ONLY
+            if not self._sender_allowed(open_id):
+                return None
         if key in NEVER_OPEN:                                      # add / remove menu permissions: owner / GRANT_ALLOWED_OPEN_IDS / GRANT_ADMIN_CHAT_IDS only
             if not self._grant_admin(open_id):
                 return ADMIN_ONLY
@@ -825,7 +845,7 @@ class StaffOpsBot:
         if not self._sender_allowed(sender):
             # anyone else gets silence, except an @ to the bot inside a group the bot is in (checked below)
             if not (msg.chat_type != "p2p" and self._chat_open(msg.chat_id)) and not self._reset_person(sender) \
-                    and not self._grant_member(sender):      # a member of the IT admin group may talk to the bot anywhere (the only thing that is theirs is 加/减菜单权限)
+                    and not (self._it_member(sender) or self._grant_member(sender)):      # a member of the IT group may talk to the bot anywhere (what is theirs: 加/减菜单权限, 创建账号)
                 log.info("ignoring message from a user who may not use the bot chat_type=%s msg=%s",
                          msg.chat_type, msg.message_id)
                 return False
