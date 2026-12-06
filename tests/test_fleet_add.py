@@ -1122,3 +1122,30 @@ def test_batch_respects_the_bot_wide_allowlist(tmp_path):
     value = lark2.sent[0][1]["elements"][1]["actions"][0]["value"]
     b3, _ = _bot(tmp_path, fake, allowed=["ou_other"])
     assert not b3.on_card(_click(value)).toast.content.startswith("处理中")
+
+
+def test_router_status_by_employee_id():
+    r = route("离职 496358")
+    assert r.feature == "status" and r.job == "496358" and r.phone is None
+    assert route("离职 7725550001").job == ""
+
+
+def test_status_by_employee_id_leaves_and_comes_back(tmp_path):
+    fake = FakeFleetDms(status="1")                       # currently 离职: a 复职 by ID must still find him
+    cfg = Config(fleet=FeatureCfg(True, False, ["oc_1"], []), status=FeatureCfg(True, False, ["oc_1"], []))
+    lark = FakeLark()
+    b = StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "s.db")), lark)
+    b._handle(CTX, "在职 496358")
+    (msg_type, card), = lark.sent
+    assert msg_type == "interactive" and "496358" in str(card)
+    lark.sent.clear(); lark.replies.clear()
+    b._handle(CTX, "离职 999999")                         # unknown id: a clear answer, no card
+    assert lark.sent == [] and any("没查到" in x for x in lark.replies)
+    b._handle(CTX, "离职 GL700001")
+    assert any("内部员工" in x for x in lark.replies)
+
+
+def test_kaichu_means_leave():
+    for text in ("开除 7725550001", "开除 496358"):
+        r = route(text)
+        assert r.feature == "status" and r.status == "1"

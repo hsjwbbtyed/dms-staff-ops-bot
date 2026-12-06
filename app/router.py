@@ -41,7 +41,7 @@ _ORG_WORD = re.compile(r"车队|组织|站点|\b(?:fleet|org|organi[sz]ation|sta
 _EXIST_WORD = re.compile(r"是否存在|存不存在|存在吗|存在不|存在么|有没有|是否有|有吗|有没|\b(?:exists?|existing)\b", re.I)
 # read-only; only when nothing else matched. A lone 查 counts ("查 1121202600", "查1121202600") but not inside a
 # word (检查 / 排查): no CJK character right before or after it.
-_LEFT_WORD = re.compile(r"离职|停用|禁用|\b(?:resign(?:ed)?|terminate[d]?|deactivate[d]?|disable[d]?|inactive|offboard|quit)\b", re.I)
+_LEFT_WORD = re.compile(r"离职|开除|停用|禁用|\b(?:resign(?:ed)?|terminate[d]?|deactivate[d]?|disable[d]?|inactive|offboard|quit)\b", re.I)
 _ACTIVE_WORD = re.compile(r"在职|在岗|复职|复工|恢复|激活|启用|开通|\b(?:reactivate[d]?|activate[d]?|active|enable[d]?|reinstate[d]?|rehire[d]?|restore[d]?)\b", re.I)
 _STRONG_ACTIVE = re.compile(r"恢复|复职|复工|激活|启用|开通|\b(?:reactivate|activate|enable|reinstate|rehire|restore)\b", re.I)
 # "改成在职" / "set to inactive": the status named after the verb is the goal
@@ -168,7 +168,7 @@ HELP_LINES = {          # the bot lists only the features that are switched on (
     "recall_msg": "· 撤回消息：撤回消息 [条数] / 删除消息 / recall message，删掉机器人刚发的消息（默认 1 条，最多 10 条，只限 24 小时内；也可以引用某条机器人消息再发「撤回消息」）。只删消息，不会撤销已经改了的 DMS 数据",
     "undo": "· 撤回：撤回 / 撤销 / 回滚 / undo / rollback / revert [<手机号>]，撤销机器人对这个人做的上一步修改，可连续撤回",
     "reset": "· 重置密码：重置 / 改密码 / reset <手机号> <邮箱>（邮箱必填，顺序不限，新密码发到该邮箱）；内部员工写「重置 内部 / internal <手机号>」；外部 external",
-    "status": "· 在职状态：离职 / resign / terminate / inactive <手机号>；在职 / 复职 / activate / reactivate / active <手机号>",
+    "status": "· 在职状态：离职 / 开除 / resign / terminate / inactive <手机号>；在职 / 复职 / activate / reactivate / active <手机号>",
     "change_phone": "· 改手机号 <旧号> <新号>：改司机手机号（顺序不限，可用「旧」「新」标出），之后回复 验证码 <码>",
 }
 # English counterpart of HELP_LINES (same keys). Only command words the router really understands are listed.
@@ -536,7 +536,12 @@ def route(text: str) -> Route | None:
     if not reset and left != active and _QUESTION.search(t) and not _ACT_VERB.search(t):
         return Route(QUERY, phone)                  # "他现在是在职吗" / "is he still active?" asks, it does not change anything
     if not reset and left != active:
-        return Route(STATUS, phone, status=LEFT if left else ACTIVE, dry=dry)
+        job = ""
+        if phone is None or len(re.sub(r"\D", "", phone)) not in (10, 11):    # "离职 502423": a driver's employee number (员工ID) instead of the phone
+            job, _rest = _pull_job(re.split(r"[\s,，、;；]+", t), ())
+            if job:
+                phone = None
+        return Route(STATUS, phone, status=LEFT if left else ACTIVE, dry=dry, job=job)
     if not reset and not left and not active and _QUERY_WORD.search(t):
         if _MASKED.search(t):                                        # a masked number is not a phone number
             return Route(QUERY, None)

@@ -933,9 +933,9 @@ class StaffOpsBot:
                 else:
                     self._send_form(ctx.chat_id, ctx.message_id, ctx.requester, key, ctx.private)
                 return
-            if r.feature in (FLEET, FLEET_REMOVE, FLEET_MULTI, FLEET_SWAP) and r.job and not r.phone and not r.phones:
+            if r.feature in (FLEET, FLEET_REMOVE, FLEET_MULTI, FLEET_SWAP, STATUS) and r.job and not r.phone and not r.phones:
                 try:                                          # "add 502423 AUS02-DOM driver": the employee number names the driver
-                    phone, miss = self.fleet.phone_for_job(r.job, ctx)
+                    phone, miss = self.fleet.phone_for_job(r.job, ctx, any_status=(r.feature == STATUS))
                 except Exception as e:  # noqa: BLE001
                     log.exception("employee-number lookup failed")
                     return self._deliver(Outcome(ESCALATE, "DMS 调用失败，已转人工处理。", str(e)), ctx, r)
