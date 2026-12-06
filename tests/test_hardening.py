@@ -156,3 +156,25 @@ def test_who_gets_the_full_card_when_masking_is_on(tmp_path):
     assert b._query_full("ou_admin") is True and b._query_full("ou_1") is False
     off, _ = _qbot(tmp_path, mask=False)
     assert off._query_full("ou_1") is True                            # default: nothing changes
+
+
+# ---------------------------------------------------------------- external staff by 员工ID (HAR: selectUserId)
+def test_external_staff_are_searched_by_employee_id_with_the_field_dms_uses():
+    seen = []
+
+    def handler(req):
+        body = __import__("json").loads(req.content)
+        seen.append(body)
+        recs = [{"userIdStr": "Zm9v", "userNo": 512940, "userName": "*** Sophia", "phoneNumber": "120***2600",
+                 "groupNames": "LDJ01,EWR-BRO", "postName": "Driver", "status": "0"},
+                {"userIdStr": "YmFy", "userNo": 5129401, "userName": "*** Other", "phoneNumber": "120***0000",
+                 "groupNames": "X", "postName": "Driver", "status": "0"}]       # a look-alike must not be returned
+        return httpx.Response(200, json={"code": 200, "data": {"records": recs}})
+
+    class T:
+        def get(self): return "t"
+        def refresh(self, stale=""): return "t"
+    c = DmsClient("https://x", "tag", T(), transport=httpx.MockTransport(handler))
+    found = c.search_external_by_user_no("512940")
+    assert seen[0]["selectUserId"] == "512940" and seen[0]["userType"] == "01" and "userNo" not in seen[0]
+    assert [s.user_no for s in found] == ["512940"]

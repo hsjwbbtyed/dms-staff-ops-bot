@@ -408,9 +408,10 @@ class DmsClient:
         return [self._staff(r, EXTERNAL) for r in (body.get("data") or {}).get("records") or []]
 
     def search_external_by_user_no(self, no: str) -> list[Staff]:
-        """External employee number (员工编号). Exact matches only: if DMS ignores the filter nothing unrelated shows."""
+        """External employee number: the 员工ID box of 外部员工管理 (HAR: the filter is `selectUserId`, the id as a string;
+        the record's userNo / userId equal it). Only records whose userNo equals it exactly are returned."""
         body = self._call("POST", "/bas-baseapi/pc/user-info/externalStaffUserPage/desensitize",
-                          json={"exactUserName": "", "phoneNumber": "", "userNo": no, "userType": "01",
+                          json={"exactUserName": "", "phoneNumber": "", "selectUserId": no, "userType": "01",
                                 "pageNum": 1, "pageSize": 10})
         return [c for c in (self._staff(r, EXTERNAL) for r in (body.get("data") or {}).get("records") or [])
                 if c.user_no.strip() == no]
