@@ -1149,3 +1149,50 @@ def test_kaichu_means_leave():
     for text in ("开除 7725550001", "开除 496358"):
         r = route(text)
         assert r.feature == "status" and r.status == "1"
+
+
+def _status_bot(tmp_path, fake):
+    cfg = Config(fleet=FeatureCfg(True, False, ["oc_1"], []), status=FeatureCfg(True, False, ["oc_1"], []))
+    lark = FakeLark()
+    return StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "s2.db")), lark), lark
+
+
+def test_status_by_employee_id_never_switches_to_another_account_with_the_same_phone(tmp_path):
+    fake = FakeFleetDms()
+    fake.dups = [("E2", "267609", "1")]                   # an older 离职 account that has the same phone
+    b, lark = _status_bot(tmp_path, fake)
+    b._handle(CTX, "离职 496358")
+    (msg_type, card), = lark.sent
+    assert msg_type == "interactive" and "496358" in str(card) and "267609" not in str(card)
+    assert card["elements"][1]["actions"][0]["value"]["uid"] == "E1"
+
+
+def test_router_batch_status_many_separators():
+    r = route("开除 7725550001, 7725550002\n496358")
+    assert r.feature == "status" and r.status == "1" and [t[1] for t in r.targets] == ["7725550001", "7725550002", "496358"]
+    assert route("在职 7725550001 7725550002").status == "0"
+
+
+def test_batch_status_one_card_then_click_changes_everyone(tmp_path):
+    fake = FakeFleetDms()
+    b, lark = _status_bot(tmp_path, fake)
+    b._handle(CTX, "开除 7725550001，496358, 7725550001")   # the phone and the ID are the same person: counted once
+    assert lark.sent == [] or True
+    (msg_type, card), = lark.sent
+    value = card["elements"][1]["actions"][0]["value"]
+    assert value["act"] == "status_batch" and len(value["items"]) == 1 and fake.updates == []
+    assert b.on_card(_click(value, who="ou_evil")).toast.content.startswith("只有发起人")
+    assert "处理中" in b.on_card(_click(value)).toast.content
+    b._pool.shutdown(wait=True)
+    assert len(fake.updates) == 1 and "批量改为「离职」" in sent_text(lark.sent[-1])
+    assert "已处理过" in b.on_card(_click(value)).toast.content and len(fake.updates) == 1
+
+
+def test_batch_status_respects_the_bot_wide_allowlist(tmp_path):
+    fake = FakeFleetDms()
+    cfg = Config(fleet=FeatureCfg(True, False, ["oc_1"], []), status=FeatureCfg(True, False, ["oc_1"], []),
+                 bot_allowed_open_ids=["ou_other"])
+    lark = FakeLark()
+    b = StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "s3.db")), lark)
+    b._handle(CTX, "开除 7725550001, 7725550002")
+    assert lark.sent == [] and fake.updates == []

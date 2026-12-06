@@ -536,6 +536,10 @@ def route(text: str) -> Route | None:
     if not reset and left != active and _QUESTION.search(t) and not _ACT_VERB.search(t):
         return Route(QUERY, phone)                  # "他现在是在职吗" / "is he still active?" asks, it does not change anything
     if not reset and left != active:
+        toks = [w for w in re.split(r"[\s,，、;；]+", strip_mentions(text)) if w]
+        many = tuple(dict.fromkeys(x for w in toks if (x := _phone_word(w) or _job_word(w))))
+        if len(many) > 1:                           # "开除 7725550001, 7725550002" / one per line: several people, one card
+            return Route(STATUS, many[0], status=LEFT if left else ACTIVE, dry=dry, targets=tuple((None, x) for x in many))
         job = ""
         if phone is None or len(re.sub(r"\D", "", phone)) not in (10, 11):    # "离职 502423": a driver's employee number (员工ID) instead of the phone
             job, _rest = _pull_job(re.split(r"[\s,，、;；]+", t), ())

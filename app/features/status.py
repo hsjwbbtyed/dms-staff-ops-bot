@@ -32,6 +32,16 @@ class Plan:
     task_line: str = ""          # card warning about his 派送任务 ("" = none / unknown)
 
 
+MAX_BATCH = 20
+_STOP = ("DMS 登录已失效", "DMS 提示请求过于频繁", "DMS 调用失败", "机器人内部错误")
+
+
+@dataclass(frozen=True)
+class BatchPlan:
+    plans: tuple                 # of Plan
+    problems: tuple              # of str
+
+
 class StatusService:
     def __init__(self, dms: DmsClient, audit: Audit, global_dry_run: bool):
         self.dms, self.audit, self.global_dry_run = dms, audit, global_dry_run
@@ -48,7 +58,7 @@ class StatusService:
 
     # ------------------------------------------------------------------ step 1
     def prepare(self, raw_phone: str, status: str, ctx: Ctx, force_dry: bool = False,
-                log_prepared: bool = False) -> tuple[Outcome, Plan | None]:
+                log_prepared: bool = False, staff: Staff | None = None) -> tuple[Outcome, Plan | None]:
         dry = force_dry or self.global_dry_run
         base = self._base(ctx, status, dry)
         phone, err = validate_phone(raw_phone)
@@ -58,7 +68,9 @@ class StatusService:
         base["phone"] = phone
         target, user_no = STATUS_NAME[status], ""
         try:
-            found = self.dms.search_external_by_phone(phone)
+            # `staff`: the person was already pinned down by his 员工ID; never look him up again by phone (a reused number
+            # can belong to an older, different account)
+            found = [staff] if staff is not None else self.dms.search_external_by_phone(phone)
             if not found:
                 self.audit.log(event="not_found", **base)
                 return Outcome(NOTFOUND, f"{phone} 不存在，请核对手机号后重发。"), None
@@ -85,6 +97,63 @@ class StatusService:
             return Outcome(CONFIRM, ""), Plan(staff, phone, current, status, name, line)
         except Exception as e:  # noqa: BLE001
             return self._fail(e, base, user_no), None
+
+    def prepare_batch(self, phones, status: str, ctx: Ctx, force_dry: bool = False, pinned: dict | None = None) -> tuple[Outcome, "BatchPlan | None"]:
+        """`phones`: phone numbers (employee numbers already turned into phones by the caller). Each is checked like a single
+        request; the ones that will change go on one card, the rest are listed with the reason."""
+        phones = list(dict.fromkeys(phones))
+        if len(phones) > MAX_BATCH:
+            return Outcome(INVALID, f"一次最多 {MAX_BATCH} 个人，你发了 {len(phones)} 个，请分批。"), None
+        plans, problems, seen = [], [], set()
+        for i, ph in enumerate(phones):
+            out, plan = self.prepare(ph, status, ctx, force_dry, staff=(pinned or {}).get(ph))
+            if out.kind == CONFIRM and plan:
+                if plan.staff.user_id_str in seen:
+                    problems.append(f"{ph}：和前面是同一个人，只算一次")
+                    continue
+                seen.add(plan.staff.user_id_str)
+                plans.append(plan)
+                continue
+            problems.append(f"{ph}：{out.text}")
+            if out.kind in (ESCALATE, DENIED) and out.text.startswith(_STOP):
+                problems.extend(f"{p}：没有检查（前面 DMS 出了问题）" for p in phones[i + 1:])
+                break
+        if not plans:
+            return Outcome(INVALID, "没有可以执行的人：\n" + "\n".join(f"· {x}" for x in problems)), None
+        return Outcome(CONFIRM, ""), BatchPlan(tuple(plans), tuple(problems))
+
+    def execute_batch(self, items, status: str, force_dry: bool, ctx: Ctx) -> Outcome:
+        """`items`: (user_id_str, phone) from the card; each goes through `execute` (re-read, task backup, snapshot, verify)."""
+        if status not in STATUS_NAME:
+            return Outcome(INVALID, "请求内容不合法，没有修改。")
+        done, same, failed, skipped, notes, stop = [], [], [], [], [], False
+        target = STATUS_NAME[status]
+        for uid, phone in list(items)[:MAX_BATCH]:
+            if stop:
+                skipped.append(str(phone))
+                continue
+            out = self.execute(str(uid), str(phone), status, force_dry, ctx)
+            line = out.text.replace("\n", " ")
+            if out.kind in (DONE, DRY):
+                done.append(line)
+            elif out.kind == NOOP:
+                same.append(line)
+            else:
+                failed.append(line)
+                if out.owner_note:
+                    notes.append(out.owner_note)
+                if out.kind in (ESCALATE, DENIED) and out.text.startswith(_STOP):
+                    stop = True
+        head = (f"批量改为「{target}」：成功 {len(done)} 人" + (f"，无需修改 {len(same)} 人" if same else "")
+                + (f"，失败 {len(failed)} 人" if failed else "") + (f"，未处理 {len(skipped)} 人" if skipped else "") + "。")
+        lines = [head] + [f"✅ {x}" for x in done] + [f"➖ {x}" for x in same] + [f"⚠️ {x}" for x in failed] + \
+                [f"⏸ {x}：没有处理（前面 DMS 出了问题），请稍后重发" for x in skipped]
+        if done:
+            lines.append("每个人都可以单独撤回：发「撤回 <手机号>」。")
+        text = "\n".join(lines)
+        if failed or skipped:
+            return Outcome(ESCALATE, text, "\n".join(notes) or "批量改在职状态有失败")
+        return Outcome(DONE, text)
 
     # ------------------------------------------------------------------ step 2
     @per_user
@@ -203,3 +272,29 @@ def confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
                     "value": {"act": "status", "requester": ctx.requester, "uid": s.user_id_str,
                               "phone": plan.phone, "to": to, "dry": dry, "nonce": nonce}}]}]}
     return with_cancel(card, ctx.requester, "status", nonce)
+
+
+def confirm_card_batch(plan: BatchPlan, ctx: Ctx, dry: bool, nonce: str) -> dict:
+    to = plan.plans[0].to_status
+    target = STATUS_NAME[to]
+    people = "\n".join(f"· 员工ID {p.staff.user_no}（{p.name or p.staff.name_masked} · {p.phone} · {p.staff.post_name or '-'} · "
+                       f"{p.staff.group_names or '-'}）" for p in plan.plans)
+    body = f"**批量改为「{target}」，共 {len(plan.plans)} 人：**\n{people}"
+    tasks = [p.task_line for p in plan.plans if p.task_line]
+    if tasks:
+        body += "\n\n" + "\n".join(tasks)
+    if plan.problems:
+        body += "\n\n**不会处理的（请核对）：**\n" + "\n".join(f"· {x}" for x in plan.problems)
+    tail = "确认后逐个写入 DMS（每人都先备份、存档）；每个人都可以单独发「撤回 <手机号>」改回。"
+    if dry:
+        tail = "**【试运行】点确认只预览，不会写入 DMS。**\n" + tail
+    card = {"config": {"wide_screen_mode": True},
+            "header": {"title": {"tag": "plain_text", "content": f"批量改为{target}"}, "template": "red" if to == "1" else "green"},
+            "elements": [
+                {"tag": "div", "text": {"tag": "lark_md", "content": f"{body}\n\n{tail}"}},
+                {"tag": "action", "actions": [{
+                    "tag": "button", "type": "danger" if to == "1" else "primary",
+                    "text": {"tag": "plain_text", "content": f"确认 {len(plan.plans)} 人改为{target}"},
+                    "value": {"act": "status_batch", "requester": ctx.requester, "to": to, "dry": dry, "nonce": nonce,
+                              "items": [[p.staff.user_id_str, p.phone] for p in plan.plans]}}]}]}
+    return with_cancel(card, ctx.requester, "status_batch", nonce)
