@@ -163,8 +163,8 @@ HELP_EN = {
              "· Remove a post: remove / delete / drop / revoke <phone> <org or fleet> <post>\n"
              "  Any order; one message can add and remove; swap a post: replace A with B / swap\n"
              "· Multi-delivery: enable multi delivery / disable multi delivery <phone or employee ID> (drivers; one person per line for several; undo with \"undo\")",
-    "grant": "· Add menu access: add menu / add permission / grant <phones or employee numbers…> <menu name>",
-    "grant_rm": "· Remove menu access: remove menu / revoke <phones or employee numbers…> <menu name>",
+    "grant": "· Add menu assign: add menu / add permission / grant <phones or employee numbers…> <menu name>",
+    "grant_rm": "· Remove menu assign: remove menu / revoke <phones or employee numbers…> <menu name>",
     "create": "· Create an account: create <org/fleet> <post> <department> <phones…> <email> (one account per phone, max 5; the initial password goes to that email; cannot be undone)",
     "create_ext": "· Create external staff (driver): type \"create external\" and fill in the card (name, phone, email, fleet), then pick the post; the initial password goes to that email; cannot be undone",
     "fleet_swap": "· Change fleet: transfer <phone> <new fleet> (the driver moves from the current fleet to the new one; the post stays)",
@@ -179,7 +179,7 @@ MENU_ITEMS = {
     "query": ("查询某人 / 车队 · Look up a person or fleet", "查 <手机号或6位工号>\n这个号码是谁 <手机号>\n谁 <手机号或工号>（也可以写在号码后面）\n查车队 <车队名>"),
     "fleet": ("添加 / 移除岗位 · Add / remove a post", "添加 <手机号> <组织或车队> <岗位>\n移除 <手机号> <组织或车队> <岗位>\n顺序不限，一条里可以同时加和移除"),
     "fleet_swap": ("换车队（岗位不变）· Change fleet (post stays)", "换车队 <手机号> <新车队>\n原车队自动识别；他挂着多个车队时把要换掉的也写上"),
-    "grant": ("菜单权限：加 / 减（仅私聊、仅管理员）· Menu access: add / remove (DM only, admins only)", "加权限 7725550001 路区集包\n加权限 7725550001 7725550002 站点签入（多人同一个菜单）\n只写菜单名就行：不用写站点、不用写菜单系统（站点PDA 等），机器人翻遍所有菜单系统的整棵树去找；找到多个只列出来让你选，不会乱授予"),
+    "grant": ("菜单权限：加 / 减（仅私聊、仅管理员）· Menu assign: add / remove (DM only, admins only)", "加权限 7725550001 路区集包\n加权限 7725550001 7725550002 站点签入（多人同一个菜单）\n只写菜单名就行：不用写站点、不用写菜单系统（站点PDA 等），机器人翻遍所有菜单系统的整棵树去找；找到多个只列出来让你选，不会乱授予"),
     "create": ("创建临时工账号 · Create temp-worker account", "创建 <组织/车队> <岗位> <部门> <手机号…> <邮箱>\n一个手机号一个账号，最多 5 个，初始密码发到该邮箱；创建后不能撤回"),
     "create_ext": ("创建外部员工（司机）· Create external staff (driver)", "创建外部员工\n机器人发一张卡片：填姓名、手机号、邮箱、车队，再点选岗位；初始密码发到该邮箱；创建后不能撤回"),
     "reset": ("重置密码 · Reset password", "重置 <手机号> <邮箱>\n内部员工：重置 内部 <手机号>"),
@@ -201,7 +201,7 @@ MENU_FORMS = {
     "fleet_swap": ("换车队（岗位不变）· Change fleet (post stays)", [("phone", "手机号 · Phone", "司机的手机号 · the driver's phone number"),
                    ("new", "新车队 · New fleet", "只写新车队，原车队自动识别 · only the new fleet; the old one is detected")],
                    "换车队 {phone} {new}"),
-    "grant": ("菜单权限：加 / 减（仅管理员）· Menu access: add / remove (admins only)", [("op", "要做什么 · Action", (("加权限 Add", "加权限"), ("减权限 Remove", "减权限"))),
+    "grant": ("菜单权限：加 / 减（仅管理员）· Menu assign: add / remove (admins only)", [("op", "要做什么 · Action", (("加权限 Add", "加权限"), ("减权限 Remove", "减权限"))),
                            ("phones", "手机号或工号（可多个）· Phones or employee numbers (several allowed)", "多个用空格或逗号隔开，最多 50 个 · separate with spaces or commas, max 50"),
                            ("menu", "菜单名 · Menu name", "说个大概就行，如 路区集包 · a rough name is enough, e.g. 路区集包")], "{op} {phones} {menu}"),
     "create": ("创建临时工账号 · Create temp-worker account", [("org", "组织 / 车队 · Organisation / fleet", "如 TAL-AMG · e.g. TAL-AMG"), ("post", "岗位 · Post", "如 DSP Sorter · e.g. DSP Sorter"),

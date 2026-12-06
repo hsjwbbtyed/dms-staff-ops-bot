@@ -1041,8 +1041,8 @@ def test_menu_is_bilingual_and_dropdown_values_stay_chinese(tmp_path):
             if isinstance(hint, tuple):
                 assert all(isinstance(o, tuple) and len(o) == 2 for o in hint)
     assert "—— English ——" in help_text(None) and "Look up" in help_text(None)
-    assert "加权限" not in help_text(None) and "Add menu access" not in help_text(None)
-    assert "Add menu access" in help_text(None, private=True)
+    assert "加权限" not in help_text(None) and "Add menu assign" not in help_text(None)
+    assert "Add menu assign" in help_text(None, private=True)
     fake = FakeFleetDms()
     b, lark = _bot(tmp_path, fake, allowed=["ou_1"])
     b._handle(CTX, "@_user_1 菜单")
