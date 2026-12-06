@@ -119,16 +119,49 @@ def test_reset_without_dry_keyword_still_really_resets_when_dry_run_off(tmp_path
     assert fake.sends == [{"email": "a@gofo.com", "userId": "E0"}]
 
 
-def test_change_phone_end_to_end_two_messages(tmp_path):
+def _card_click(value, who="ou_1", chat="oc_1", card="cardP"):
+    return NS(event=NS(action=NS(value=value), operator=NS(open_id=who), context=NS(open_chat_id=chat, open_message_id=card)))
+
+
+def test_change_phone_end_to_end_confirm_card_then_code(tmp_path):
     fake = FakeDms()
     b, lark = bot(tmp_path, fake)
     b._handle(CTX, "@_user_1 7725550001 改手机号 3015237486")
+    assert fake.sms_captchas == [] and not lark.replies                 # nothing is texted until the requester confirms
+    (_t, card), = lark.sent
+    assert card["header"]["title"]["content"] == "改手机号：发送验证码" and "3015237486" in str(card)
+    value = card["elements"][1]["actions"][0]["value"]
+    assert value["act"] == "change_phone" and card["elements"][1]["actions"][1]["value"]["act"] == "cancel"
+    assert b.on_card(_card_click(value, who="ou_evil")).toast.content.startswith("只有发起人")
+    assert "处理中" in b.on_card(_card_click(value)).toast.content
+    b._pool.shutdown(wait=True)
     assert fake.sms_captchas == [{"appid": "web", "areaCode": "+1", "phone": "3015237486"}]
-    assert "验证码已发送" in lark.replies[-1]
+    assert "验证码已发送" in sent_text(lark.sent[-1])
+    assert "已处理过" in b.on_card(_card_click(value)).toast.content       # a second click does not text the number again
+    assert len(fake.sms_captchas) == 1
     b._handle(Ctx("ou_1", "oc_1", "om_2"), "@_user_1 验证码 1481")
     assert "7725550001" in lark.replies[-1] and "3015237486" in lark.replies[-1]
     assert fake.phone_updates and fake.phone_updates[0]["phoneCaptcha"] == "1481"
-    assert lark.reactions == ["om_1", "om_2"]      # sms-sent and the final confirm both react
+
+
+def test_change_phone_cancel_texts_nobody(tmp_path):
+    fake = FakeDms()
+    b, lark = bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 7725550001 改手机号 3015237486")
+    cancel = lark.sent[0][1]["elements"][1]["actions"][1]["value"]
+    assert b.on_card(_card_click(cancel)).toast.content.startswith("已取消")
+    confirm = lark.sent[0][1]["elements"][1]["actions"][0]["value"]
+    assert "已经取消" in b.on_card(_card_click(confirm)).toast.content
+    assert fake.sms_captchas == []
+
+
+def test_change_phone_a_number_held_by_an_internal_employee_is_refused_before_any_sms(tmp_path):
+    fake = FakeDms(internal=[{"jobNumber": "700001", "userIdStr": "I1", "status": "0", "email": "a@gofo.com", "phone": "3015237486"}])
+    b, lark = bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 7725550001 改手机号 3015237486")
+    assert fake.sms_captchas == []
+    (_t, card), = lark.sent
+    assert card["header"]["title"]["content"] == "改手机号 - 无法修改" and "工号 700001" in str(card)
 
 
 def test_change_phone_duplicate_number_sends_card_not_sms(tmp_path):
@@ -281,3 +314,14 @@ def test_every_reset_use_is_on_record_and_the_report_filters_it(tmp_path, capsys
     oplog.main(["oplog", "50", str(tmp_path / "a.db"), "--feature=reset_pwd", "--event=requested", "--days=1"])
     out = capsys.readouterr().out.strip().splitlines()
     assert len(out) == 2 and all("ou_x" in line and "reset_pwd/requested" in line for line in out)
+
+
+def test_change_phone_card_click_goes_through_the_access_checks(tmp_path):
+    fake = FakeDms()
+    b, lark = bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 7725550001 改手机号 3015237486")
+    value = lark.sent[0][1]["elements"][1]["actions"][0]["value"]
+    b.cfg = type(b.cfg)(**{**b.cfg.__dict__, "bot_allowed_open_ids": ["ou_other"]})     # ou_1 is no longer on the bot-wide list
+    assert b.on_card(_card_click(value)).toast.type == "error"
+    b._pool.shutdown(wait=True)
+    assert fake.sms_captchas == []
