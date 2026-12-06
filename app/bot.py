@@ -43,6 +43,7 @@ from .features.query import QueryService
 from .features.menu_grant import confirm_card as grant_card
 from .features.menu_grant import choice_card as grant_choice_card
 from .alerts import OwnerAlerts
+from .timeutil import fmt, now_utc
 from .features.multi_delivery import MultiDeliveryService
 from .features.multi_delivery import confirm_card as multi_card, confirm_card_batch as multi_batch_card
 from .features.status import StatusService
@@ -104,6 +105,7 @@ class StaffOpsBot:
                                     target_email_domains=cfg.reset_target_email_domains)
         audit.identify = getattr(self.lark, "identity", None)
         self.limiter = RateLimiter(cfg.rate_limit_count, cfg.rate_limit_window_s)
+        self.version = ""                    # git commit, set by main.py (shown in the start-up message)
         self.alerts = OwnerAlerts(self.lark.dm_owner, cfg.alert_window_s, cfg.alert_digest_s)
         self._pool = ThreadPoolExecutor(max_workers=8)
         self._slow_pool = ThreadPoolExecutor(max_workers=2)   # slow DMS fan-out (the create form) never blocks normal messages
@@ -1680,7 +1682,28 @@ class StaffOpsBot:
             except Exception:  # noqa: BLE001 - this thread must never die
                 log.exception("alerts tick failed")
 
+    def _announce_start(self) -> None:
+        """A DM to the owner each time the bot starts: proves the DM channel works and says which code and which switches
+        are live (a pull without a restart, or a feature still in dry-run, is otherwise invisible)."""
+        def state(name: str, label: str, dry: bool = True) -> str:
+            f = getattr(self.cfg, name, None)
+            if f is None or not getattr(f, "enabled", False):
+                return f"{label} 关"
+            return f"{label} 开" if not dry or not getattr(f, "dry_run", False) else f"{label} 试运行"
+        c = self.cfg
+        feats = "｜".join([state("query", "查询", dry=False), state("fleet", "岗位/车队/多人派送/撤回"), state("status", "在职状态"),
+                            state("grant", "菜单权限"), state("reset", "重置密码"), state("create", "创建账号/外部员工"),
+                            state("change_phone", "改手机号")])
+        try:
+            self.lark.dm_owner(f"✅ DMS 机器人已启动\n版本：{self.version or '未知'}\n时间：{fmt(now_utc())}\n"
+                               f"功能（试运行 = 只预览不写入）：{feats}\n"
+                               f"群里任何人可用：{', '.join(c.open_features) if c.auto_open_groups else '（未开放，只有白名单）'}\n"
+                               f"故障合并 {c.alert_window_s // 60} 分钟｜没有结果的回复汇总：{'每 %d 分钟' % (c.alert_digest_s // 60) if c.alert_digest_s else '关'}")
+        except Exception:  # noqa: BLE001 - a failed notice must never keep the bot from starting
+            log.exception("could not send the start-up message")
+
     def run(self) -> None:
+        self._announce_start()
         threading.Thread(target=self.alerts_loop, daemon=True).start()
         if self.cfg.dms_keepalive_s > 0:
             threading.Thread(target=self.keepalive_loop, daemon=True).start()

@@ -73,6 +73,7 @@ def main() -> None:
                  cfg.status.enabled, cfg.status.dry_run, cfg.reset.enabled, cfg.reset.dry_run,
                  cfg.internal_enabled, cfg.grant.enabled, cfg.grant.dry_run, cfg.fleet.enabled, cfg.fleet.dry_run, cfg.query.enabled)
     bot = StaffOpsBot(cfg, dms, Audit(cfg.audit_db_path))
+    bot.version = commit
     from app.core.security import restrict_file_mode
     fixed = restrict_file_mode(cfg.audit_db_path)             # audit.db holds raw employee/task data: owner only
     if fixed:

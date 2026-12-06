@@ -110,3 +110,18 @@ def test_a_background_task_that_raises_is_reported_not_lost(tmp_path):
     b._submit(b._pool, boom)
     b._pool.shutdown(wait=True)
     assert len(lark.owner) == 1 and "后台任务出错" in lark.owner[0] and "KeyError" in lark.owner[0]
+
+
+def test_start_up_message_goes_to_the_owner_with_version_and_switches(tmp_path):
+    b, lark = bot(tmp_path, FakeDms())
+    b.version = "abc1234"
+    b._announce_start()
+    assert len(lark.owner) == 1
+    t = lark.owner[0]
+    assert "已启动" in t and "abc1234" in t and "岗位/车队/多人派送/撤回 开" in t and "重置密码 试运行" in t and "创建账号/外部员工 关" in t and "汇总" in t
+
+
+def test_start_up_message_failure_never_stops_the_bot(tmp_path):
+    b, lark = bot(tmp_path, FakeDms())
+    b.lark.dm_owner = lambda text: (_ for _ in ()).throw(RuntimeError("feishu down"))
+    b._announce_start()                                                       # must not raise
