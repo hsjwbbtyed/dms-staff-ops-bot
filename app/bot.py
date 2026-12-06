@@ -23,7 +23,7 @@ from .core.chats import ChatRegistry
 from .core.dms import INTERNAL, STATUS_NAME, DmsClient
 from .core.lark import Lark
 from .core.sentlog import SentLog
-from .core.outcome import CHOOSE, CONFIRM, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, TOKEN_HELP, Ctx, Outcome
+from .core.outcome import CHOOSE, CONFIRM, DENIED, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, TOKEN_HELP, Ctx, Outcome
 from .core.security import RateLimiter, check_access, mask_phone, validate_phone
 from .features.change_phone import ChangePhoneService
 from .features.create_staff import CreateService
@@ -42,6 +42,7 @@ from .features.menu_grant import MenuGrantService
 from .features.query import QueryService
 from .features.menu_grant import confirm_card as grant_card
 from .features.menu_grant import choice_card as grant_choice_card
+from .alerts import OwnerAlerts
 from .features.multi_delivery import MultiDeliveryService
 from .features.multi_delivery import confirm_card as multi_card, confirm_card_batch as multi_batch_card
 from .features.status import StatusService
@@ -103,6 +104,7 @@ class StaffOpsBot:
                                     target_email_domains=cfg.reset_target_email_domains)
         audit.identify = getattr(self.lark, "identity", None)
         self.limiter = RateLimiter(cfg.rate_limit_count, cfg.rate_limit_window_s)
+        self.alerts = OwnerAlerts(self.lark.dm_owner, cfg.alert_window_s, cfg.alert_digest_s)
         self._pool = ThreadPoolExecutor(max_workers=8)
         self._slow_pool = ThreadPoolExecutor(max_workers=2)   # slow DMS fan-out (the create form) never blocks normal messages
         self._seen: set[str] = set()        # Lark may redeliver events
@@ -224,7 +226,7 @@ class StaffOpsBot:
         if key == "help":                                   # the full typed-command list, same text as 帮助
             if not self.limiter.allow(clicker):
                 return toast("error", "操作过于频繁，请稍后再试。")
-            self._pool.submit(self._safe_reply, card_msg, self._help(clicker, bool(value.get("private"))))
+            self._submit(self._pool, self._safe_reply, card_msg, self._help(clicker, bool(value.get("private"))))
             return toast("info", "完整指令清单已发到对话里。")
         if key not in ("recall_msg", "reset"):              # reset: anybody may open it; the command itself decides / routes
             fcfg = self._menu_fcfg(key)
@@ -237,15 +239,15 @@ class StaffOpsBot:
             return toast("error", "操作过于频繁，请稍后再试。")
         label, usage = MENU_ITEMS[key]
         if key == "create_ext":
-            self._pool.submit(self._send_ext_form, chat_id, card_msg, clicker, bool(value.get("private")))
+            self._submit(self._pool, self._send_ext_form, chat_id, card_msg, clicker, bool(value.get("private")))
             return toast("info", "请在下面的卡片里填写。")
         if key == "create":                        
-            self._slow_pool.submit(self._send_create_form, chat_id, card_msg, clicker, bool(value.get("private")))
+            self._submit(self._slow_pool, self._send_create_form, chat_id, card_msg, clicker, bool(value.get("private")))
             return toast("info", "请在下面的卡片里填写。")
         if key in MENU_FORMS:                              # a form to fill in; the typed command stays available
-            self._pool.submit(self._send_form, chat_id, card_msg, clicker, key, bool(value.get("private")))
+            self._submit(self._pool, self._send_form, chat_id, card_msg, clicker, key, bool(value.get("private")))
             return toast("info", "请在下面的卡片里填写。")
-        self._pool.submit(self._safe_reply, card_msg, f"【{label}】\n{HELP_LINES.get(key, '')}\n\n发给我：@我 + 上面任一写法（< > 里换成真实内容）。常用写法：\n{usage}")
+        self._submit(self._pool, self._safe_reply, card_msg, f"【{label}】\n{HELP_LINES.get(key, '')}\n\n发给我：@我 + 上面任一写法（< > 里换成真实内容）。常用写法：\n{usage}")
         return toast("info", "用法已发到对话里。")
 
     def _send_form(self, chat_id: str, card_msg: str, requester: str, key: str, private: bool) -> None:
@@ -289,7 +291,7 @@ class StaffOpsBot:
             if not self.limiter.allow(clicker):
                 return toast("error", "操作过于频繁，请稍后再试。")
             ctx = Ctx(clicker, chat_id, card_msg, private=bool(value.get("private")))
-            self._pool.submit(self._recall_messages, ctx, int(n), frozenset({card_msg}))   # the card itself is not one of "the messages above"
+            self._submit(self._pool, self._recall_messages, ctx, int(n), frozenset({card_msg}))   # the card itself is not one of "the messages above"
             return toast("info", f"正在撤回最近的 {n} 条…")
         if key == "reset":
             if not self.cfg.reset.enabled:
@@ -408,7 +410,7 @@ class StaffOpsBot:
                 return toast("error", f"请填写「{label}」。")
         if not self.limiter.allow(clicker):
             return toast("error", "操作过于频繁，请稍后再试。")
-        self._slow_pool.submit(self._create_from_form, chat_id, card_msg, clicker, bool(value.get("private")), vals)
+        self._submit(self._slow_pool, self._create_from_form, chat_id, card_msg, clicker, bool(value.get("private")), vals)
         return toast("info", "已提交，正在核对…")
 
     def _create_from_form(self, chat_id: str, card_msg: str, requester: str, private: bool, vals: dict) -> None:
@@ -478,7 +480,7 @@ class StaffOpsBot:
                 return toast("error", f"请填写「{label}」。")
         if not self.limiter.allow(clicker):
             return toast("error", "操作过于频繁，请稍后再试。")
-        self._slow_pool.submit(self._ext_from_form, chat_id, card_msg, clicker, bool(value.get("private")), vals)
+        self._submit(self._slow_pool, self._ext_from_form, chat_id, card_msg, clicker, bool(value.get("private")), vals)
         return toast("info", "已提交，正在核对…")
 
     def _ext_from_form(self, chat_id: str, card_msg: str, requester: str, private: bool, vals: dict) -> None:
@@ -848,11 +850,12 @@ class StaffOpsBot:
                     r.phone or r.job or r.phones or r.words or r.email or r.targets or r.rest or r.site):
                 self.lark.react(ctx.message_id)               # just the command word, nothing else: open its form card
                 if key == "create":
-                    self._slow_pool.submit(self._send_create_form, ctx.chat_id, ctx.message_id, ctx.requester, ctx.private)
+                    self._submit(self._slow_pool, self._send_create_form, ctx.chat_id, ctx.message_id, ctx.requester, ctx.private)
                 else:
                     self._send_form(ctx.chat_id, ctx.message_id, ctx.requester, key, ctx.private)
                 return
             if r.feature not in (GRANT, CHANGE_PHONE_CONFIRM, UNDO, QUERY_ORG) and not r.phone and not r.job and not r.phones:   # 查车队 has no number at all
+                self.alerts.note(INVALID, r.feature, "没有识别到手机号", _CUR_TEXT.get())
                 return self.lark.reply(ctx.message_id, "没有识别到手机号，请发完整的 10 位号码。" + (
                     "\n查询支持这几种写法：\n· 手机号：查 8132032728 或 谁8132032728\n· 工号：查 GL700509 或 查 700001"
                     "\n· 车队：查车队 站点-车队名（如 查车队 ABC-XYZ）" if r.feature == QUERY and self._unknown_query_arg(text) else ""))
@@ -995,12 +998,25 @@ class StaffOpsBot:
                 pass
             said = " ".join(re.sub(r"@_user_\d+", " ", text).split())[:120]
             err = f"{type(e).__name__}: {str(e)[:200]}"
-            self.lark.dm_owner(f"⚠️ 机器人处理消息时出现未捕获错误（没有做任何修改）\n错误：{err}\n位置：{where or '-'}\n"
+            self.alerts.fault(f"⚠️ 机器人处理消息时出现未捕获错误（没有做任何修改）\n错误：{err}\n位置：{where or '-'}\n"
                                f"指令：{said}\n{self.lark.who(ctx.requester, ctx.chat_id)}\n消息 ID：{ctx.message_id}")
             try:
                 self.lark.reply(ctx.message_id, f"机器人处理这条消息时出错了（{type(e).__name__}），已把详情发给管理员，没有做任何修改。请稍后再试。")
             except Exception:  # noqa: BLE001 - the user notice is best effort
                 log.exception("could not tell the requester about the error")
+
+    def _submit(self, pool, fn, *args) -> None:
+        """Run a background task in `pool`; an exception that gets out of it is reported to the owner, never lost."""
+        def run() -> None:
+            try:
+                fn(*args)
+            except Exception as e:  # noqa: BLE001
+                log.exception("background task %s failed", getattr(fn, "__name__", fn))
+                try:
+                    self.alerts.fault(f"⚠️ 机器人后台任务出错（没有做任何修改）\n错误：{type(e).__name__}: {str(e)[:200]}\n任务：{getattr(fn, '__name__', fn)}")
+                except Exception:  # noqa: BLE001
+                    log.exception("could not report the background task failure")
+        pool.submit(run)
 
     def _query_full(self, open_id: str) -> bool:
         """Full name and phone in a 查询 card only for admins and the IT group; everyone else gets them masked
@@ -1187,11 +1203,15 @@ class StaffOpsBot:
         if out.kind in (DONE, NOOP):
             self.lark.react(ctx.message_id)
         self.lark.reply(ctx.message_id, out.text)
+        if out.kind in (NOTFOUND, INVALID, DENIED):          # no result for the asker: counted for the hourly digest
+            self.alerts.note(out.kind, (r.feature if r else what) or "-", out.text, _CUR_TEXT.get())
+        if out.kind == DENIED and out.text.startswith("DMS 提示请求过于频繁"):
+            self.alerts.fault(f"⚠️ DMS 提示请求过于频繁（限流），这条没有执行\n功能：{(r.feature if r else what) or '-'}\n"
+                              f"{self.lark.who(ctx.requester, ctx.chat_id)}")
         if out.kind == ESCALATE:
             phone = phone or (r.phone if r and r.phone else "")
             what = what or (f"{r.feature} " + (STATUS_NAME.get(r.status, "") if r.feature == STATUS else "") if r else "")
-            self.lark.dm_owner(
-                f"⚠️ 需人工处理：{out.owner_note}\n功能：{what.strip()} 手机 {phone or '-'}\n"
+            self.alerts.fault(f"⚠️ 需人工处理：{out.owner_note}\n功能：{what.strip()} 手机 {phone or '-'}\n"
                 f"{self.lark.who(ctx.requester, ctx.chat_id)}\n消息 ID：{ctx.message_id}")
 
     # ------------------------------------------------------------------ card callback
@@ -1263,7 +1283,7 @@ class StaffOpsBot:
             if key in self._done:
                 return toast("info", "已经弹出过确认卡了。")
             self._done.add(key)
-        self._pool.submit(self._open_undo, chat_id, card_msg, clicker, value)
+        self._submit(self._pool, self._open_undo, chat_id, card_msg, clicker, value)
         return toast("info", "正在打开撤回确认卡…")
 
     _OF = {"reset": ("reset_pwd", "重置密码"), "grant": ("menu_grant", "批量加菜单权限"), "fleet": ("fleet_add", "添加组织/岗位"),
@@ -1277,7 +1297,7 @@ class StaffOpsBot:
         except Exception as e:  # noqa: BLE001
             log.exception("card job %s failed", getattr(job, "__name__", job))
             try:
-                self.lark.dm_owner(f"⚠️ 卡片操作执行中出错（可能已部分写入，请到 DMS 核对）\n错误：{type(e).__name__}: {str(e)[:200]}\n"
+                self.alerts.fault(f"⚠️ 卡片操作执行中出错（可能已部分写入，请到 DMS 核对）\n错误：{type(e).__name__}: {str(e)[:200]}\n"
                                    f"操作：{value.get('act')}\n{self.lark.who(clicker, chat_id)}")
                 self.lark.send(chat_id, "text", {"text": f'<at user_id="{clicker}"></at> 处理时出错了（{type(e).__name__}），'
                                                          "已通知管理员核对，请不要重复点。"})
@@ -1373,7 +1393,7 @@ class StaffOpsBot:
         else:
             self.lark.send(chat_id, "text", {"text": f'<at user_id="{clicker}"></at> {out.text}'})
             if out.kind == ESCALATE:
-                self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：撤回操作\n{self.lark.who(clicker, chat_id)}")
+                self.alerts.fault(f"⚠️ 需人工处理：{out.owner_note}\n功能：撤回操作\n{self.lark.who(clicker, chat_id)}")
 
     def _do_fleet_swap(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
         ctx = Ctx(requester, chat_id, card_msg)
@@ -1387,7 +1407,7 @@ class StaffOpsBot:
         self._send_done(chat_id, requester, out, value.get("uid", ""))
         self._ack(out, value)
         if out.kind == ESCALATE:
-            self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：换车队\n"
+            self.alerts.fault(f"⚠️ 需人工处理：{out.owner_note}\n功能：换车队\n"
                                f"{self.lark.who(requester, chat_id)}")
 
     def _do_fleet_multi(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
@@ -1402,7 +1422,7 @@ class StaffOpsBot:
         self._send_done(chat_id, requester, out, value.get("uid", ""))
         self._ack(out, value)
         if out.kind == ESCALATE:
-            self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：修改岗位\n"
+            self.alerts.fault(f"⚠️ 需人工处理：{out.owner_note}\n功能：修改岗位\n"
                                f"{self.lark.who(requester, chat_id)}")
 
     def _note_not_undoable(self, out: Outcome, feature: str, label: str, requester: str, value: dict,
@@ -1428,7 +1448,7 @@ class StaffOpsBot:
         self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> {out.text}'})
         self._ack(out, value)
         if out.kind == ESCALATE:
-            self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：创建账号\n"
+            self.alerts.fault(f"⚠️ 需人工处理：{out.owner_note}\n功能：创建账号\n"
                                f"{self.lark.who(requester, chat_id)}")
 
     def _do_create_ext(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
@@ -1446,7 +1466,7 @@ class StaffOpsBot:
         self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> {out.text}'})
         self._ack(out, value)
         if out.kind == ESCALATE:
-            self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：创建外部员工\n"
+            self.alerts.fault(f"⚠️ 需人工处理：{out.owner_note}\n功能：创建外部员工\n"
                                f"{self.lark.who(requester, chat_id)}")
 
     def _do_undo(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
@@ -1459,7 +1479,7 @@ class StaffOpsBot:
         self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> {out.text}'})
         self._ack(out, value)
         if out.kind == ESCALATE:
-            self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：撤回操作\n"
+            self.alerts.fault(f"⚠️ 需人工处理：{out.owner_note}\n功能：撤回操作\n"
                                f"{self.lark.who(requester, chat_id)}")
 
     def _do_multi(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
@@ -1472,7 +1492,7 @@ class StaffOpsBot:
         self._send_done(chat_id, requester, out, value.get("uid", ""))
         self._ack(out, value)
         if out.kind == ESCALATE:
-            self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：多人派送\n{self.lark.who(requester, chat_id)}")
+            self.alerts.fault(f"⚠️ 需人工处理：{out.owner_note}\n功能：多人派送\n{self.lark.who(requester, chat_id)}")
 
     def _do_multi_batch(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
         ctx = Ctx(requester, chat_id, card_msg)
@@ -1485,7 +1505,7 @@ class StaffOpsBot:
         self._send_done(chat_id, requester, out)
         self._ack(out, value)
         if out.kind == ESCALATE:
-            self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：批量多人派送\n{self.lark.who(requester, chat_id)}")
+            self.alerts.fault(f"⚠️ 需人工处理：{out.owner_note}\n功能：批量多人派送\n{self.lark.who(requester, chat_id)}")
 
     def _do_status(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
         ctx = Ctx(requester, chat_id, card_msg)
@@ -1497,7 +1517,7 @@ class StaffOpsBot:
         self._send_done(chat_id, requester, out, value.get("uid", ""))
         self._ack(out, value)
         if out.kind == ESCALATE:
-            self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：改在职状态\n"
+            self.alerts.fault(f"⚠️ 需人工处理：{out.owner_note}\n功能：改在职状态\n"
                                f"{self.lark.who(requester, chat_id)}")
 
     def _do_fleet(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
@@ -1512,7 +1532,7 @@ class StaffOpsBot:
         self._send_done(chat_id, requester, out, value.get("uid", ""))
         self._ack(out, value)
         if out.kind == ESCALATE:
-            self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：添加组织/岗位\n"
+            self.alerts.fault(f"⚠️ 需人工处理：{out.owner_note}\n功能：添加组织/岗位\n"
                                f"{self.lark.who(requester, chat_id)}")
 
     def _do_grant_pick(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
@@ -1565,7 +1585,7 @@ class StaffOpsBot:
             self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> {out.text}'})
         self._ack(out, value)
         if out.kind == ESCALATE:
-            self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：批量加菜单权限\n"
+            self.alerts.fault(f"⚠️ 需人工处理：{out.owner_note}\n功能：批量加菜单权限\n"
                                f"{self.lark.who(requester, chat_id)}")
 
     def _do_reset(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
@@ -1580,7 +1600,7 @@ class StaffOpsBot:
                              else "管理员处理你的重置密码请求时没有成功，会再联系你。")
         self._ack(out, value)
         if out.kind == ESCALATE:
-            self.lark.dm_owner(f"⚠️ 需人工处理：{out.owner_note}\n功能：重置密码 工号 {value.get('no', '')} "
+            self.alerts.fault(f"⚠️ 需人工处理：{out.owner_note}\n功能：重置密码 工号 {value.get('no', '')} "
                                f"手机 {value.get('phone', '') or '-'}\n{self.lark.who(requester, chat_id)}")
 
     # ------------------------------------------------------------------ run
@@ -1648,10 +1668,20 @@ class StaffOpsBot:
                 self.dms.keepalive()
             except Exception as e:  # noqa: BLE001
                 log.warning("keepalive failed: %s", e)
-                self.lark.dm_owner(f"⚠️ DMS keepalive 失败（可能登录已失效）：{e}\n{TOKEN_HELP}")
+                self.alerts.fault(f"⚠️ DMS keepalive 失败（可能登录已失效）：{e}\n{TOKEN_HELP}")
                 stop.wait(3600)               # don't spam the owner
 
+    def alerts_loop(self) -> None:
+        """Merged fault notices and the hourly digest of no-result replies (see app/alerts.py)."""
+        while True:
+            time.sleep(30)
+            try:
+                self.alerts.tick()
+            except Exception:  # noqa: BLE001 - this thread must never die
+                log.exception("alerts tick failed")
+
     def run(self) -> None:
+        threading.Thread(target=self.alerts_loop, daemon=True).start()
         if self.cfg.dms_keepalive_s > 0:
             threading.Thread(target=self.keepalive_loop, daemon=True).start()
         self.reconcile_chats()
