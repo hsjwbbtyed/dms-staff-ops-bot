@@ -178,3 +178,24 @@ def test_external_staff_are_searched_by_employee_id_with_the_field_dms_uses():
     found = c.search_external_by_user_no("512940")
     assert seen[0]["selectUserId"] == "512940" and seen[0]["userType"] == "01" and "userNo" not in seen[0]
     assert [s.user_no for s in found] == ["512940"]
+
+
+# ---------------------------------------------------------------- 查<工号> glued to the command word
+def test_employee_number_glued_to_the_command_word_is_still_an_employee_number():
+    from app.router import QUERY, route
+    for text, job in (("查700509", "700509"), ("@_user_1 查504205", "504205"), ("查询700509", "700509"),
+                      ("谁700509", "700509"), ("查GL700509", "GL700509"), ("query700509", "700509"), ("查 700509", "700509")):
+        r = route(text)
+        assert r.feature == QUERY and r.job == job, text
+    for text in ("查7725550001", "查1203202600", "查 779-703-4353"):         # phones are never cut into a 6-digit "number"
+        assert route(text).job == "", text
+    assert route("查\n700509\nGL504205").targets == (("700509", "700509"), ("504205", "GL504205"))
+
+
+def test_employee_number_not_found_says_so_without_asking_to_check_a_phone(tmp_path):
+    from app.features.query import QueryService
+    svc = QueryService(FakeQueryDms().client(), Audit(str(tmp_path / "n.db")))
+    out, card = svc.run("999999", Ctx("ou_1", "oc_1", "om_1"), "999999")
+    assert card is None and out.text == "工号 999999 没查到（内部员工、外部员工里都没有）。"
+    out, _ = svc.run("7725550009", Ctx("ou_1", "oc_1", "om_1"))              # a phone keeps its own wording
+    assert "核对手机号" in out.text

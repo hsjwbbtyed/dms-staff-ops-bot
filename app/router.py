@@ -298,6 +298,19 @@ def _squash(s: str) -> str:
     return _SPACED_PHONE.sub(lambda m: m.group(0) if m.group(0).isdigit() else m.group(1) + m.group(2) + m.group(3), s)
 
 
+_JOB_TOKEN = re.compile(r"(?<![A-Za-z0-9])(gl\d{4,9}|\d{6})(?!\d)", re.I)
+
+
+def _job_in(t: str) -> str:
+    """An employee number in the text: a whitespace-separated word first, else one glued to Chinese words ("查700509",
+    "谁GL700509"). Never a piece of a longer run of digits or letters, so a 10-digit phone is not cut up."""
+    w = next((w for w in re.split(r"[\s,，、;；]+", t) if re.fullmatch(r"gl\d{4,9}|\d{6}", w, re.I)), "")
+    if w:
+        return w.upper()
+    m = _JOB_TOKEN.search(t)
+    return m.group(1).upper() if m else ""
+
+
 MAX_QUERY_TARGETS = 10
 
 
@@ -309,7 +322,7 @@ def _line_target(line: str) -> tuple[str | None, str] | None:
         return None
     job = ""
     if len(re.sub(r"\D", "", phone)) not in (10, 11):
-        job = next((w for w in re.split(r"[\s,，、;；]+", line) if re.fullmatch(r"gl\d{4,9}|\d{6}", w, re.I)), "").upper()
+        job = _job_in(line)
     return phone, job
 
 
@@ -466,7 +479,7 @@ def route(text: str) -> Route | None:
             return Route(QUERY, many[0][0], job=many[0][1], targets=many)
         job = ""
         if phone is None or len(re.sub(r"\D", "", phone)) not in (10, 11):
-            job = next((w for w in re.split(r"[\s,，、;；]+", t) if re.fullmatch(r"gl\d{4,9}|\d{6}", w, re.I)), "").upper()
+            job = _job_in(t)
         if phone is None and not job and not email:
             code = re.search(r"(?<![\w-])[A-Za-z]{2,5}-[A-Za-z0-9]{2,}(?![\w-])", t)
             if code:                                                 # "find GRR-EAJ": a 站点-车队 name with no 车队 word
@@ -477,7 +490,7 @@ def route(text: str) -> Route | None:
                                     and re.fullmatch(r"[+\-().,，]*\d[\d+\-().]{5,}", t.strip()))):
         job = ""                                   # asking about a number ("这个是谁", "who is …") or sending just a number
         if phone is None or len(re.sub(r"\D", "", phone)) not in (10, 11):
-            job = next((w for w in re.split(r"[\s,，、;；]+", t) if re.fullmatch(r"gl\d{4,9}|\d{6}", w, re.I)), "").upper()
+            job = _job_in(t)
         if phone or job:
             return Route(QUERY, phone, job=job)
     if not (reset or left or active) and re.search(r"[\r\n]", text):      # nothing but numbers, one per line = look them up

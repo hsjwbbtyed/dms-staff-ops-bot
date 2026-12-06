@@ -197,6 +197,8 @@ class QueryService:
             return Outcome(ESCALATE, "DMS 调用失败，已转人工处理。", str(e)), None
         if not sections:
             self.audit.log(event="not_found", **base)
+            if job:                                                 # typed as an employee number: say so, no "check the phone"
+                return Outcome(NOTFOUND, f"工号 {job} 没查到（内部员工、外部员工里都没有）。"), None
             return Outcome(NOTFOUND, f"{phone} 不存在（外部和内部员工里都查不到），请核对手机号后重发。"), None
         self.audit.log(event="queried", target_user_no=",".join(users), detail=f"matches={len(users)}", **base)
         return Outcome(DONE, f"{phone} 查到 {len(users)} 人"), _card(sections, len(users))
@@ -221,7 +223,7 @@ class QueryService:
             return Outcome(ESCALATE, "DMS 调用失败，已转人工处理。", str(e)), None
         if not sections:
             self.audit.log(event="not_found", detail="employee number", **base)
-            return Outcome(NOTFOUND, f"员工号 {job} 在 DMS 里查不到（内部、外部员工都没有），请核对后重发。"), None
+            return Outcome(NOTFOUND, f"工号 {job} 没查到（内部员工、外部员工里都没有）。"), None
         self.audit.log(event="queried", target_user_no=",".join(users), detail=f"by employee number, matches={len(users)}", **base)
         return Outcome(DONE, f"员工号 {job} 查到 {len(users)} 人"), _card(sections, len(users))
 

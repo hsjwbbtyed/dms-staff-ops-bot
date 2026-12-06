@@ -83,7 +83,7 @@ def test_query_by_employee_number_six_digits_without_gl(tmp_path):
     assert out.kind == DONE and card                                       # found through GL + the bare number
     assert ("job", "GL700001") in calls and ("job", "700001") in calls and ("ext", "700001") in calls
     out, card = svc.run(None, Ctx("ou_1", "oc_1", "om_1"), "123456")
-    assert out.kind == NOTFOUND and "员工号 123456" in out.text and card is None
+    assert out.kind == NOTFOUND and "工号 123456 没查到" in out.text and "核对手机号" not in out.text and card is None
 
 
 def test_query_several_numbers_one_per_line(tmp_path):
