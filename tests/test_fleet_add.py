@@ -1229,3 +1229,16 @@ def test_phone_whose_other_account_is_already_left_changes_the_active_one(tmp_pa
     b._handle(CTX, "离职 7725550001")
     (msg_type, card), = lark.sent
     assert msg_type == "interactive" and "496358" in str(card)
+
+
+def test_add_by_employee_id_uses_that_account_even_if_the_phone_has_two_active_accounts(tmp_path):
+    fake = FakeFleetDms()
+    fake.dups = [("E2", "267609", "0")]                   # same phone, another active account: by phone this is a pick card
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "添加 496358 LDJ-M88 driver")
+    (msg_type, card), = lark.sent
+    value = card["elements"][1]["actions"][0]["value"]
+    assert msg_type == "interactive" and value["act"] == "fleet" and value["uid"] == "E1"
+    lark.sent.clear()
+    b._handle(CTX, "添加 7725550001 LDJ-M88 driver")      # by phone it still asks which one
+    assert "点选" in str(lark.sent) or "匹配到" in str(lark.sent)

@@ -30,7 +30,7 @@ from .features.create_staff import CreateService
 from .features.create_staff import confirm_card as create_card
 from .features.create_external import CreateExternalService, confirm_card as create_ext_card
 from .features.reset_pwd import RESET_NEED_EMAIL, ResetService, choice_card, confirm_card
-from .features.fleet_add import FleetService, PICK, StaffChoice, SwapChoice, FleetSuggest
+from .features.fleet_add import FleetService, PICK, PIN, StaffChoice, SwapChoice, FleetSuggest
 from .features.fleet_add import confirm_card as fleet_card
 from .features.fleet_add import confirm_card_multi as fleet_multi_card
 from .features.fleet_add import confirm_card_batch as fleet_batch_card
@@ -890,6 +890,7 @@ class StaffOpsBot:
         try:
             self._handle_inner(ctx, text)
         finally:
+            PIN.set(None)                                       # a pinned person (by 员工ID) is only for this one message
             log.info("handled msg=%s in %d ms", ctx.message_id, (time.monotonic() - t0) * 1000)
 
     def _handle_inner(self, ctx: Ctx, text: str) -> None:
@@ -943,6 +944,8 @@ class StaffOpsBot:
                     return self._deliver(Outcome(ESCALATE, "DMS 调用失败，已转人工处理。", str(e)), ctx, r)
                 if miss:
                     return self._deliver(miss, ctx, r)
+                if r.feature != STATUS:
+                    PIN.set(pinned)                           # add / remove / swap: use exactly this account, not whoever the phone finds
                 r = dataclasses.replace(r, phone=phone, phones=(phone,), job="")
             if r.feature not in (GRANT, CHANGE_PHONE_CONFIRM, UNDO, QUERY_ORG) and not r.phone and not r.job and not r.phones and not r.name and not r.batch:   # 查车队 has no number at all
                 self.alerts.note(INVALID, r.feature, "没有识别到手机号", _CUR_TEXT.get())

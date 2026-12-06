@@ -44,6 +44,7 @@ USAGE_SWAP = "格式：换车队 <手机号> <新车队>（顺序不限，原车
 USAGE = "格式：添加 <手机号> <组织或车队> <岗位>（顺序不限），如：添加 7725550001 LDJ-M88 Driver"
 
 
+PIN: contextvars.ContextVar = contextvars.ContextVar("fleet_pin", default=None)    # the Staff already found by his 员工ID: never look him up by phone again
 PICK: contextvars.ContextVar[str] = contextvars.ContextVar("fleet_pick", default="")   # user_id_str the requester tapped
 
 
@@ -395,7 +396,8 @@ class FleetService:
             self.audit.log(event="invalid_phone", phone=raw_phone, detail=err, **base)
             return None, Outcome(INVALID, err)
         base["phone"] = phone
-        found = self.dms.search_external_by_phone(phone)
+        pin = PIN.get()
+        found = [pin] if pin is not None else self.dms.search_external_by_phone(phone)
         if not found:
             try:                                  # not an external employee: is it an internal one? say so instead of "不存在"
                 internal = self.dms.search_internal_by_phone(phone)
