@@ -155,53 +155,84 @@ HELP_LINES = {          # the bot lists only the features that are switched on (
     "status": "· 在职状态：离职 / resign / terminate / inactive <手机号>；在职 / 复职 / activate / reactivate / active <手机号>",
     "change_phone": "· 改手机号 <旧号> <新号>：改司机手机号（顺序不限，可用「旧」「新」标出），之后回复 验证码 <码>",
 }
+# English counterpart of HELP_LINES (same keys). Only command words the router really understands are listed.
+HELP_EN = {
+    "query": "· Look up: query / search / find / lookup <phone>, or a 6-digit employee ID (e.g. query 700001); one number per line looks up several people (max 10).\n"
+             "· Fleet exists?: check fleet <name> / <name> exists",
+    "fleet": "· Add a post: add / assign / append <phone> <org or fleet> <post>\n"
+             "· Remove a post: remove / delete / drop / revoke <phone> <org or fleet> <post>\n"
+             "  Any order; one message can add and remove; swap a post: replace A with B / swap\n"
+             "· Multi-delivery: enable multi delivery / disable multi delivery <phone or employee ID> (drivers; one person per line for several; undo with \"undo\")",
+    "grant": "· Add menu access: add menu / add permission / grant <phones or employee numbers…> <menu name>",
+    "grant_rm": "· Remove menu access: remove menu / revoke <phones or employee numbers…> <menu name>",
+    "create": "· Create an account: create <org/fleet> <post> <department> <phones…> <email> (one account per phone, max 5; the initial password goes to that email; cannot be undone)",
+    "create_ext": "· Create external staff (driver): type \"create external\" and fill in the card (name, phone, email, fleet), then pick the post; the initial password goes to that email; cannot be undone",
+    "fleet_swap": "· Change fleet: transfer <phone> <new fleet> (the driver moves from the current fleet to the new one; the post stays)",
+    "recall_msg": "· Delete bot messages: recall message [count] (default 1, max 10, within 24 hours; or quote a bot message and send \"recall message\"). Only deletes messages, does not undo DMS changes.",
+    "undo": "· Undo: undo / rollback / revert [<phone>] reverts the bot's last change to that person; repeat to go further back",
+    "reset": "· Reset password: reset <phone> <email> (email required, any order); internal staff: reset internal <phone>; external staff: reset external <phone>",
+    "status": "· Employment status: resign / terminate / inactive <phone>; activate / reactivate / active <phone>",
+    "change_phone": "· Change a driver's phone: use the menu form (type \"menu\"), or the Chinese command 改手机号 <old> <new>, then reply 验证码 <code> with the SMS code",
+}
 # 功能菜单: key (same keys as HELP_LINES) -> (button text, what to type). The button only shows the usage; it runs nothing.
 MENU_ITEMS = {
-    "query": ("查询某人 / 查询车队（站点、岗位、权限）", "查 <手机号或6位工号>\n这个号码是谁 <手机号>\n谁 <手机号或工号>（也可以写在号码后面）\n查车队 <车队名>"),
-    "fleet": ("添加 / 移除岗位", "添加 <手机号> <组织或车队> <岗位>\n移除 <手机号> <组织或车队> <岗位>\n顺序不限，一条里可以同时加和移除"),
-    "fleet_swap": ("换车队（岗位不变）", "换车队 <手机号> <新车队>\n原车队自动识别；他挂着多个车队时把要换掉的也写上"),
-    "grant": ("批量加菜单权限（仅私聊）", "加权限 7725550001 路区集包\n加权限 7725550001 7725550002 站点签入（多人同一个菜单）\n只写菜单名就行：不用写站点、不用写菜单系统（站点PDA 等），机器人翻遍所有菜单系统的整棵树去找；找到多个只列出来让你选，不会乱授予"),
-    "grant_rm": ("减菜单权限（仅私聊）", "减权限 7725550001 路区集包\n减权限 7725550001 7725550002 站点签入（多人同一个菜单）\n只去掉这一个菜单和它的下级，其他权限不动；必须写手机号或工号"),
-    "create": ("创建临时工账号", "创建 <组织/车队> <岗位> <部门> <手机号…> <邮箱>\n一个手机号一个账号，最多 5 个，初始密码发到该邮箱；创建后不能撤回"),
-    "create_ext": ("创建外部员工（司机）", "创建外部员工\n机器人发一张卡片：填姓名、手机号、邮箱、车队，再点选岗位；初始密码发到该邮箱；创建后不能撤回"),
-    "reset": ("重置密码", "重置 <手机号> <邮箱>\n内部员工：重置 内部 <手机号>"),
-    "status": ("离职 / 复职", "离职 <手机号>\n复职 <手机号>"),
-    "change_phone": ("改司机手机号", "改手机号 <旧号> <新号>\n之后回复：验证码 <码>"),
-    "recall_msg": ("撤回机器人发的消息", "撤回消息\n撤回消息 3\n引用某条机器人消息，再发：撤回消息\n（只删消息，不会撤销已改的 DMS 数据；要撤销修改用「撤回 手机号」）"),
-    "undo": ("撤回上一步修改", "撤回 [<手机号>]\n可连续撤回"),
+    "query": ("查询某人 / 车队 · Look up a person or fleet", "查 <手机号或6位工号>\n这个号码是谁 <手机号>\n谁 <手机号或工号>（也可以写在号码后面）\n查车队 <车队名>"),
+    "fleet": ("添加 / 移除岗位 · Add / remove a post", "添加 <手机号> <组织或车队> <岗位>\n移除 <手机号> <组织或车队> <岗位>\n顺序不限，一条里可以同时加和移除"),
+    "fleet_swap": ("换车队（岗位不变）· Change fleet (post stays)", "换车队 <手机号> <新车队>\n原车队自动识别；他挂着多个车队时把要换掉的也写上"),
+    "grant": ("批量加菜单权限（仅私聊）· Add menu access (DM only)", "加权限 7725550001 路区集包\n加权限 7725550001 7725550002 站点签入（多人同一个菜单）\n只写菜单名就行：不用写站点、不用写菜单系统（站点PDA 等），机器人翻遍所有菜单系统的整棵树去找；找到多个只列出来让你选，不会乱授予"),
+    "grant_rm": ("减菜单权限（仅私聊）· Remove menu access (DM only)", "减权限 7725550001 路区集包\n减权限 7725550001 7725550002 站点签入（多人同一个菜单）\n只去掉这一个菜单和它的下级，其他权限不动；必须写手机号或工号"),
+    "create": ("创建临时工账号 · Create temp-worker account", "创建 <组织/车队> <岗位> <部门> <手机号…> <邮箱>\n一个手机号一个账号，最多 5 个，初始密码发到该邮箱；创建后不能撤回"),
+    "create_ext": ("创建外部员工（司机）· Create external staff (driver)", "创建外部员工\n机器人发一张卡片：填姓名、手机号、邮箱、车队，再点选岗位；初始密码发到该邮箱；创建后不能撤回"),
+    "reset": ("重置密码 · Reset password", "重置 <手机号> <邮箱>\n内部员工：重置 内部 <手机号>"),
+    "status": ("离职 / 复职 · Resign / reactivate", "离职 <手机号>\n复职 <手机号>"),
+    "change_phone": ("改司机手机号 · Change a driver's phone", "改手机号 <旧号> <新号>\n之后回复：验证码 <码>"),
+    "recall_msg": ("撤回机器人发的消息 · Delete the bot's messages", "撤回消息\n撤回消息 3\n引用某条机器人消息，再发：撤回消息\n（只删消息，不会撤销已改的 DMS 数据；要撤销修改用「撤回 手机号」）"),
+    "undo": ("撤回上一步修改 · Undo the last change", "撤回 [<手机号>]\n可连续撤回"),
 }
 # 功能菜单里的填表卡片: key -> (title, fields, command template). A field is (name, label, placeholder) or, for a
 # drop-down, (name, label, ("选项1", "选项2")). The submitted text goes through route() like a typed command, so every
 # check (who may, the confirm card, the audit) is the same as for the command.
 MENU_FORMS = {
-    "query": ("查询某人", [("id", "手机号、员工号或车队名称", "如 7725550001 / 700001 / BPT-KRV（车队名称查是否存在）；多个用空格隔开，最多 10 个")], "查 {id}"),
-    "fleet": ("添加 / 移除岗位", [("op", "要做什么", ("添加", "移除")), ("phone", "手机号", "司机的手机号"),
-                              ("org", "组织或车队", "如 LDJ-M88"), ("post", "岗位", "如 Driver")], "{op} {phone} {org} {post}"),
-    "fleet_swap": ("换车队（岗位不变）", [("phone", "手机号", "司机的手机号"), ("new", "新车队", "只写新车队，原车队自动识别")],
+    "query": ("查询某人 · Look up a person", [("id", "手机号、员工号或车队名称 · Phone, employee ID or fleet name",
+              "如 7725550001 / 700001 / BPT-KRV；多个用空格隔开，最多 10 个 · e.g. 7725550001 / 700001 / BPT-KRV; separate several with spaces, max 10")], "查 {id}"),
+    "fleet": ("添加 / 移除岗位 · Add / remove a post", [("op", "要做什么 · Action", (("添加 Add", "添加"), ("移除 Remove", "移除"))),
+                              ("phone", "手机号 · Phone", "司机的手机号 · the driver's phone number"),
+                              ("org", "组织或车队 · Organisation or fleet", "如 LDJ-M88 · e.g. LDJ-M88"),
+                              ("post", "岗位 · Post", "如 Driver · e.g. Driver")], "{op} {phone} {org} {post}"),
+    "fleet_swap": ("换车队（岗位不变）· Change fleet (post stays)", [("phone", "手机号 · Phone", "司机的手机号 · the driver's phone number"),
+                   ("new", "新车队 · New fleet", "只写新车队，原车队自动识别 · only the new fleet; the old one is detected")],
                    "换车队 {phone} {new}"),
-    "grant": ("批量加菜单权限", [("phones", "手机号或工号（可多个，不限位数）", "多个用空格或逗号隔开，最多 50 个"),
-                           ("menu", "菜单名", "说个大概就行，如 路区集包；不用写站点和菜单系统")], "加权限 {phones} {menu}"),
-    "grant_rm": ("减菜单权限", [("phones", "手机号或工号（可多个，不限位数）", "多个用空格或逗号隔开，最多 50 个"),
-                            ("menu", "要去掉的菜单名", "说个大概就行，如 路区集包；不用写站点和菜单系统")], "减权限 {phones} {menu}"),
-    "create": ("创建临时工账号", [("org", "组织 / 车队", "如 TAL-AMG"), ("post", "岗位", "如 DSP Sorter"), ("dept", "部门", "如 NE Team"),
-                             ("phones", "手机号（一个号一个账号，最多 5 个）", "多个用空格或逗号隔开"),
-                             ("email", "接收初始密码的邮箱", "gmail / outlook 等")], "创建 {org} {post} {dept} {phones} {email}"),
-    "status": ("离职 / 复职", [("op", "要做什么", ("离职", "复职")), ("phone", "手机号", "员工手机号")], "{op} {phone}"),
-    "reset": ("重置密码", [("phone", "手机号", "员工手机号"), ("email", "接收新密码的邮箱", "gmail / outlook 等外部邮箱")],
+    "grant": ("批量加菜单权限 · Add menu access", [("phones", "手机号或工号（可多个）· Phones or employee numbers (several allowed)", "多个用空格或逗号隔开，最多 50 个 · separate with spaces or commas, max 50"),
+                           ("menu", "菜单名 · Menu name", "说个大概就行，如 路区集包 · a rough name is enough, e.g. 路区集包")], "加权限 {phones} {menu}"),
+    "grant_rm": ("减菜单权限 · Remove menu access", [("phones", "手机号或工号（可多个）· Phones or employee numbers (several allowed)", "多个用空格或逗号隔开，最多 50 个 · separate with spaces or commas, max 50"),
+                            ("menu", "要去掉的菜单名 · Menu to remove", "说个大概就行，如 路区集包 · a rough name is enough, e.g. 路区集包")], "减权限 {phones} {menu}"),
+    "create": ("创建临时工账号 · Create temp-worker account", [("org", "组织 / 车队 · Organisation / fleet", "如 TAL-AMG · e.g. TAL-AMG"), ("post", "岗位 · Post", "如 DSP Sorter · e.g. DSP Sorter"),
+                             ("dept", "部门 · Department", "如 NE Team · e.g. NE Team"),
+                             ("phones", "手机号（一个号一个账号，最多 5 个）· Phones (one account each, max 5)", "多个用空格或逗号隔开 · separate with spaces or commas"),
+                             ("email", "接收初始密码的邮箱 · Email that receives the initial password", "gmail / outlook 等 · gmail / outlook etc.")], "创建 {org} {post} {dept} {phones} {email}"),
+    "status": ("离职 / 复职 · Resign / reactivate", [("op", "要做什么 · Action", (("离职 Resign", "离职"), ("复职 Reactivate", "复职"))),
+                                           ("phone", "手机号 · Phone", "员工手机号 · the employee's phone number")], "{op} {phone}"),
+    "reset": ("重置密码 · Reset password", [("phone", "手机号 · Phone", "员工手机号 · the employee's phone number"),
+                                       ("email", "接收新密码的邮箱 · Email that receives the new password", "gmail / outlook 等外部邮箱 · an external mailbox such as gmail / outlook")],
               "重置 {phone} {email}"),
-    "change_phone": ("改司机手机号", [("old", "旧手机号", ""), ("new", "新手机号", "")], "改手机号 旧 {old} 新 {new}"),
-    "undo": ("撤回上一步修改", [("phone", "手机号（不填 = 撤回我自己的上一步）", "可不填")], "撤回 {phone}"),
+    "change_phone": ("改司机手机号 · Change a driver's phone", [("old", "旧手机号 · Old phone", ""), ("new", "新手机号 · New phone", "")], "改手机号 旧 {old} 新 {new}"),
+    "undo": ("撤回上一步修改 · Undo the last change", [("phone", "手机号（不填 = 撤回我自己的上一步）· Phone (empty = undo my own last change)", "可不填 · optional")], "撤回 {phone}"),
     # the number is handled by the bot itself (it recalls the messages ABOVE the card, never the card): see _on_menu_form
-    "recall_msg": ("撤回机器人发的消息", [("n", "撤回几条（填数字，1 到 10）", "如 3：撤回机器人在本群最近发的 3 条消息")], "撤回消息 {n}"),
+    "recall_msg": ("撤回机器人发的消息 · Delete the bot's messages", [("n", "撤回几条（填数字，1 到 10）· How many to delete (1 to 10)",
+                   "如 3：撤回机器人在本群最近发的 3 条消息 · e.g. 3: deletes the bot's last 3 messages in this chat")], "撤回消息 {n}"),
 }
 OPTIONAL_FIELDS = {"undo": {"phone"}}
 UNKNOWN = "没看懂这条指令。发「帮助」查看用法。"
 
 
 def help_text(enabled=None, private: bool = False) -> str:
-    lines = [v for k, v in HELP_LINES.items() if (enabled is None or k in enabled) and (private or k not in ("grant", "grant_rm"))]
+    keys = [k for k in HELP_LINES if (enabled is None or k in enabled) and (private or k not in ("grant", "grant_rm"))]
+    lines = [HELP_LINES[k] for k in keys]
+    en = [HELP_EN[k] for k in keys if k in HELP_EN]
     return "\n".join(["用法（@我 + 指令，中英文都行，手机号写完整 10 位）：", *lines,
-                      "· 功能列表：发「功能」/ menu / /m 弹出按钮卡片，点哪个功能就告诉你怎么发\n· 帮助：帮助 / help / /help / /h / ? / 用法", "\n后面加 dry / 试运行 只预览，不修改。"])
+                      "· 功能列表：发「功能」/ menu / /m 弹出按钮卡片，点哪个功能就告诉你怎么发\n· 帮助：帮助 / help / /help / /h / ? / 用法", "\n后面加 dry / 试运行 只预览，不修改。",
+                      "\n—— English ——", "Usage (@ me + a command; Chinese or English both work; write the full 10-digit phone):", *en,
+                      "· Menu: type menu / /m to get a card with buttons and forms\n· Help: help / /h / ?", "\nAdd \"dry\" at the end to preview only; nothing is changed."])
 
 
 HELP = help_text()

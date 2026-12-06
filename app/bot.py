@@ -48,7 +48,7 @@ from .features.multi_delivery import MultiDeliveryService
 from .features.multi_delivery import confirm_card as multi_card, confirm_card_batch as multi_batch_card
 from .features.status import StatusService
 from .features.status import confirm_card as status_card
-from .router import (MULTI, _squash, MAX_QUERY_TARGETS, CHANGE_PHONE, CREATE, CREATE_EXT, FLEET_SWAP, CHANGE_PHONE_CONFIRM, FLEET, FLEET_MULTI, FLEET_REMOVE, GRANT, HELP_CMD, MENU_CMD, MENU_ITEMS, RECALL_MSG, HELP_LINES, MENU_FORMS, OPTIONAL_FIELDS, QUERY, QUERY_ORG, RESET, UNDO, STATUS,
+from .router import (MULTI, _squash, MAX_QUERY_TARGETS, CHANGE_PHONE, CREATE, CREATE_EXT, FLEET_SWAP, CHANGE_PHONE_CONFIRM, FLEET, FLEET_MULTI, FLEET_REMOVE, GRANT, HELP_CMD, MENU_CMD, MENU_ITEMS, RECALL_MSG, HELP_LINES, HELP_EN, MENU_FORMS, OPTIONAL_FIELDS, QUERY, QUERY_ORG, RESET, UNDO, STATUS,
                      UNKNOWN, Route, help_text, route)
 
 log = logging.getLogger(__name__)
@@ -203,7 +203,7 @@ class StaffOpsBot:
 
     def _menu_card(self, ctx: Ctx) -> dict:
         on = self._menu_features(ctx.requester)
-        els = [{"tag": "div", "text": {"tag": "plain_text", "content": "请选择要办的事（点按钮会告诉你怎么发指令）："}}]
+        els = [{"tag": "div", "text": {"tag": "plain_text", "content": "请选择要办的事 · Pick what you need (a button shows how to send the command):"}}]
         for k, (label, _usage) in MENU_ITEMS.items():
             if k in on and (ctx.private or k not in ("grant", "grant_rm")):
                 els.append({"tag": "action", "actions": [{
@@ -211,12 +211,12 @@ class StaffOpsBot:
                     "text": {"tag": "plain_text", "content": label},
                     "value": {"act": "menu_pick", "requester": ctx.requester, "key": k, "private": ctx.private}}]})
         els.append({"tag": "action", "actions": [{
-            "tag": "button", "type": "default", "text": {"tag": "plain_text", "content": "📖 查看全部指令（文字版）"},
+            "tag": "button", "type": "default", "text": {"tag": "plain_text", "content": "📖 查看全部指令 · All commands (text)"},
             "value": {"act": "menu_pick", "requester": ctx.requester, "key": "help", "private": ctx.private}}]})
         els.append({"tag": "note", "elements": [{"tag": "plain_text", "content":
-                    "点按钮只显示用法，不会修改任何数据；真正修改前都会先弹确认卡。发「帮助」或 help、/h 看完整说明。"}]})
+                    "点按钮只显示用法，不会修改任何数据；真正修改前都会先弹确认卡。发「帮助」或 help、/h 看完整说明。\nButtons only show how to use a feature and change nothing; every change asks you to confirm first. Type help or /h for the full guide."}]})
         return {"config": {"wide_screen_mode": True},
-                "header": {"title": {"tag": "plain_text", "content": "DMS 员工运维：功能菜单"}, "template": "blue"},
+                "header": {"title": {"tag": "plain_text", "content": "DMS 员工运维：功能菜单 · DMS Staff Ops: Menu"}, "template": "blue"},
                 "elements": els}
 
     def _on_menu_pick(self, value: dict, clicker: str, chat_id: str, card_msg: str, toast) -> P2CardActionTriggerResponse:
@@ -224,12 +224,12 @@ class StaffOpsBot:
         if key not in MENU_ITEMS and key != "help":
             return toast("error", "未知操作")
         if clicker != value.get("requester"):
-            return toast("error", "这是别人的菜单，请自己发「菜单」。")
+            return toast("error", "这是别人的菜单，请自己发「菜单」。 This is someone else's menu; send \"menu\" yourself.")
         if key == "help":                                   # the full typed-command list, same text as 帮助
             if not self.limiter.allow(clicker):
                 return toast("error", "操作过于频繁，请稍后再试。")
             self._submit(self._pool, self._safe_reply, card_msg, self._help(clicker, bool(value.get("private"))))
-            return toast("info", "完整指令清单已发到对话里。")
+            return toast("info", "完整指令清单已发到对话里。 The full command list was sent to the chat.")
         if key not in ("recall_msg", "reset"):              # reset: anybody may open it; the command itself decides / routes
             fcfg = self._menu_fcfg(key)
             denied = self._access(fcfg, chat_id, clicker, _ACT_KEY.get(key, key))
@@ -242,15 +242,15 @@ class StaffOpsBot:
         label, usage = MENU_ITEMS[key]
         if key == "create_ext":
             self._submit(self._pool, self._send_ext_form, chat_id, card_msg, clicker, bool(value.get("private")))
-            return toast("info", "请在下面的卡片里填写。")
+            return toast("info", "请在下面的卡片里填写。 Please fill in the card below.")
         if key == "create":                        
             self._submit(self._slow_pool, self._send_create_form, chat_id, card_msg, clicker, bool(value.get("private")))
-            return toast("info", "请在下面的卡片里填写。")
+            return toast("info", "请在下面的卡片里填写。 Please fill in the card below.")
         if key in MENU_FORMS:                              # a form to fill in; the typed command stays available
             self._submit(self._pool, self._send_form, chat_id, card_msg, clicker, key, bool(value.get("private")))
-            return toast("info", "请在下面的卡片里填写。")
-        self._submit(self._pool, self._safe_reply, card_msg, f"【{label}】\n{HELP_LINES.get(key, '')}\n\n发给我：@我 + 上面任一写法（< > 里换成真实内容）。常用写法：\n{usage}")
-        return toast("info", "用法已发到对话里。")
+            return toast("info", "请在下面的卡片里填写。 Please fill in the card below.")
+        self._submit(self._pool, self._safe_reply, card_msg, f"【{label}】\n{HELP_LINES.get(key, '')}\n{HELP_EN.get(key, '')}\n\n发给我：@我 + 上面任一写法（< > 里换成真实内容）。常用写法 / Send me: @me + any form above (replace < > with real values). Examples:\n{usage}")
+        return toast("info", "用法已发到对话里。 Usage sent to the chat.")
 
     def _send_form(self, chat_id: str, card_msg: str, requester: str, key: str, private: bool) -> None:
         title, fields, _tpl = MENU_FORMS[key]
@@ -260,21 +260,21 @@ class StaffOpsBot:
             lab = {"tag": "plain_text", "content": label}
             if isinstance(hint, tuple):
                 els.append({"tag": "select_static", "name": name, "required": True,
-                            "placeholder": {"tag": "plain_text", "content": label}, "initial_option": hint[0],
-                            "options": [{"text": {"tag": "plain_text", "content": o}, "value": o} for o in hint]})
+                            "placeholder": {"tag": "plain_text", "content": label}, "initial_option": hint[0][1],
+                            "options": [{"text": {"tag": "plain_text", "content": t}, "value": v} for t, v in hint]})
             else:
                 els.append({"tag": "input", "name": name, "required": name not in opt, "label": lab, "label_position": "top",
                             "placeholder": {"tag": "plain_text", "content": hint or label}, "max_length": 200})
         els.append({"tag": "button", "name": "submit", "action_type": "form_submit", "type": "primary",
-                    "text": {"tag": "plain_text", "content": "提交"},
+                    "text": {"tag": "plain_text", "content": "提交 Submit"},
                     "value": {"act": "menu_form", "requester": requester, "key": key, "private": private}})
         typed = HELP_LINES.get(key, "").split("\n")[0]
         card = {"config": {"wide_screen_mode": True},
                 "header": {"title": {"tag": "plain_text", "content": title}, "template": "blue"},
                 "elements": [{"tag": "form", "name": "f", "elements": els},
                              {"tag": "note", "elements": [{"tag": "plain_text", "content":
-                              "提交后机器人会先核对，需要确认的会再弹确认卡，你确认后才会真正修改。"
-                              + (f"\n熟悉的话也可以直接发指令：{typed.lstrip('· ')}" if typed else "")}]}]}
+                              "提交后机器人会先核对，需要确认的会再弹确认卡，你确认后才会真正修改。\nAfter you submit, the bot checks first; anything that changes data shows a confirm card, and nothing is changed until you confirm."
+                              + (f"\n熟悉的话也可以直接发指令 / Or type the command: {typed.lstrip('· ')}" if typed else "")}]}]}
         try:
             self.lark.send(chat_id, "interactive", card)
         except Exception:  # noqa: BLE001
@@ -308,7 +308,7 @@ class StaffOpsBot:
         vals: dict[str, str] = {}
         for name, label, hint in fields:
             raw = str((form or {}).get(name) or "").strip()[:500]      # the input box limits length only in the client
-            if isinstance(hint, tuple) and raw not in hint:
+            if isinstance(hint, tuple) and raw not in [v for _t, v in hint]:
                 return toast("error", f"请选择「{label}」。")
             if not raw and name not in opt:
                 return toast("error", f"请填写「{label}」。")
@@ -342,7 +342,7 @@ class StaffOpsBot:
 
     def _create_card(self, els: list, note: str) -> dict:
         return {"config": {"wide_screen_mode": True},
-                "header": {"title": {"tag": "plain_text", "content": "创建临时工账号"}, "template": "blue"},
+                "header": {"title": {"tag": "plain_text", "content": "创建临时工账号 · Create temp-worker account"}, "template": "blue"},
                 "elements": [{"tag": "form", "name": "f", "elements": els},
                              {"tag": "note", "elements": [{"tag": "plain_text", "content": note}]}]}
 
@@ -366,26 +366,27 @@ class StaffOpsBot:
             def dept_el(dropdown: bool) -> dict:
                 if dropdown and depts:
                     el = {"tag": "select_static", "name": "dept", "required": True,
-                          "placeholder": {"tag": "plain_text", "content": "部门（点开选择，可输入关键字搜索）"},
+                          "placeholder": {"tag": "plain_text", "content": "部门（点开选择，可输入关键字搜索）· Department (open to pick, type to search)"},
                           "options": [{"text": {"tag": "plain_text", "content": t}, "value": v} for t, v in depts]}
                     if keep.get("dept") in {v for _t, v in depts}:
                         el["initial_option"] = keep["dept"]
                     return el
-                return inp("dept", "部门", "DMS 里的部门名，如 NE Team")
+                return inp("dept", "部门 · Department", "DMS 里的部门名，如 NE Team · department name in DMS, e.g. NE Team")
 
             def build(dropdown: bool) -> dict:
-                els = [inp("org", "组织 / 车队", "车队或站点的名字，如 TAL-AMG（不分大小写）"),
-                       inp("post", "岗位", "这个组织在 DMS 里的岗位，如 DSP Sorter（写一部分也行）"),
+                els = [inp("org", "组织 / 车队 · Organisation / fleet", "车队或站点的名字，如 TAL-AMG（不分大小写）· fleet or site name, e.g. TAL-AMG (case-insensitive)"),
+                       inp("post", "岗位 · Post", "如 DSP Sorter（写一部分也行）· e.g. DSP Sorter (part of the name is fine)"),
                        dept_el(dropdown),
-                       inp("phones", "手机号（多个用空格、逗号隔开，最多 5 个）", "如 7725550001 7725550002"),
-                       inp("email", "接收初始密码的邮箱", "如 name@gmail.com"),
+                       inp("phones", "手机号（多个用空格、逗号隔开，最多 5 个）· Phones (space/comma separated, max 5)", "如 · e.g. 7725550001 7725550002"),
+                       inp("email", "接收初始密码的邮箱 · Email that receives the initial password", "如 · e.g. name@gmail.com"),
                        {"tag": "button", "name": "submit", "action_type": "form_submit", "type": "primary",
-                        "text": {"tag": "plain_text", "content": "提交"},
+                        "text": {"tag": "plain_text", "content": "提交 Submit"},
                         "value": {"act": "create_form", "requester": requester, "private": private}}]
                 note = ((hint + "\n") if hint else "") + "提交后机器人先核对，会弹确认卡，你确认后才会真正创建；创建后不能撤回。" \
-                    + "\n熟悉的话也可以直接发指令：创建 <组织/车队> <岗位> <部门> <手机号…> <邮箱>"
+                    + "\nThe bot checks first and shows a confirm card; nothing is created until you confirm, and it cannot be undone." \
+                    + "\n熟悉的话也可以直接发指令 / Or type: 创建 <组织/车队> <岗位> <部门> <手机号…> <邮箱>"
                 if not dropdown and depts:
-                    note += "\n（部门太多放不进卡片，请直接写部门名。）"
+                    note += "\n（部门太多放不进卡片，请直接写部门名。Too many departments for the card: please type the department name.）"
                 return self._create_card(els, note)
             card = build(True)
             dropdown = bool(depts) and len(json.dumps(card, ensure_ascii=False).encode()) <= self._CARD_TOTAL
@@ -451,15 +452,15 @@ class StaffOpsBot:
             if keep.get(name):
                 el["default_value"] = str(keep[name])[:100]
             return el
-        els = [inp("name", "姓名", "司机的姓名，如 John Smith"), inp("phone", "手机号", "10 位号码，如 7725550001"),
-               inp("email", "邮箱（接收初始密码）", "如 name@gmail.com"),
-               inp("fleet", "车队", "车队名，如 LDJ-M88（不分大小写；写错了会列出相近的）"),
+        els = [inp("name", "姓名 · Name", "司机的姓名，如 John Smith · the driver's name, e.g. John Smith"), inp("phone", "手机号 · Phone", "10 位号码，如 · 10 digits, e.g. 7725550001"),
+               inp("email", "邮箱（接收初始密码）· Email (receives the initial password)", "如 · e.g. name@gmail.com"),
+               inp("fleet", "车队 · Fleet", "车队名，如 LDJ-M88（写错了会列出相近的）· e.g. LDJ-M88 (close names are suggested if it is wrong)"),
                {"tag": "button", "name": "submit", "action_type": "form_submit", "type": "primary",
-                "text": {"tag": "plain_text", "content": "提交"},
+                "text": {"tag": "plain_text", "content": "提交 Submit"},
                 "value": {"act": "ext_form", "requester": requester, "private": private}}]
-        note = ((hint + "\n") if hint else "") + "提交后机器人先核对，再弹确认卡；岗位和多人派送在确认卡上点选，你确认后才会真正创建，创建后不能撤回。"
+        note = ((hint + "\n") if hint else "") + "提交后机器人先核对，再弹确认卡；岗位和多人派送在确认卡上点选，你确认后才会真正创建，创建后不能撤回。\nThe bot checks first, then shows a confirm card where you pick the post and multi-delivery; nothing is created until you confirm, and it cannot be undone."
         card = {"config": {"wide_screen_mode": True},
-                "header": {"title": {"tag": "plain_text", "content": "创建外部员工"}, "template": "blue"},
+                "header": {"title": {"tag": "plain_text", "content": "创建外部员工 · Create external staff"}, "template": "blue"},
                 "elements": [{"tag": "form", "name": "f", "elements": els},
                              {"tag": "note", "elements": [{"tag": "plain_text", "content": note}]}]}
         try:

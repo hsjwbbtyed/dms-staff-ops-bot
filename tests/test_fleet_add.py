@@ -671,7 +671,7 @@ def test_menu_button_opens_a_form_and_the_submit_runs_the_normal_flow(tmp_path):
     assert submit["action_type"] == "form_submit" and submit["value"]["act"] == "menu_form"
     b2, lark2 = _bot(tmp_path, fake, allowed=["ou_1"])
     v = submit["value"]
-    assert b2.on_card(_form_click(v, {"phone": "7725550001", "new": ""})).toast.content == "请填写「新车队」。"
+    assert b2.on_card(_form_click(v, {"phone": "7725550001", "new": ""})).toast.content == "请填写「新车队 · New fleet」。"
     assert b2.on_card(_form_click(v, {"phone": "7725550001", "new": "LDJ-M88"}, who="ou_evil")).toast.content.startswith("只有发起人")
     assert "已提交" in b2.on_card(_form_click(v, {"phone": "7725550001", "new": "LDJ-M88"})).toast.content
     b2._pool.shutdown(wait=True)
@@ -701,7 +701,7 @@ def test_query_form_turns_numbers_into_the_query_command_and_usage_buttons_still
     text = "查 7725550001\n700001"
     assert text in got
     assert text == "查 7725550001\n700001" and ctx.requester == "ou_1" and ctx.private
-    assert b.on_card(_form_click(v, {"id": ""})).toast.content == "请填写「手机号、员工号或车队名称」。"
+    assert b.on_card(_form_click(v, {"id": ""})).toast.content == "请填写「手机号、员工号或车队名称 · Phone, employee ID or fleet name」。"
     # "撤回": the number is optional; create / grant keep the usage text
     b2, lark2 = _bot(tmp_path, FakeFleetDms(), allowed=["ou_1"])
     seen2 = []
@@ -788,7 +788,7 @@ def test_recall_is_listed_in_the_menu_and_help_and_the_dms_undo_still_works(tmp_
     assert "卡片里填写" in b.on_card(_click(btn["value"])).toast.content       # the button opens a number form, not a usage text
     b._pool.shutdown(wait=True)
     form = lark.sent[-1][1]
-    assert form["header"]["title"]["content"] == "撤回机器人发的消息"
+    assert form["header"]["title"]["content"].startswith("撤回机器人发的消息")
     assert [e["name"] for e in form["elements"][0]["elements"] if e["tag"] == "input"] == ["n"]
     assert "撤回消息" in b._help("ou_1") and "撤回：撤回" in b._help("ou_1")
 
@@ -1028,3 +1028,28 @@ def test_recall_menu_button_opens_a_number_form_and_recalls_that_many_above_the_
     b.on_card(_form_click(v, {"n": "3"}, card="om_form"))
     b._pool.shutdown(wait=True)
     assert lark.recalled == ["om_b4", "om_b3", "om_b2"]               # 3 messages ABOVE the card, not the card itself
+
+
+def test_menu_is_bilingual_and_dropdown_values_stay_chinese(tmp_path):
+    from app.router import MENU_FORMS, MENU_ITEMS, help_text
+    for k, (label, _u) in MENU_ITEMS.items():
+        assert "· " in label, k                                   # every button: 中文 · English
+    for k, (title, fields, _t) in MENU_FORMS.items():
+        assert "· " in title, k
+        for _n, lab, hint in fields:
+            assert "· " in lab, (k, lab)
+            if isinstance(hint, tuple):
+                assert all(isinstance(o, tuple) and len(o) == 2 for o in hint)
+    assert "—— English ——" in help_text(None) and "Look up" in help_text(None)
+    assert "加权限" not in help_text(None) and "Add menu access" not in help_text(None)
+    assert "Add menu access" in help_text(None, private=True)
+    fake = FakeFleetDms()
+    b, lark = _bot(tmp_path, fake, allowed=["ou_1"])
+    b._handle(CTX, "@_user_1 菜单")
+    assert "Pick what you need" in str(lark.sent[0][1]) and "All commands" in str(lark.sent[0][1])
+    btn = _menu_btn(lark, "添加")
+    b.on_card(_click(btn["value"]))
+    b._pool.shutdown(wait=True)
+    sel = next(e for e in lark.sent[-1][1]["elements"][0]["elements"] if e["tag"] == "select_static")
+    assert [(o["text"]["content"], o["value"]) for o in sel["options"]] == [("添加 Add", "添加"), ("移除 Remove", "移除")]
+    assert sel["initial_option"] == "添加"
