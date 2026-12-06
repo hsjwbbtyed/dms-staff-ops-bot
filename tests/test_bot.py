@@ -39,9 +39,12 @@ def test_not_found_replies_without_bothering_owner(tmp_path):
 
 
 def test_anomaly_dms_owner(tmp_path):
-    b, lark = bot(tmp_path, FakeDms(records=2))
+    b, lark = bot(tmp_path, FakeDms(update_works=False))
     b._handle(CTX, "@_user_1 离职 7725550001")
-    assert len(lark.owner) == 1 and "需人工处理" in lark.owner[0] and lark.reactions == []
+    b.on_card(NS(event=NS(action=NS(value=lark.sent[0][1]["elements"][1]["actions"][0]["value"]), operator=NS(open_id="ou_1"),
+                          context=NS(open_chat_id="oc_1", open_message_id="cardS"))))
+    b._pool.shutdown(wait=True)
+    assert len(lark.owner) == 1 and "需人工处理" in lark.owner[0]
 
 
 def test_feature_whitelist_is_separate(tmp_path):

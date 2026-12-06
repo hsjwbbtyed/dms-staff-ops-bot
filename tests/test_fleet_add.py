@@ -1196,3 +1196,36 @@ def test_batch_status_respects_the_bot_wide_allowlist(tmp_path):
     b = StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "s3.db")), lark)
     b._handle(CTX, "开除 7725550001, 7725550002")
     assert lark.sent == [] and fake.updates == []
+
+
+def test_other_active_account_with_the_same_phone_is_warned_not_hidden(tmp_path):
+    fake = FakeFleetDms()
+    fake.dups = [("E2", "267609", "0")]                   # a second account of the same person, still 在职
+    b, lark = _status_bot(tmp_path, fake)
+    b._handle(CTX, "离职 496358")
+    (msg_type, card), = lark.sent
+    assert "还有别的账号" in str(card) and "267609" in str(card)
+    value = card["elements"][1]["actions"][0]["value"]
+    b.on_card(_click(value))
+    b._pool.shutdown(wait=True)
+    done = sent_text(lark.sent[-1])
+    assert "已由「在职」改为「离职」" in done and "同一个手机号还有别的账号" in done and "267609" in done
+
+
+def test_phone_with_two_active_accounts_asks_which_and_offers_the_batch(tmp_path):
+    fake = FakeFleetDms()
+    fake.dups = [("E2", "267609", "0")]
+    b, lark = _status_bot(tmp_path, fake)
+    b._handle(CTX, "离职 7725550001")
+    assert lark.sent == []
+    text = " ".join(lark.replies)
+    assert "496358" in text and "267609" in text and "一起改" in text
+
+
+def test_phone_whose_other_account_is_already_left_changes_the_active_one(tmp_path):
+    fake = FakeFleetDms()
+    fake.dups = [("E2", "267609", "1")]
+    b, lark = _status_bot(tmp_path, fake)
+    b._handle(CTX, "离职 7725550001")
+    (msg_type, card), = lark.sent
+    assert msg_type == "interactive" and "496358" in str(card)

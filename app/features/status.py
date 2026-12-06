@@ -30,6 +30,7 @@ class Plan:
     to_status: str
     name: str                    # real name from the detail record
     task_line: str = ""          # card warning about his 派送任务 ("" = none / unknown)
+    others: tuple = ()           # his OTHER accounts with the same phone that are not in the target status (lines of text)
 
 
 MAX_BATCH = 20
@@ -56,6 +57,21 @@ class StatusService:
     def _who(staff: Staff, name: str) -> str:
         return f"员工ID {staff.user_no}（{name or staff.name_masked} · {staff.post_name} · {staff.group_names}）"
 
+    def _others(self, phone: str, uid: str, status: str) -> tuple[str, ...]:
+        """One person can have several accounts with the same phone. The ones other than `uid` that are NOT in the target status
+        are listed so nobody believes the person is done when only one of his accounts was changed. Never raises."""
+        try:
+            return tuple(f"员工ID {s.user_no}（{s.post_name or '-'} · {s.group_names or '-'}）现在是「{STATUS_NAME.get(s.status, s.status)}」"
+                         for s in self.dms.search_external_by_phone(phone)
+                         if s.user_id_str != uid and s.status != status)
+        except Exception:  # noqa: BLE001
+            log.exception("sibling account lookup failed")
+            return ()
+
+    @staticmethod
+    def _others_note(others: tuple) -> str:
+        return ("\n⚠️ 同一个手机号还有别的账号，这次没有处理：" + "；".join(others) + "。需要的话请单独对它们操作。") if others else ""
+
     # ------------------------------------------------------------------ step 1
     def prepare(self, raw_phone: str, status: str, ctx: Ctx, force_dry: bool = False,
                 log_prepared: bool = False, staff: Staff | None = None) -> tuple[Outcome, Plan | None]:
@@ -74,10 +90,18 @@ class StatusService:
             if not found:
                 self.audit.log(event="not_found", **base)
                 return Outcome(NOTFOUND, f"{phone} 不存在，请核对手机号后重发。"), None
-            if len(found) > 1:
-                reason = f"匹配到 {len(found)} 个员工"
-                self.audit.log(event="escalate", detail=reason, **base)
-                return Outcome(ESCALATE, f"{reason}，已转人工处理。", reason), None
+            if len(found) > 1:                    # one person, several accounts with this phone
+                todo = [c for c in found if c.status != status]
+                if not todo:
+                    ids = "、".join(c.user_no for c in found)
+                    self.audit.log(event="noop", detail=f"all {len(found)} accounts already {target}", **base)
+                    return Outcome(NOOP, f"这个手机号下的 {len(found)} 个账号（员工ID {ids}）都已经是「{target}」，无需修改。"), None
+                if len(todo) > 1:
+                    ids = "、".join(c.user_no for c in todo)
+                    self.audit.log(event="ambiguous", detail=f"{len(todo)} accounts to change", **base)
+                    return Outcome(INVALID, f"这个手机号下有 {len(todo)} 个账号都还不是「{target}」（员工ID {ids}）。"
+                                            f"请发员工ID指定，或一起改：{('离职' if status == LEFT else '在职')} {', '.join(c.user_no for c in todo)}"), None
+                found = todo                      # the others are already there: change this one, and say so
             staff = found[0]
             user_no = staff.user_no
             detail = self.dms.get_detail(staff.user_id_str)
@@ -90,11 +114,13 @@ class StatusService:
             base["from_status"] = current
             if current == status:
                 self.audit.log(event="noop", target_user_no=user_no, **base)
-                return Outcome(NOOP, f"{self._who(staff, name)} 已经是「{target}」，无需修改。"), None
+                return Outcome(NOOP, f"{self._who(staff, name)} 已经是「{target}」，无需修改。"
+                               + self._others_note(self._others(phone, staff.user_id_str, status))), None
             if log_prepared:
                 self.audit.log(event="prepared", target_user_no=user_no, **base)
             line = self.tasks.preview("离职", int(detail.get("userId") or 0))[0] if self.tasks and status == LEFT else ""
-            return Outcome(CONFIRM, ""), Plan(staff, phone, current, status, name, line)
+            return Outcome(CONFIRM, ""), Plan(staff, phone, current, status, name, line,
+                                              self._others(phone, staff.user_id_str, status))
         except Exception as e:  # noqa: BLE001
             return self._fail(e, base, user_no), None
 
@@ -176,7 +202,8 @@ class StatusService:
             base["from_status"] = current
             if current == status:
                 self.audit.log(event="noop", target_user_no=user_no, **base)
-                return Outcome(NOOP, f"{who} 已经是「{target}」，无需修改。")
+                return Outcome(NOOP, f"{who} 已经是「{target}」，无需修改。"
+                               + self._others_note(self._others(phone, user_id_str, status)))
             frm = STATUS_NAME.get(current, current)
             if dry:
                 self.audit.log(event="dry_run", target_user_no=user_no, **base)
@@ -208,7 +235,8 @@ class StatusService:
                 self.audit.log(event="verify_failed", target_user_no=user_no, detail=reason, **base)
                 return Outcome(ESCALATE, f"员工ID {user_no} 修改未生效，已转人工处理。", reason)
             self.audit.log(event="ok", target_user_no=user_no, **base)
-            return Outcome(DONE, f"{who} 已由「{frm}」改为「{target}」。")
+            return Outcome(DONE, f"{who} 已由「{frm}」改为「{target}」。"
+                           + self._others_note(self._others(phone, user_id_str, status)))
         except Exception as e:  # noqa: BLE001
             return self._fail(e, base, user_no)
 
@@ -258,6 +286,8 @@ def confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
             f"**在职状态：{frm} → {target}**")
     if plan.task_line:
         body += "\n\n" + plan.task_line
+    if plan.others:
+        body += "\n\n⚠️ **同一个手机号还有别的账号，不会被修改：**\n" + "\n".join(f"· {x}" for x in plan.others)
     tail = "确认后写入 DMS。"
     if dry:
         tail = "**【试运行】点确认只预览，不会写入 DMS。**\n" + tail
@@ -283,6 +313,9 @@ def confirm_card_batch(plan: BatchPlan, ctx: Ctx, dry: bool, nonce: str) -> dict
     tasks = [p.task_line for p in plan.plans if p.task_line]
     if tasks:
         body += "\n\n" + "\n".join(tasks)
+    others = [f"{p.phone} 还有：{x}" for p in plan.plans for x in p.others]
+    if others:
+        body += "\n\n⚠️ **同一个手机号还有别的账号，不会被修改：**\n" + "\n".join(f"· {x}" for x in others)
     if plan.problems:
         body += "\n\n**不会处理的（请核对）：**\n" + "\n".join(f"· {x}" for x in plan.problems)
     tail = "确认后逐个写入 DMS（每人都先备份、存档）；每个人都可以单独发「撤回 <手机号>」改回。"

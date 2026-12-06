@@ -43,7 +43,7 @@ def test_bad_phone_never_hits_dms_and_notfound(tmp_path):
 
 
 def test_escalations(tmp_path):
-    assert svc(tmp_path, FakeDms(records=2))[0].run("7725550001", "1", False, CTX).kind == ESCALATE
+    assert svc(tmp_path, FakeDms(records=2))[0].run("7725550001", "1", False, CTX).kind == INVALID     # two accounts, both active: say which
     f = FakeDms(phone="9999999999")
     assert svc(tmp_path, f)[0].run("7725550001", "1", False, CTX).kind == ESCALATE and f.updates == []
     assert svc(tmp_path, FakeDms(update_works=False))[0].run("7725550001", "1", False, CTX).kind == ESCALATE
