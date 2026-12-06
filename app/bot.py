@@ -153,12 +153,12 @@ class StaffOpsBot:
                 return
             self._seen.add(msg.message_id)
         sender = data.event.sender.sender_id.open_id
-        if msg.chat_type != "group" and self.cfg.owner_open_id and sender.lower() == self.cfg.owner_open_id.lower():
+        if msg.chat_type == "p2p" and self.cfg.owner_open_id and sender.lower() == self.cfg.owner_open_id.lower():
             if msg.chat_id not in self._owner_dms:
                 self.chats.add_owner_dm(msg.chat_id)
             self._owner_dms.add(msg.chat_id)                 # the owner's own DM with the bot (card clicks there carry this chat_id)
         self.sentlog.record_inbound(msg.message_id, sender)
-        self._pool.submit(self._handle, Ctx(sender, msg.chat_id, msg.message_id, private=msg.chat_type != "group",
+        self._pool.submit(self._handle, Ctx(sender, msg.chat_id, msg.message_id, private=msg.chat_type == "p2p",
                                             parent_id=getattr(msg, "parent_id", "") or ""), json.loads(msg.content).get("text", ""))
 
     @staticmethod
@@ -803,7 +803,7 @@ class StaffOpsBot:
         In a DM from someone allowed we say so once, instead of leaving them wondering; groups stay silent."""
         msg, sender = data.event.message, data.event.sender.sender_id.open_id
         log.info("dropping stale message msg=%s age_s=%d", msg.message_id, age_s)
-        if msg.chat_type == "group" or not self._sender_allowed(sender):
+        if msg.chat_type != "p2p" or not self._sender_allowed(sender):
             return
         with self._lock:
             if msg.message_id in self._seen:
@@ -819,12 +819,12 @@ class StaffOpsBot:
         msg, sender = data.event.message, data.event.sender.sender_id.open_id
         if not self._sender_allowed(sender):
             # anyone else gets silence, except an @ to the bot inside a group the bot is in (checked below)
-            if not (msg.chat_type == "group" and self._chat_open(msg.chat_id)) and not self._reset_person(sender) \
-                    and not (msg.chat_type != "group" and self._grant_member(sender)):      # a grant admin may DM the bot (nothing else is theirs)
+            if not (msg.chat_type != "p2p" and self._chat_open(msg.chat_id)) and not self._reset_person(sender) \
+                    and not (msg.chat_type == "p2p" and self._grant_member(sender)):      # a grant admin may DM the bot (nothing else is theirs)
                 log.info("ignoring message from a user who may not use the bot chat_type=%s msg=%s",
                          msg.chat_type, msg.message_id)
                 return False
-        if msg.chat_type != "group":
+        if msg.chat_type == "p2p":
             return True
         me = self.lark.bot_open_id()
         if not me:                                   # cannot tell who is addressed: say nothing rather than guess

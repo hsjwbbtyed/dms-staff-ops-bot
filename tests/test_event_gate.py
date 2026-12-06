@@ -134,3 +134,10 @@ def test_other_peoples_words_are_never_logged(tmp_path, caplog):
     caplog.clear()
     run(tmp_path, event(chat_type="p2p", sender="ou_me", text="查 1121202600"))
     assert "查 112" in caplog.text and "1121202600" not in caplog.text                          # the owner's text, phone masked
+
+
+def test_a_topic_group_is_a_group_not_a_dm(tmp_path):
+    # Lark chat_type is "p2p" / "group" / "topic_group": only p2p is a private chat (the menu hides 加/减菜单权限 and the commands refuse in groups)
+    assert run(tmp_path, event(chat_type="topic_group", mentions=[])) == []              # not @-ing the bot: ignored, like any group
+    out = run(tmp_path, event(chat_type="topic_group", mentions=[BOT], text="@_user_1 菜单"))
+    assert out and "菜单权限" not in out[0] and "Menu assign" not in out[0]
