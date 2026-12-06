@@ -10,7 +10,7 @@ from app.core.audit import Audit
 from app.core.dms import DmsClient, StaticTokenProvider
 from app.core.outcome import CONFIRM, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, Ctx
 from app.features.fleet_add import FleetService
-from app.router import FLEET, GRANT, route
+from app.router import FLEET, FLEET_SWAP, GRANT, route
 from tests.helpers import FakeLark, sent_text, task_endpoints
 
 CTX = Ctx("ou_1", "oc_1", "om_1")
@@ -1053,3 +1053,10 @@ def test_menu_is_bilingual_and_dropdown_values_stay_chinese(tmp_path):
     sel = next(e for e in lark.sent[-1][1]["elements"][0]["elements"] if e["tag"] == "select_static")
     assert [(o["text"]["content"], o["value"]) for o in sel["options"]] == [("添加 Add", "添加"), ("移除 Remove", "移除")]
     assert sel["initial_option"] == "添加"
+
+
+def test_a_bare_zhuan_or_huan_after_the_number_means_change_fleet():
+    for t in ("@_user_1 8457793380 转SWF-DFR", "8457793380 转 SWF-DFR", "8457793380转SWF-DFR", "8457793380 换SWF-DFR"):
+        r = route(t)
+        assert r.feature == FLEET_SWAP and r.phone == "8457793380" and r.words == ("SWF-DFR",), t
+    assert route("8457793380 转人工") is None                       # 转 before Chinese text is not a command

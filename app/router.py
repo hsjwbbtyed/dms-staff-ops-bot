@@ -71,6 +71,8 @@ _RESET_WORD = re.compile(r"重置|重设|重新设置|重新设定|初始化密�
                          r"|\b(?:reset|change|forgot(?:ten)?|forget)[\s_-]*(?:password|pwd|pw)\b|\breset\b|\bresetpwd\b", re.I)
 _CHANGE_PHONE_WORD = re.compile(r"改手机号")
 _SWAP_WORD = re.compile(r"换车队|转车队|调车队|改车队|换到|转到|调到|转入|转去|换去|"
+                        r"(?<=\d)\s*[转换]\s*(?=[A-Za-z])|"          # "8457793380 转SWF-DFR": a bare 转 / 换 right after the number, before a fleet name
+
                         r"\b(?:transfer|switch|move)\b(?:\s+(?:him|her|them|driver))?(?:\s+to)?(?:\s+fleet)?\b", re.I)
 _MULTI_WORD = re.compile(r"多人派送|\bmulti[\s_-]?delivery\b", re.I)
 _MULTI_OFF = re.compile(r"关闭|关掉|停用|禁用|取消|去掉|\b(?:disable|turn\s+off|off|close)\b", re.I)
