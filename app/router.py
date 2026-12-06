@@ -91,6 +91,17 @@ def _job_word(w: str) -> str | None:
     return w.upper() if re.fullmatch(r"gl\d{4,9}|\d{6}", w, re.I) else None
 
 
+def _pull_job(ws: list, phones: tuple) -> tuple[str, list]:
+    """No phone in the message: ONE word that is an employee number (6 digits / GL…) names the driver instead. Returns it and the
+    remaining words. Two of them (or a phone present) = nothing is pulled out."""
+    if phones:
+        return "", ws
+    jobs = list(dict.fromkeys(j for w in ws if (j := _job_word(w))))
+    if len(jobs) != 1:
+        return "", ws
+    return jobs[0], [w for w in ws if not _job_word(w)]
+
+
 def _phone_word(w: str) -> str | None:
     """A whitespace-separated word that is a phone number (10 digits, or 11 with a leading 1 which is dropped): its digits."""
     if not re.fullmatch(r"\+?[\d\-().]{10,16}", w):
@@ -143,7 +154,7 @@ HELP_LINES = {          # the bot lists only the features that are switched on (
              "· 查车队：查车队 / check fleet <名称>（也可写 是否存在 / exists），看这个组织/车队在不在 DMS",
     "fleet": "· 添加岗位：添加 / 新增 / 加入 / add / assign / append <手机号> <组织或车队> <岗位>\n"
              "· 移除岗位：移除 / 移出 / 删除 / 去掉 / remove / delete / del / drop / revoke <手机号> <组织或车队> <岗位>\n"
-             "  顺序不限；一条里可同时添加并移除；换岗位写「把A换成B」/ replace / swap\n"
+             "  顺序不限；一条里可同时添加并移除；换岗位写「把A换成B」/ replace / swap；司机也可以用员工ID（6 位）代替手机号\n"
              "· 多人派送：开通多人派送 / 关闭多人派送 <手机号或工号>（司机；多人时每行写一个，可发「撤回」改回）",
     # shown only in a private chat with an allowed person (help_text(private=True)); never in groups
     "grant": "· 加权限：加权限 / add menu / add permission / grant <手机号或工号…> <菜单名>，给这几个人加菜单权限。菜单名说个大概就行（如 路区集包），机器人会翻遍所有菜单系统自己找，不用写站点、也不用写菜单系统，顺序不限；想给某站点所有单站点临时工一起开，写 加权限 <站点> <菜单名>",
@@ -290,9 +301,11 @@ def _compound(t: str, dry: bool) -> "Route":
         return re.sub(r"[,，、;；]", " ", seg).split()
 
     def keep(words) -> tuple[str, ...]:
-        return tuple(_trim_suffix(w) for w in words if not _phone_word(w) and w not in _FILLER and w.lower() not in _LINK_WORDS)
+        return tuple(_trim_suffix(w) for w in words if not _phone_word(w) and not (job and _job_word(w)) and w not in _FILLER
+                     and w.lower() not in _LINK_WORDS)
 
     phones = tuple(dict.fromkeys(d for w in toks(text) if (d := _phone_word(w))))
+    job, _rest = _pull_job(toks(text), phones)
     found = sorted((m.start(), m.end(), kind) for kind, rx in (("add", _ADD_WORD), ("remove", _REMOVE_WORD),
                                                                 ("replace", _REPLACE_WORD)) for m in rx.finditer(text))
     marks: list[tuple[int, int, str]] = []
@@ -313,13 +326,13 @@ def _compound(t: str, dry: bool) -> "Route":
                 old, new = before, after
         else:                                                  # "X 换成 Y"
             old, new = before, after
-        return Route(FLEET_MULTI, phones[0] if phones else None, dry=dry, phones=phones, words=keep(shared),
+        return Route(FLEET_MULTI, phones[0] if phones else None, dry=dry, phones=phones, words=keep(shared), job=job,
                      ops=(("remove", keep(old)), ("add", keep(new))))
     ops = []
     for i, (s, e, kind) in enumerate(marks):
         end = marks[i + 1][0] if i + 1 < len(marks) else len(text)
         ops.append((kind, keep(toks(text[e:end]))))
-    return Route(FLEET_MULTI, phones[0] if phones else None, dry=dry, phones=phones,
+    return Route(FLEET_MULTI, phones[0] if phones else None, dry=dry, phones=phones, job=job,
                  words=keep(toks(text[:marks[0][0]])), ops=tuple(ops))
 
 
@@ -416,7 +429,8 @@ def route(text: str) -> Route | None:
         ws = re.sub(r"试运行|\bdry\b", " ", t[:sw.start()] + " " + t[sw.end():], flags=re.I)
         ws = re.sub(r"[,，、;；]", " ", ws).split()
         phones = tuple(dict.fromkeys(d for w in ws if (d := _phone_word(w))))
-        return Route(FLEET_SWAP, phones[0] if phones else None, dry=dry, phones=phones,
+        job, ws = _pull_job(ws, phones)
+        return Route(FLEET_SWAP, phones[0] if phones else None, dry=dry, phones=phones, job=job,
                      words=tuple(_trim_suffix(w) for w in ws if not _phone_word(w) and w not in _FILLER
                                  and w.casefold() not in {"到", "去", "为", "成", "to"}))
     if _CREATE_EXT_WORD.search(t):            # always the card: name / phone / mailbox / fleet are typed there, the post is picked
@@ -455,14 +469,16 @@ def route(text: str) -> Route | None:
         ws = re.sub(r"试运行|\bdry\b", " ", t[:rm.start()] + " " + t[rm.end():], flags=re.I)
         ws = re.sub(r"[,，、;；]", " ", ws).split()
         phones = tuple(dict.fromkeys(d for w in ws if (d := _phone_word(w))))
-        return Route(FLEET_REMOVE, phones[0] if phones else None, dry=dry, phones=phones,
+        job, ws = _pull_job(ws, phones)
+        return Route(FLEET_REMOVE, phones[0] if phones else None, dry=dry, phones=phones, job=job,
                      words=tuple(_trim_suffix(w) for w in ws if not _phone_word(w) and w not in _FILLER))
     a = _ADD_WORD.search(t)
     if a:                                         # "添加 <手机号> LDJ-M88 Driver", any order
         ws = re.sub(r"试运行|\bdry\b", " ", t[:a.start()] + " " + t[a.end():], flags=re.I)
         ws = re.sub(r"[,，、;；]", " ", ws).split()
         phones = tuple(dict.fromkeys(d for w in ws if (d := _phone_word(w))))
-        return Route(FLEET, phones[0] if phones else None, dry=dry, phones=phones,
+        job, ws = _pull_job(ws, phones)
+        return Route(FLEET, phones[0] if phones else None, dry=dry, phones=phones, job=job,
                      words=tuple(_trim_suffix(w) for w in ws if not _phone_word(w) and w not in _FILLER))
     reset = bool(_RESET_WORD.search(t))
     left = bool(_LEFT_WORD.search(t))

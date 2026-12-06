@@ -63,7 +63,8 @@ class FakeFleetDms:
                        for g in GROUPS if g["groupName"].casefold() in names and g["groupId"] in self.SUPPLIERS])
         if path.endswith("/externalStaffUserPage/desensitize"):
             recs = [{"userIdStr": "E1", "userNo": "496358", "userName": "***** test", "phoneNumber": "772***0001",
-                     "groupNames": "X", "postName": "Driver", "status": self.status}] if body["phoneNumber"] == self.phone else []
+                     "groupNames": "X", "postName": "Driver", "status": self.status}] if (
+                body["phoneNumber"] == self.phone or body.get("selectUserId") == "496358") else []
             if recs:
                 recs += [{"userIdStr": i, "userNo": n, "userName": "***** dup", "phoneNumber": "772***0001",
                           "groupNames": "Y", "postName": "Driver", "status": st} for i, n, st in self.dups]
@@ -1060,3 +1061,21 @@ def test_a_bare_zhuan_or_huan_after_the_number_means_change_fleet():
         r = route(t)
         assert r.feature == FLEET_SWAP and r.phone == "8457793380" and r.words == ("SWF-DFR",), t
     assert route("8457793380 转人工") is None                       # 转 before Chinese text is not a command
+
+
+def test_add_remove_and_swap_accept_the_employee_id_instead_of_the_phone(tmp_path):
+    for t, feat in (("add 496358 LDJ-M88 driver", FLEET), ("添加 496358 LDJ-M88 driver", FLEET), ("换车队 496358 LDJ-M88", FLEET_SWAP)):
+        r = route("@_user_1 " + t)
+        assert r.feature == feat and r.job == "496358" and r.phone is None and "496358" not in r.words, t
+    assert route("@_user_1 add 7725550001 LDJ-M88 driver").job == ""          # a phone wins; nothing is pulled out
+    fake = FakeFleetDms()
+    b, lark = _bot(tmp_path, fake, allowed=["ou_1"])
+    b._handle(CTX, "@_user_1 add 496358 LDJ-M88 driver")
+    assert not lark.replies, lark.replies
+    (_t, card), = lark.sent                                                   # the usual confirm card, found through the employee number
+    assert "7725550001" in str(card) and fake.updates == []
+    lark.sent.clear()
+    b._handle(CTX, "@_user_1 add 999999 LDJ-M88 driver")                      # not an external employee
+    assert not lark.sent and "员工ID 999999 没查到" in lark.replies[-1]
+    b._handle(CTX, "@_user_1 add GL700509 LDJ-M88 driver")                    # GL…: an internal employee
+    assert not lark.sent and "内部员工的工号" in lark.replies[-1]

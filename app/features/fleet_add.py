@@ -346,6 +346,34 @@ class FleetService:
         mine["postList"].remove(post[0])
         return Plan(staff, group, post[0], post[1], "remove_post", tuple(dtos), phone, remove=True), None
 
+    def phone_for_job(self, job: str, ctx: Ctx) -> tuple[str | None, Outcome | None]:
+        """The driver's phone from his employee number (外部员工 call it 员工ID), read from DMS; the normal phone flow takes over.
+        (None, Outcome) when he cannot be found or is not unique."""
+        base = self._base(ctx, False, phone=job)
+        if job.upper().startswith("GL"):                         # GL… is an internal employee's number
+            self.audit.log(event="not_found", detail="internal employee number", **base)
+            return None, Outcome(NOTFOUND, f"{job} 是内部员工的工号。添加/移除岗位、换车队只适用于外部员工（司机）；"
+                                           "内部员工要开菜单权限请用：加权限 <工号> <菜单名>。")
+        found = self.dms.search_external_by_user_no(job)
+        if not found:
+            self.audit.log(event="not_found", **base)
+            return None, Outcome(NOTFOUND, f"员工ID {job} 没查到（外部员工里没有）。")
+        active = [s for s in found if s.status == ACTIVE]
+        if not active:
+            self.audit.log(event="inactive", detail="all 离职", **base)
+            return None, Outcome(INVALID, f"员工ID {job} 已离职，不能修改。")
+        if len(active) > 1:
+            reason = f"员工ID {job} 匹配到 {len(active)} 个在职外部员工"
+            self.audit.log(event="escalate", detail=reason, **base)
+            return None, Outcome(ESCALATE, f"{reason}，已转人工处理。", reason)
+        detail = self.dms.get_detail(active[0].user_id_str)
+        phone, _err = validate_phone(str(detail.get("phoneNumber") or ""))
+        if not phone:
+            reason = f"员工ID {job} 的手机号读不出来（{detail.get('phoneNumber')!r}）"
+            self.audit.log(event="escalate", detail=reason, **base)
+            return None, Outcome(ESCALATE, f"{reason}，已转人工处理。", reason)
+        return phone, None
+
     def _load_staff(self, raw_phone: str, base: dict) -> tuple[tuple[Staff, dict, str] | None, Outcome | None]:
         phone, err = validate_phone(raw_phone)
         if not phone:

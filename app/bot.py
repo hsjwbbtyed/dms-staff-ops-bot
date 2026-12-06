@@ -931,6 +931,15 @@ class StaffOpsBot:
                 else:
                     self._send_form(ctx.chat_id, ctx.message_id, ctx.requester, key, ctx.private)
                 return
+            if r.feature in (FLEET, FLEET_REMOVE, FLEET_MULTI, FLEET_SWAP) and r.job and not r.phone and not r.phones:
+                try:                                          # "add 502423 AUS02-DOM driver": the employee number names the driver
+                    phone, miss = self.fleet.phone_for_job(r.job, ctx)
+                except Exception as e:  # noqa: BLE001
+                    log.exception("employee-number lookup failed")
+                    return self._deliver(Outcome(ESCALATE, "DMS 调用失败，已转人工处理。", str(e)), ctx, r)
+                if miss:
+                    return self._deliver(miss, ctx, r)
+                r = dataclasses.replace(r, phone=phone, phones=(phone,), job="")
             if r.feature not in (GRANT, CHANGE_PHONE_CONFIRM, UNDO, QUERY_ORG) and not r.phone and not r.job and not r.phones:   # 查车队 has no number at all
                 self.alerts.note(INVALID, r.feature, "没有识别到手机号", _CUR_TEXT.get())
                 return self.lark.reply(ctx.message_id, "没有识别到手机号，请发完整的 10 位号码。" + (
