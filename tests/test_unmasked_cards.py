@@ -10,7 +10,7 @@ from tests.test_menu_grant import _bot as grant_bot
 from tests.test_query import FakeQueryDms
 from tests.test_query import _bot as query_bot
 
-CTX = Ctx("ou_1", "oc_1", "om_1")
+CTX = Ctx("ou_1", "oc_1", "om_1", private=True)
 
 
 def body(lark):

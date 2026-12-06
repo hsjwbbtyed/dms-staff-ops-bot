@@ -12,7 +12,7 @@ from app.features.menu_grant import MenuGrantService
 from app.router import GRANT, route
 from tests.helpers import FakeLark, sent_text
 
-CTX = Ctx("ou_1", "oc_1", "om_1")
+CTX = Ctx("ou_1", "oc_1", "om_1", private=True)       # 加 / 减菜单权限 only works in a private chat
 SYSTEMS = [{"key": 0, "label": "业务系统"}, {"key": 4, "label": "站点PDA"}, {"key": 2, "label": "Hub PDA"}]
 # shaped like getTreeList/4 in the HAR; 集包签入 occurs twice
 TREE = [
@@ -194,7 +194,7 @@ def test_too_many_targets_refused(tmp_path):
 
 
 def _bot(tmp_path, fake, dry=False):
-    cfg = Config(grant=FeatureCfg(True, dry, ["oc_1"], []))
+    cfg = Config(grant=FeatureCfg(True, dry, ["oc_1"], ["ou_1"]))
     lark = FakeLark()
     return StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "b.db")), lark), lark
 
@@ -498,7 +498,7 @@ def test_choice_card_respects_access_and_gone_menus_and_big_lists_stay_text(tmp_
 def test_grant_and_create_menu_buttons_open_forms_that_run_the_normal_commands(tmp_path):
     from types import SimpleNamespace as NS
     fake = FakeMenuDms()
-    cfg = Config(grant=FeatureCfg(True, False, ["oc_1"], []), create=FeatureCfg(True, False, ["oc_1"], []),
+    cfg = Config(grant=FeatureCfg(True, False, ["oc_1"], ["ou_1"]), create=FeatureCfg(True, False, ["oc_1"], []),
                  bot_allowed_open_ids=["ou_1"])
     lark = FakeLark()
     b = StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "f.db")), lark)
@@ -622,3 +622,33 @@ def test_owner_dm_is_remembered_across_restarts_and_found_by_elimination(tmp_pat
     lark2 = FakeLark()
     b2 = StaffOpsBot(cfg, FakeMenuDms().client(), Audit(db), lark2)
     assert "oc_dm" in b2._owner_dms and b2._access(cfg.fleet, "oc_dm", "ou_own", "fleet") is None
+
+
+def test_grant_is_only_for_the_owner_and_grant_allowed_open_ids_not_everyone_in_the_bot_wide_list(tmp_path):
+    fake = FakeMenuDms()
+    ALL = ["ou_1", "ou_boss", "ou_it"]                       # all three are in BOT_ALLOWED_OPEN_IDS
+    def mk(grant_ids):
+        cfg = Config(grant=FeatureCfg(True, False, ["oc_1"], grant_ids), bot_allowed_open_ids=ALL, owner_open_id="ou_boss")
+        lark = FakeLark()
+        return StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / f"g{len(grant_ids)}.db")), lark), lark
+    for who, grant_ids, ok in (("ou_it", ["ou_1"], False), ("ou_1", ["ou_1"], True),
+                               ("ou_it", [], False), ("ou_boss", [], True)):    # an empty list = the owner only
+        b, lark = mk(grant_ids)
+        c = Ctx(who, "oc_1", "om_1", private=True)
+        b._handle(c, "@_user_1 加权限 DFW01 站点PDA 站点签入")
+        b._handle(c, "@_user_1 减权限 7725550001 站点签入")
+        assert bool(lark.sent) == ok, (who, grant_ids, lark.replies)
+        assert ok or all("需要管理员权限" in r for r in lark.replies[-2:])
+        assert ("grant" in b._features_on(who)) == ok and ("grant_rm" in b._features_on(who)) == ok   # the menu button too
+        value = {"act": "grant", "requester": who, "gid": 14, "mid": 16790}
+        assert bool(b._access(b.cfg.grant, "oc_1", who, "grant") is None) == ok                     # the card click goes through the same check
+    assert fake.binds == []
+
+
+def test_grant_and_remove_commands_refuse_a_group_even_for_an_allowed_person(tmp_path):
+    fake = FakeMenuDms()
+    b, lark = _bot(tmp_path, fake)
+    for t in ("@_user_1 加权限 DFW01 站点PDA 站点签入", "@_user_1 减权限 7725550001 站点签入"):
+        b._handle(Ctx("ou_1", "oc_1", "om_1"), t)                       # ou_1 is allowed, but this is a group
+        assert lark.sent == [] and "只能在和机器人的私聊里做" in lark.replies[-1]
+    assert fake.binds == []

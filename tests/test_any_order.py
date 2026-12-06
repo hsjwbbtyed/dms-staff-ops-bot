@@ -45,10 +45,10 @@ def test_a_system_name_with_a_space_can_sit_anywhere():
 
 def test_bot_routes_grant_with_phones_in_any_order_to_the_menu_feature(tmp_path):
     fake = FakeMenuDms()
-    cfg = Config(grant=FeatureCfg(True, True, ["oc_1"], []))
+    cfg = Config(grant=FeatureCfg(True, True, ["oc_1"], ["ou_1"]))
     lark = FakeLark()
     b = StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "a.db")), lark)
-    b._handle(CTX, "@_user_1 站点签入 站点PDA 7725550001 加权限")                            # nothing in the 'usual' order
+    b._handle(Ctx("ou_1", "oc_1", "om_1", private=True), "@_user_1 站点签入 站点PDA 7725550001 加权限")                            # nothing in the 'usual' order
     (kind, card), = lark.sent
     assert kind == "interactive" and "按手机号或工号指定" in card["elements"][0]["text"]["content"]
 

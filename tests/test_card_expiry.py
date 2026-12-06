@@ -12,7 +12,7 @@ from tests.test_menu_grant import FakeMenuDms
 from tests.test_menu_grant import _bot as grant_bot
 from app.core.outcome import Ctx
 
-CTX = Ctx("ou_1", "oc_1", "om_1")
+CTX = Ctx("ou_1", "oc_1", "om_1", private=True)
 
 
 def click(value, card="cardX"):

@@ -249,7 +249,7 @@ def test_jia_quanxian_with_a_menu_system_still_goes_to_the_menu_feature(tmp_path
     fake = FakeFleetDms()
     b, lark = _bot(tmp_path, fake)                     # grant is not whitelisted here -> its own refusal proves routing
     b._handle(CTX, "@_user_1 加权限 站点PDA 站点签入 7725550001")
-    assert lark.sent == [] and "尚未配置允许的群" in lark.replies[-1] and fake.updates == []
+    assert lark.sent == [] and "需要管理员权限" in lark.replies[-1] and fake.updates == []
     assert route("@_user_1 分配角色 7725550001 LDJ-M88 driver").feature == FLEET
     assert route("@_user_1 加岗位 7725550001 LDJ-M88 driver").feature == FLEET
 

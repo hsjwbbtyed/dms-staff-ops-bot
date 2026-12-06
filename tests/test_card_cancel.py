@@ -55,7 +55,7 @@ def test_every_confirm_card_has_confirm_then_cancel(tmp_path, setup):
 
 def __ctx():
     from app.core.outcome import Ctx
-    return Ctx("ou_1", "oc_1", "om_1")
+    return Ctx("ou_1", "oc_1", "om_1", private=True)
 
 
 @pytest.mark.parametrize("setup", SETUPS)

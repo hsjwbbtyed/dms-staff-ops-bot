@@ -196,6 +196,8 @@ class StaffOpsBot:
             on &= (opened - IT_ONLY) | (IT_ONLY if self._it_member(open_id) else set())
             if self._reset_person(open_id):
                 on |= {"reset"} & {k for k, f in (("reset", c.reset),) if f.enabled}
+        if open_id and not self._grant_admin(open_id):             # 加/减菜单权限 buttons only for the owner / GRANT_ALLOWED_OPEN_IDS
+            on -= NEVER_OPEN
         return on | {"recall_msg"}
 
     def _help(self, open_id: str = "", private: bool = False) -> str:
@@ -729,7 +731,18 @@ class StaffOpsBot:
         log.info("learned the owner's private chat by elimination")
         return True
 
+    def _grant_admin(self, open_id: str) -> bool:
+        """菜单权限 (加/减) is stricter than the rest of the bot: the owner, or someone named in GRANT_ALLOWED_OPEN_IDS. Being
+        in BOT_ALLOWED_OPEN_IDS is not enough, and an empty GRANT_ALLOWED_OPEN_IDS means the owner only (fail-closed)."""
+        if not open_id:
+            return False
+        if self.cfg.owner_open_id and open_id.lower() == self.cfg.owner_open_id.lower():
+            return True
+        return open_id in self.cfg.grant.allowed_open_ids
+
     def _access(self, fcfg, chat_id: str, open_id: str, key: str = "") -> str | None:
+        if key in NEVER_OPEN and not self._grant_admin(open_id):
+            return ADMIN_ONLY
         if key == "reset" and not self._sender_allowed(open_id) and self._reset_person(open_id):
             return None                                            # RESET_ALLOWED_EMPLOYEE_NOS: 重置密码 only, anywhere
         if chat_id in self._owner_dms and open_id.lower() == self.cfg.owner_open_id.lower():
@@ -841,6 +854,11 @@ class StaffOpsBot:
                 if r.feature == RESET:                          # not theirs to run, but never a dead end: route it to the owner
                     return self._forward_reset(ctx, text, denied)
                 return self.lark.reply(ctx.message_id, denied)
+            if r.feature == GRANT and not ctx.private:          # 加 / 减菜单权限: DM only, whoever is allowed
+                self.audit.log(feature=r.feature, event="denied", requester=ctx.requester, chat_id=ctx.chat_id,
+                               message_id=ctx.message_id, detail="grant in a group")
+                return self.lark.reply(ctx.message_id, "加 / 减菜单权限只能在和机器人的私聊里做，请私聊我。 "
+                                                       "Menu assign (add / remove) is only available in a private chat with the bot.")
             if r.feature == CREATE_EXT:                         # the card is the only way in: name / phone / mailbox / fleet typed, post picked
                 self.lark.react(ctx.message_id)
                 return self._send_ext_form(ctx.chat_id, ctx.message_id, ctx.requester, ctx.private)

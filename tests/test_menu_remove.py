@@ -89,7 +89,7 @@ def test_remove_refuses_to_write_when_the_current_list_is_not_understood(tmp_pat
 
 
 def _bot(tmp_path, fake, allowed=()):
-    cfg = Config(grant=FeatureCfg(True, False, ["oc_1"], []), fleet=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=list(allowed))
+    cfg = Config(grant=FeatureCfg(True, False, ["oc_1"], ["ou_1"]), fleet=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=list(allowed))
     lark = FakeLark()
     return StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "b.db")), lark), lark
 
