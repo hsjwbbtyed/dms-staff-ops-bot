@@ -96,7 +96,7 @@ def test_external_driver_card_shows_organisations_and_posts(tmp_path):
     out, card = svc(tmp_path, FakeQueryDms()).run("7725550001", CTX)
     t = text_of(card)
     assert out.kind == DONE and card["header"]["template"] == "blue" and all(e["tag"] != "action" for e in card["elements"])
-    assert "外部员工（司机）" in t and "工号**：496358" in t and "状态**：在职" in t
+    assert "外部员工（司机）" in t and "员工ID**：496358" in t and "状态**：在职" in t
     assert "reset test" in t and "手机**：7725550001" in t and "*****" not in t and "772***" not in t        # nothing masked
     assert "· 车队 LDJ-M88：Driver、DSP Driver Lead" in t and "菜单权限" not in t     # drivers have no menu section
 
@@ -128,7 +128,7 @@ def test_menu_read_failure_does_not_hide_the_rest(tmp_path):
 def test_fuzzy_neighbour_with_another_phone_is_not_shown(tmp_path):
     out, card = svc(tmp_path, FakeQueryDms(unknown_phone_in_detail=True)).run("7725550001", CTX)
     t = text_of(card)
-    assert "工号**：496358" in t and "2009" not in t and "查到 1 人" in out.text
+    assert "员工ID**：496358" in t and "2009" not in t and "查到 1 人" in out.text
 
 
 def test_not_found_invalid_and_dms_errors(tmp_path):

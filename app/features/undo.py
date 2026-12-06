@@ -102,7 +102,7 @@ class UndoService:
             now_state = state_of(detail)
             drift = not same_state(now_state, head.after)
             name, real_phone, no = detail.get("userName") or "", detail.get("phoneNumber") or phone, detail.get("userNo", "")
-            body = (f"**员工**：{name}（工号 {no}，外部员工）\n**手机**：{real_phone}\n\n"
+            body = (f"**员工**：{name}（员工ID {no}，外部员工）\n**手机**：{real_phone}\n\n"
                     f"**要撤回的操作**（{head.when}）：{head.label}\n\n"
                     f"**撤回后恢复为：**\n{self._render(head.before)}\n\n**现在是：**\n{self._render(now_state)}")
             if len(steps) > 1:
@@ -145,18 +145,18 @@ class UndoService:
             user_no = str(detail.get("userNo", ""))
             if self._dry(entry.feature):
                 self.audit.log(event="dry_run", target_user_no=user_no, detail=f"undo step {entry.id}: {entry.label}"[:200], **base)
-                return Outcome(DRY, f"[试运行] 工号 {user_no} 将撤回：{entry.label}，未写入 DMS。")
+                return Outcome(DRY, f"[试运行] 员工ID {user_no} 将撤回：{entry.label}，未写入 DMS。")
             self.audit.log(event="attempt", target_user_no=user_no, detail=f"undo step {entry.id}: {entry.label}"[:200], **base)
             self.dms.update_external_state(detail, entry.before["status"], list(entry.before["dtos"]), entry.before.get("multi"))
             after = self.dms.get_detail(uid)
             if not same_state(state_of(after), entry.before):
                 reason = "撤回后员工详情与撤回前的快照不符"
                 self.audit.log(event="verify_failed", target_user_no=user_no, detail=reason, **base)
-                return Outcome(ESCALATE, f"工号 {user_no} 撤回未完全生效，已转人工处理。", reason)
+                return Outcome(ESCALATE, f"员工ID {user_no} 撤回未完全生效，已转人工处理。", reason)
             self.store.undone(entry.id)
             self.audit.log(event="ok", target_user_no=user_no, detail=f"undone step {entry.id}", **base)
             more = len(self.store.steps(uid, 1))
-            return Outcome(DONE, f"工号 {user_no}（{detail.get('userName') or ''}）已撤回：{entry.label}。\n\n"
+            return Outcome(DONE, f"员工ID {user_no}（{detail.get('userName') or ''}）已撤回：{entry.label}。\n\n"
                                  f"该员工目前：\n{self._render(state_of(after))}"
                                  + ("\n\n还可以再发一次「撤回」往前一步。" if more else ""))
         except DmsAuthError as e:

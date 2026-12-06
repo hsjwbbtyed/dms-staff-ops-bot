@@ -53,7 +53,7 @@ class MultiDeliveryService:
 
     @staticmethod
     def _who(staff: Staff, name: str) -> str:
-        return f"工号 {staff.user_no}（{name or staff.name_masked} · {staff.post_name} · {staff.group_names}）"
+        return f"员工ID {staff.user_no}（{name or staff.name_masked} · {staff.post_name} · {staff.group_names}）"
 
     def prepare(self, raw_phone: str, to: str, ctx: Ctx, force_dry: bool = False,
                 job: str = "") -> tuple[Outcome, Plan | None]:
@@ -81,7 +81,7 @@ class MultiDeliveryService:
                 found = self.dms.search_external_by_phone(phone)
             if not found:
                 self.audit.log(event="not_found", **base)
-                what = f"工号 {job}" if by_job else phone
+                what = f"员工ID {job}" if by_job else phone
                 return Outcome(NOTFOUND, f"{what} 不存在（外部员工）。多人派送只适用于外部员工（司机），请核对{'工号' if by_job else '手机号'}。"), None
             active = [s for s in found if s.status == ACTIVE]
             if not active:
@@ -178,7 +178,7 @@ class MultiDeliveryService:
         try:
             detail = self.dms.get_detail(user_id_str)
             user_no = str(detail.get("userNo", ""))
-            who = f"工号 {user_no}（{detail.get('userName') or ''}）"
+            who = f"员工ID {user_no}（{detail.get('userName') or ''}）"
             if not same_phone(detail.get("phoneNumber", ""), phone):
                 reason = "详情中的手机号与确认时不一致"
                 self.audit.log(event="escalate", target_user_no=user_no, detail=reason, **base)
@@ -203,7 +203,7 @@ class MultiDeliveryService:
             if _on(after) != to:
                 reason = f"保存后多人派送仍为 {_on(after)}，与预期 {to} 不符"
                 self.audit.log(event="verify_failed", target_user_no=user_no, detail=reason, **base)
-                return Outcome(ESCALATE, f"工号 {user_no} 修改未生效，已转人工处理。", reason)
+                return Outcome(ESCALATE, f"员工ID {user_no} 修改未生效，已转人工处理。", reason)
             self.audit.log(event="ok", target_user_no=user_no, **base)
             return Outcome(DONE, f"{who} 已{NAME[to]}多人派送。")
         except Exception as e:  # noqa: BLE001
@@ -230,7 +230,7 @@ class MultiDeliveryService:
 
 def confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
     s, act = plan.staff, NAME[plan.to]
-    body = (f"**员工**：{plan.name or s.name_masked}（工号 {s.user_no}，外部员工）\n**手机**：{plan.phone}\n"
+    body = (f"**员工**：{plan.name or s.name_masked}（员工ID {s.user_no}，外部员工）\n**手机**：{plan.phone}\n"
             f"**站点/组织**：{s.group_names or '-'}\n**岗位**：{s.post_name or '-'}\n\n**多人派送：{'未开通 → 开通' if plan.to == '1' else '已开通 → 关闭'}**")
     tail = "确认后写入 DMS；改错了可以发「撤回」。"
     if dry:
@@ -248,7 +248,7 @@ def confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
 
 def confirm_card_batch(plan: BatchPlan, ctx: Ctx, dry: bool, nonce: str) -> dict:
     act = NAME[plan.to]
-    people = "\n".join(f"· 工号 {p.staff.user_no}（{p.name or p.staff.name_masked} · {p.staff.post_name or '-'} · {p.staff.group_names or '-'}）"
+    people = "\n".join(f"· 员工ID {p.staff.user_no}（{p.name or p.staff.name_masked} · {p.staff.post_name or '-'} · {p.staff.group_names or '-'}）"
                        f"：{'未开通 → 开通' if plan.to == '1' else '已开通 → 关闭'}" for p in plan.plans)
     body = f"**{act}多人派送，共 {len(plan.plans)} 人：**\n{people}"
     if plan.problems:

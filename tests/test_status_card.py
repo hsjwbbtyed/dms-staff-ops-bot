@@ -25,7 +25,7 @@ def test_card_shows_real_name_phone_and_the_change_and_has_cancel(tmp_path):
     card = card_of(lark)
     t = card["elements"][0]["text"]["content"]
     assert card["header"]["title"]["content"] == "改为离职" and card["header"]["template"] == "red"
-    assert "A B（工号 1" in t and "**手机**：7725550001" in t and "在职 → 离职" in t and "***" not in t.replace("**", "")
+    assert "A B（员工ID 1" in t and "**手机**：7725550001" in t and "在职 → 离职" in t and "***" not in t.replace("**", "")
     actions = card["elements"][1]["actions"]
     assert [a["text"]["content"] for a in actions] == ["确认改为离职", "取消"]
     assert isinstance(actions[0]["value"]["ts"], int) and actions[1]["value"]["of"] == "status"

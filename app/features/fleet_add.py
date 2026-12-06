@@ -162,7 +162,7 @@ class FleetService:
             n_tasks, n_way = self.tasks.save(FEATURE, ctx.requester, detail, what)
         except Exception as e:  # noqa: BLE001 - TaskBackupError or anything else
             self.audit.log(event="task_backup_failed", target_user_no=str(detail.get("userNo", "")), detail=repr(e)[:200], **base)
-            return Outcome(ESCALATE, f"工号 {detail.get('userNo', '')} 名下的任务没能先备份，所以没有做任何修改。请稍后重试，仍不行请找 IT。",
+            return Outcome(ESCALATE, f"员工ID {detail.get('userNo', '')} 名下的任务没能先备份，所以没有做任何修改。请稍后重试，仍不行请找 IT。",
                            f"task backup failed: {e!r}"[:300])
         self.audit.log(event="task_backup", target_user_no=str(detail.get("userNo", "")),
                        detail=f"tasks={n_tasks} waybills={n_way}", **base)
@@ -313,7 +313,7 @@ class FleetService:
               ) -> tuple[Plan | None, Outcome | None]:
         dtos = _dtos(detail)
         mine = next((d for d in dtos if int(d["groupId"]) == group.group_id), None)
-        who = f"工号 {staff.user_no}（{staff.name or staff.name_masked}）"
+        who = f"员工ID {staff.user_no}（{staff.name or staff.name_masked}）"
         if mine is not None:
             if post[0] in mine["postList"]:
                 return None, Outcome(NOOP, f"{who} 在 {group.name} 里已经有岗位「{post[1]}」，无需修改。")
@@ -335,7 +335,7 @@ class FleetService:
                      ) -> tuple[Plan | None, Outcome | None]:
         dtos = _dtos(detail)
         mine = next((d for d in dtos if int(d["groupId"]) == group.group_id), None)
-        who = f"工号 {staff.user_no}（{staff.name or staff.name_masked}）"
+        who = f"员工ID {staff.user_no}（{staff.name or staff.name_masked}）"
         if mine is None:
             return None, Outcome(NOOP, f"{who} 不在 {group.name} 里，无需移除。")
         if post[0] not in mine["postList"]:
@@ -363,7 +363,7 @@ class FleetService:
                 internal = []
             if internal:
                 self.audit.log(event="internal_only", detail=f"{len(internal)} internal match(es)", **base)
-                rows = "\n".join(f"· 工号 {x.user_no} {x.name_masked}　{STATUS_NAME.get(x.status, x.status)}　"
+                rows = "\n".join(f"· 员工ID {x.user_no} {x.name_masked}　{STATUS_NAME.get(x.status, x.status)}　"
                                  f"组织 {x.group_names or '-'}　岗位 {x.post_name or '-'}" for x in internal[:3])
                 return None, Outcome(INVALID, f"{phone} 在外部员工里没有，但在**内部员工**里查到了：\n{rows}\n"
                                               "添加/移除岗位、换车队目前只支持外部员工（司机），机器人不能改内部员工的组织和岗位，"
@@ -409,7 +409,7 @@ class FleetService:
         staff = replace(staff, name=detail.get("userName") or "", phone=detail.get("phoneNumber") or phone)
         if str(detail.get("status", "")) != ACTIVE:
             self.audit.log(event="inactive", target_user_no=staff.user_no, **base)
-            return None, Outcome(INVALID, f"工号 {staff.user_no} 已离职，不能修改。")
+            return None, Outcome(INVALID, f"员工ID {staff.user_no} 已离职，不能修改。")
         return (staff, detail, phone), None
 
     # ------------------------------------------------------------------ step 1
@@ -431,7 +431,7 @@ class FleetService:
                 if bad:
                     return bad, None
                 staff, detail, phone = loaded
-                who = f"工号 {staff.user_no}（{staff.name or staff.name_masked}）"
+                who = f"员工ID {staff.user_no}（{staff.name or staff.name_masked}）"
                 mine = next((d for d in _dtos(detail) if int(d["groupId"]) == group.group_id), None)
                 if mine is None:
                     self.audit.log(event="noop", target_user_no=staff.user_no, detail=f"{group.name} not a member", **base)
@@ -483,7 +483,7 @@ class FleetService:
         that would leave it in a state we have not seen DMS accept (no posts left, a second 车队)."""
         dtos = _dtos(detail)
         mine = next((d for d in dtos if int(d["groupId"]) == group.group_id), None)
-        who = f"工号 {staff.user_no}（{staff.name or staff.name_masked}）"
+        who = f"员工ID {staff.user_no}（{staff.name or staff.name_masked}）"
         clash = {p for p, _ in adds} & {p for p, _ in removes}
         if clash:
             names = "、".join(n for p, n in adds if p in clash)
@@ -565,7 +565,7 @@ class FleetService:
             if bad:
                 return bad, None
             staff, detail, phone = loaded
-            who = f"工号 {staff.user_no}（{staff.name or staff.name_masked}）"
+            who = f"员工ID {staff.user_no}（{staff.name or staff.name_masked}）"
             mine = next((d for d in _dtos(detail) if int(d["groupId"]) == group.group_id), None)
             if mine is None and any(k == "remove" for k, _ in ops):
                 return Outcome(INVALID, f"{who} 不在 {group.name} 里，没有岗位可以移除。"), None
@@ -606,7 +606,7 @@ class FleetService:
             if not same_phone(detail.get("phoneNumber", ""), phone) or str(detail.get("status", "")) != ACTIVE:
                 self.audit.log(event="escalate", target_user_no=user_no, detail="detail changed since card", **base)
                 return Outcome(ESCALATE, "员工信息与确认时不一致（手机号或在职状态变了），已转人工处理。",
-                               f"工号 {user_no}：确认后员工详情的手机号或状态变化")
+                               f"员工ID {user_no}：确认后员工详情的手机号或状态变化")
             staff = Staff("external", user_id_str, user_no, detail.get("userName") or "", "", "", "", str(detail.get("status", "")))
             plan, bad = self._apply_ops(detail, staff, group, [(p, names[p]) for p in add_ids],
                                         [(p, names[p]) for p in rm_ids], phone)
@@ -617,7 +617,7 @@ class FleetService:
             what = f"{group.name} +{[n for _, n in plan.adds]} -{[n for _, n in plan.removes]}"
             if dry:
                 self.audit.log(event="dry_run", target_user_no=user_no, detail=what, **base)
-                return Outcome(DRY, f"[试运行] 工号 {user_no} 将在 {group.name} 里{_describe_multi(plan)}，未写入 DMS。")
+                return Outcome(DRY, f"[试运行] 员工ID {user_no} 将在 {group.name} 里{_describe_multi(plan)}，未写入 DMS。")
             bad = self._backup_tasks(ctx, user_id_str, detail, what, plan.dtos, base)
             if bad:
                 return bad
@@ -629,10 +629,10 @@ class FleetService:
             if not (mine and {p for p, _ in plan.adds} <= got and not ({p for p, _ in plan.removes} & got)):
                 reason = "保存后员工详情里的岗位与预期不符"
                 self.audit.log(event="verify_failed", target_user_no=user_no, detail=reason, **base)
-                return Outcome(ESCALATE, f"工号 {user_no} 修改未生效，已转人工处理。", reason)
+                return Outcome(ESCALATE, f"员工ID {user_no} 修改未生效，已转人工处理。", reason)
             self.audit.log(event="ok", target_user_no=user_no, detail=what, **base)
             skipped = f"\n（{'；'.join(plan.notes)}）" if plan.notes else ""
-            return Outcome(DONE, f"工号 {user_no}（{plan.staff.name or plan.staff.name_masked}）已在 {group.name} 里{_describe_multi(plan)}。"
+            return Outcome(DONE, f"员工ID {user_no}（{plan.staff.name or plan.staff.name_masked}）已在 {group.name} 里{_describe_multi(plan)}。"
                                  f"{skipped}\n\n该员工目前的组织/岗位：\n{self._current(after)}")
         except DmsAuthError as e:
             return self._auth(e, base)
@@ -650,7 +650,7 @@ class FleetService:
     # ------------------------------------------------------------------ 换车队: old 车队 -> new 车队, same posts
     def _swap_plan(self, detail: dict, staff: Staff, new: Group, old: Group, phone: str
                    ) -> tuple["SwapPlan | None", Outcome | None]:
-        who = f"工号 {staff.user_no}（{staff.name or staff.name_masked}）"
+        who = f"员工ID {staff.user_no}（{staff.name or staff.name_masked}）"
         dtos = _dtos(detail)
         mine_old = next((d for d in dtos if int(d["groupId"]) == old.group_id), None)
         if mine_old is None or not mine_old["postList"]:
@@ -727,7 +727,7 @@ class FleetService:
             if bad:
                 return bad, None
             staff, detail, phone = loaded
-            who = f"工号 {staff.user_no}（{staff.name or staff.name_masked}）"
+            who = f"员工ID {staff.user_no}（{staff.name or staff.name_masked}）"
             by_id = {g.group_id: g for g in groups}
             holds = [by_id[int(d["groupId"])] for d in _dtos(detail)
                      if int(d["groupId"]) in by_id and by_id[int(d["groupId"])].type == 2]
@@ -785,7 +785,7 @@ class FleetService:
             if not same_phone(detail.get("phoneNumber", ""), phone) or str(detail.get("status", "")) != ACTIVE:
                 self.audit.log(event="escalate", target_user_no=user_no, detail="detail changed since card", **base)
                 return Outcome(ESCALATE, "员工信息与确认时不一致（手机号或在职状态变了），已转人工处理。",
-                               f"工号 {user_no}：确认后员工详情的手机号或状态变化")
+                               f"员工ID {user_no}：确认后员工详情的手机号或状态变化")
             staff = Staff("external", user_id_str, user_no, detail.get("userName") or "", "", "", "", str(detail.get("status", "")))
             plan, bad = self._swap_plan(detail, staff, new, old, phone)
             if bad:
@@ -797,7 +797,7 @@ class FleetService:
             what = f"swap {old.name}->{new.name} posts={[n for _, n in plan.posts]}"
             if dry:
                 self.audit.log(event="dry_run", target_user_no=user_no, detail=what, **base)
-                return Outcome(DRY, f"[试运行] 工号 {user_no} 将从 {old.name} 换到 {new.name}，岗位不变，未写入 DMS。")
+                return Outcome(DRY, f"[试运行] 员工ID {user_no} 将从 {old.name} 换到 {new.name}，岗位不变，未写入 DMS。")
             bad = self._backup_tasks(ctx, user_id_str, detail, what, plan.dtos, base)
             if bad:
                 return bad
@@ -808,9 +808,9 @@ class FleetService:
             if not ({p for p, _ in plan.posts} <= vos.get(new_gid, set()) and old_gid not in vos):
                 reason = "保存后员工详情里的车队/岗位与预期不符"
                 self.audit.log(event="verify_failed", target_user_no=user_no, detail=reason, **base)
-                return Outcome(ESCALATE, f"工号 {user_no} 换车队未生效，已转人工处理。", reason)
+                return Outcome(ESCALATE, f"员工ID {user_no} 换车队未生效，已转人工处理。", reason)
             self.audit.log(event="ok", target_user_no=user_no, detail=what, **base)
-            return Outcome(DONE, f"工号 {user_no}（{plan.staff.name or plan.staff.name_masked}）已从 {old.name} 换到 {new.name}，"
+            return Outcome(DONE, f"员工ID {user_no}（{plan.staff.name or plan.staff.name_masked}）已从 {old.name} 换到 {new.name}，"
                                  f"岗位不变（{'、'.join(n for _, n in plan.posts)}）。\n\n该员工目前的组织/岗位：\n{self._current(after)}")
         except DmsAuthError as e:
             return self._auth(e, base)
@@ -873,7 +873,7 @@ class FleetService:
             if not same_phone(detail.get("phoneNumber", ""), phone) or str(detail.get("status", "")) != ACTIVE:
                 self.audit.log(event="escalate", target_user_no=user_no, detail="detail changed since card", **base)
                 return Outcome(ESCALATE, "员工信息与确认时不一致（手机号或在职状态变了），已转人工处理。",
-                               f"工号 {user_no}：确认后员工详情的手机号或状态变化")
+                               f"员工ID {user_no}：确认后员工详情的手机号或状态变化")
             staff = Staff("external", user_id_str, user_no, detail.get("userName") or "", "", "", "",
                           str(detail.get("status", "")))
             plan, bad = (self._plan_remove if remove else self._plan)(detail, staff, group, post, phone)
@@ -888,7 +888,7 @@ class FleetService:
             what = f"{group.name}/{post[1]} {plan.kind}" + (f" drop={[c[1] for c in plan.drop]}" if plan.drop else "")
             if dry:
                 self.audit.log(event="dry_run", target_user_no=user_no, detail=what, **base)
-                return Outcome(DRY, f"[试运行] 工号 {user_no} 将{_describe(plan)}，未写入 DMS。")
+                return Outcome(DRY, f"[试运行] 员工ID {user_no} 将{_describe(plan)}，未写入 DMS。")
             bad = self._backup_tasks(ctx, user_id_str, detail, what, plan.dtos, base)
             if bad:
                 return bad
@@ -904,9 +904,9 @@ class FleetService:
             if not ok:
                 reason = "保存后员工详情里的组织/岗位与预期不符"
                 self.audit.log(event="verify_failed", target_user_no=user_no, detail=reason, **base)
-                return Outcome(ESCALATE, f"工号 {user_no} 修改未生效，已转人工处理。", reason)
+                return Outcome(ESCALATE, f"员工ID {user_no} 修改未生效，已转人工处理。", reason)
             self.audit.log(event="ok", target_user_no=user_no, detail=what, **base)
-            return Outcome(DONE, f"工号 {user_no}（{plan.staff.name or plan.staff.name_masked}）已{_describe(plan, done=True)}。\n\n"
+            return Outcome(DONE, f"员工ID {user_no}（{plan.staff.name or plan.staff.name_masked}）已{_describe(plan, done=True)}。\n\n"
                                  f"该员工目前的组织/岗位：\n{self._current(after)}")
         except DmsAuthError as e:
             return self._auth(e, base)
@@ -937,7 +937,7 @@ def _describe(plan: Plan, done: bool = False) -> str:
 
 def _confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
     s = plan.staff
-    body = (f"**员工**：{s.name or s.name_masked}（工号 {s.user_no}，外部员工）\n**手机**：{s.phone or plan.phone}\n"
+    body = (f"**员工**：{s.name or s.name_masked}（员工ID {s.user_no}，外部员工）\n**手机**：{s.phone or plan.phone}\n"
             f"**现有组织**：{s.group_names or '-'}\n**现有岗位**：{s.post_name or '-'}\n\n"
             f"**将{_describe(plan)}**")
     if plan.task_line:
@@ -962,7 +962,7 @@ def _confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
 
 def _choice_card(plan: RemoveChoice, ctx: Ctx, dry: bool, nonce: str) -> dict:
     s, now = plan.staff, int(time.time())
-    body = (f"**员工**：{s.name or s.name_masked}（工号 {s.user_no}，外部员工）\n**手机**：{s.phone or plan.phone}\n"
+    body = (f"**员工**：{s.name or s.name_masked}（员工ID {s.user_no}，外部员工）\n**手机**：{s.phone or plan.phone}\n"
             f"**{KIND.get(plan.group.type, '组织')} {plan.group.name}** 里有多个含「{plan.text}」的岗位，请选择要移除哪一个：")
     if dry:
         body += "\n**【试运行】点按钮只预览，不会写入 DMS。**"
@@ -980,7 +980,7 @@ def _choice_card(plan: RemoveChoice, ctx: Ctx, dry: bool, nonce: str) -> dict:
 def _transfer_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
     s = plan.staff
     held = "\n".join(f"· {n}（供应商 {sp}）" for _, n, sp in plan.drop)
-    body = (f"**员工**：{s.name or s.name_masked}（工号 {s.user_no}，外部员工）\n**手机**：{s.phone or plan.phone}\n"
+    body = (f"**员工**：{s.name or s.name_masked}（员工ID {s.user_no}，外部员工）\n**手机**：{s.phone or plan.phone}\n"
             f"**现有组织**：{s.group_names or '-'}\n\n"
             f"他现在挂在其他供应商的车队：\n{held}\n"
             f"和目标 **{plan.group.name}**（供应商 {plan.new_supplier}）不是同一供应商，DMS 不允许一个人跨供应商，**不能直接追加**。\n\n"
@@ -1007,7 +1007,7 @@ def _swap_card(plan: SwapPlan, ctx: Ctx, dry: bool, nonce: str) -> dict:
     s = plan.staff
     sup = (f"（供应商 {plan.old_supplier or '-'} → {plan.new_supplier or '-'}）"
            if plan.old_supplier or plan.new_supplier else "")
-    body = (f"**员工**：{s.name or s.name_masked}（工号 {s.user_no}，外部员工）\n**手机**：{s.phone or plan.phone}\n"
+    body = (f"**员工**：{s.name or s.name_masked}（员工ID {s.user_no}，外部员工）\n**手机**：{s.phone or plan.phone}\n"
             f"**现有组织**：{s.group_names or '-'}\n\n"
             f"**将换车队**：{plan.old_group.name} → **{plan.new_group.name}**{sup}\n"
             f"**岗位保持不变**：{'、'.join(n for _, n in plan.posts)}\n\n"
@@ -1041,7 +1041,7 @@ def confirm_card(plan: "Plan | RemoveChoice | SwapPlan", ctx: Ctx, dry: bool, no
 
 def _confirm_card_multi(plan: MultiPlan, ctx: Ctx, dry: bool, nonce: str) -> dict:
     s = plan.staff
-    lines = [f"**员工**：{s.name or s.name_masked}（工号 {s.user_no}，外部员工）", f"**手机**：{s.phone or plan.phone}",
+    lines = [f"**员工**：{s.name or s.name_masked}（员工ID {s.user_no}，外部员工）", f"**手机**：{s.phone or plan.phone}",
              f"**现有组织**：{s.group_names or '-'}", f"**现有岗位**：{s.post_name or '-'}", "",
              f"**组织**：{KIND.get(plan.group.type, '组织')} {plan.group.name}"]
     if plan.adds:

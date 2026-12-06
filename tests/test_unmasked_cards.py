@@ -32,7 +32,7 @@ def test_fleet_cards_add_and_remove_show_real_name_and_full_phone(tmp_path):
         b, lark = fleet_bot(tmp_path, FakeFleetDms(groups=groups))
         b._handle(CTX, text)
         t = body(lark)
-        assert "reset test（工号 496358" in t and "**手机**：7725550001" in t and "*****" not in t and "772***" not in t
+        assert "reset test（员工ID 496358" in t and "**手机**：7725550001" in t and "*****" not in t and "772***" not in t
 
 
 def test_grant_card_lists_real_names_and_phones_in_site_mode(tmp_path):

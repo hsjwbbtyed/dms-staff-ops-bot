@@ -44,7 +44,7 @@ class StatusService:
 
     @staticmethod
     def _who(staff: Staff, name: str) -> str:
-        return f"工号 {staff.user_no}（{name or staff.name_masked} · {staff.post_name} · {staff.group_names}）"
+        return f"员工ID {staff.user_no}（{name or staff.name_masked} · {staff.post_name} · {staff.group_names}）"
 
     # ------------------------------------------------------------------ step 1
     def prepare(self, raw_phone: str, status: str, ctx: Ctx, force_dry: bool = False,
@@ -137,7 +137,7 @@ class StatusService:
             if after != status:
                 reason = f"保存后状态仍为 {after}，与预期 {status} 不符"
                 self.audit.log(event="verify_failed", target_user_no=user_no, detail=reason, **base)
-                return Outcome(ESCALATE, f"工号 {user_no} 修改未生效，已转人工处理。", reason)
+                return Outcome(ESCALATE, f"员工ID {user_no} 修改未生效，已转人工处理。", reason)
             self.audit.log(event="ok", target_user_no=user_no, **base)
             return Outcome(DONE, f"{who} 已由「{frm}」改为「{target}」。")
         except Exception as e:  # noqa: BLE001
@@ -150,7 +150,7 @@ class StatusService:
         return self.execute(plan.staff.user_id_str, plan.phone, status, force_dry, ctx)
 
     def _who_line(self, user_id_str: str, phone: str, user_no: str, name: str) -> str:
-        """'工号 · 姓名 · 岗位 · 站点' so a wrong person is noticed; the names come from the search record."""
+        """'员工ID · 姓名 · 岗位 · 站点' so a wrong person is noticed; the names come from the search record."""
         try:
             hit = next((s for s in self.dms.search_external_by_phone(phone) if s.user_id_str == user_id_str), None)
         except DmsAuthError:
@@ -159,7 +159,7 @@ class StatusService:
             hit = None
         if hit:
             return self._who(hit, name)
-        return f"工号 {user_no}（{name}）"
+        return f"员工ID {user_no}（{name}）"
 
     # ------------------------------------------------------------------ errors
     def _fail(self, e: Exception, base: dict, user_no: str) -> Outcome:
@@ -184,7 +184,7 @@ class StatusService:
 def confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
     s, to = plan.staff, plan.to_status
     frm, target = STATUS_NAME.get(plan.from_status, plan.from_status), STATUS_NAME[to]
-    body = (f"**员工**：{plan.name or s.name_masked}（工号 {s.user_no}，外部员工）\n**手机**：{plan.phone}\n"
+    body = (f"**员工**：{plan.name or s.name_masked}（员工ID {s.user_no}，外部员工）\n**手机**：{plan.phone}\n"
             f"**站点/组织**：{s.group_names or '-'}\n**岗位**：{s.post_name or '-'}\n\n"
             f"**在职状态：{frm} → {target}**")
     if plan.task_line:

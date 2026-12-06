@@ -81,7 +81,7 @@ class CreateExternalService:
             no = self._exists(p)
             if no:
                 self.audit.log(event="exists", target_user_no=no, **base)
-                return Outcome(INVALID, f"{p} 已经有账号了（工号 {no}），没有创建。要给他加车队或岗位，请用「添加岗位」。"), None
+                return Outcome(INVALID, f"{p} 已经有账号了（员工ID {no}），没有创建。要给他加车队或岗位，请用「添加岗位」。"), None
             posts = tuple((pid, pname) for pid, pname, _c in self.dms.group_posts(group.group_id))
         except DmsAuthError as e:
             return self._auth(e, base), None
@@ -111,7 +111,7 @@ class CreateExternalService:
                 return Outcome(NOTFOUND, "车队或岗位已不存在（或已停用），没有创建账号，请重新发起。")
             have = self._exists(p)
             if have:
-                return Outcome(INVALID, f"{p} 已经有账号了（工号 {have}），没有创建。")
+                return Outcome(INVALID, f"{p} 已经有账号了（员工ID {have}），没有创建。")
             what = f"{group.name}/{post[1]}" + ("/多人派送" if multi else "")
             if dry:
                 self.audit.log(event="dry_run", phone=p, detail=what, **base)
@@ -132,19 +132,19 @@ class CreateExternalService:
                 raise
             except DmsError as e:
                 self.audit.log(event="dms_error", phone=p, target_user_no=no, detail=f"sendUserPwd: {e}", **base)
-                return Outcome(ESCALATE, f"账号 {name}（{p}，工号 {no}）已创建，但发送初始密码失败：{e.msg or e}\n已转人工处理。",
-                               f"账号已建（工号 {no}），sendUserPwd 失败：{e}")
+                return Outcome(ESCALATE, f"账号 {name}（{p}，员工ID {no}）已创建，但发送初始密码失败：{e.msg or e}\n已转人工处理。",
+                               f"账号已建（员工ID {no}），sendUserPwd 失败：{e}")
         except DmsAuthError as e:
             out = self._auth(e, base)
-            return Outcome(out.kind, out.text + (f"\n账号 {name}（工号 {no}）可能已经建好了，请到 DMS 核对。" if no else ""), out.owner_note)
+            return Outcome(out.kind, out.text + (f"\n账号 {name}（员工ID {no}）可能已经建好了，请到 DMS 核对。" if no else ""), out.owner_note)
         except Exception as e:  # noqa: BLE001 - must reach the owner
             log.exception("unhandled error")
             try:
                 self.audit.log(event="error", detail=repr(e), **base)
             except Exception:  # noqa: BLE001
                 log.exception("audit also failed")
-            return Outcome(ESCALATE, "机器人内部错误，已转人工处理。" + (f"账号（工号 {no}）可能已建，请到 DMS 核对。" if no else ""), repr(e))
-        return Outcome(DONE, f"已创建外部员工 {name}（手机 {p}，工号 {no}）：{what}。\n初始密码已发到 {email}。")
+            return Outcome(ESCALATE, "机器人内部错误，已转人工处理。" + (f"账号（员工ID {no}）可能已建，请到 DMS 核对。" if no else ""), repr(e))
+        return Outcome(DONE, f"已创建外部员工 {name}（手机 {p}，员工ID {no}）：{what}。\n初始密码已发到 {email}。")
 
 
 def confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str, ts: int) -> dict:

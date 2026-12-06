@@ -21,7 +21,7 @@ def test_change_to_left_and_audit_order(tmp_path):
     out = s.run("7725550001", "1", False, CTX)
     assert out.kind == DONE and fake.detail["status"] == "1" and fake.updates[0]["status"] == "1"
     assert events(db) == ["attempt", "ok"]
-    assert "工号 1" in out.text and "Driver" in out.text
+    assert "员工ID 1" in out.text and "Driver" in out.text
 
 
 def test_noop_and_dry_run_never_write(tmp_path):

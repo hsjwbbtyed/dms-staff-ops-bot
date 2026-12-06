@@ -88,7 +88,7 @@ class ChangePhoneService:
             base = self._base(ctx, phone=old, target_user_no=staff.user_no)
             if staff.status != ACTIVE:
                 self.audit.log(event="not_active", **base)
-                return Outcome(DENIED, f"工号 {staff.user_no} 当前不是在职状态，不能修改手机号。"), None
+                return Outcome(DENIED, f"员工ID {staff.user_no} 当前不是在职状态，不能修改手机号。"), None
             detail = self.dms.get_detail(staff.user_id_str)
             if not same_phone(detail.get("phoneNumber", ""), old):
                 reason = "详情中的手机号与查询手机号不一致"
@@ -98,14 +98,14 @@ class ChangePhoneService:
             exact_dup = self._find_exact_duplicate(new)
             if exact_dup:
                 self.audit.log(event="new_phone_exists",
-                               detail=f"new={mask_phone(new)} 占用方工号 {exact_dup.user_no}", **base)
+                               detail=f"new={mask_phone(new)} 占用方员工ID {exact_dup.user_no}", **base)
                 return (Outcome(DENIED, f"手机号 {new} 已被占用，无法修改。"),
                         duplicate_card(new, exact_dup.phone or exact_dup.phone_masked, exact_dup.user_no,
                                        exact_dup.name or exact_dup.name_masked))
 
             if self.dry_run:
                 self.audit.log(event="dry_run", detail=f"new={mask_phone(new)}", **base)
-                return Outcome(DRY, f"[试运行] 将把工号 {staff.user_no} 的手机号由 {old} 改为 {new}，"
+                return Outcome(DRY, f"[试运行] 将把员工ID {staff.user_no} 的手机号由 {old} 改为 {new}，"
                                     "未发送验证码，未写入 DMS。"), None
 
             area_code = detail.get("areaCode") or "+1"
@@ -155,24 +155,24 @@ class ChangePhoneService:
                         self._pending.pop(key, None)
                     reason = "确认时员工详情里的手机号已不是原来的号码"
                     self.audit.log(event="stale_pending", detail=reason, **base)
-                    return Outcome(INVALID, f"工号 {pending.user_no} 的资料在你发起之后被改动过（手机号已变），"
+                    return Outcome(INVALID, f"员工ID {pending.user_no} 的资料在你发起之后被改动过（手机号已变），"
                                             "为避免覆盖，没有修改。请重新发起「改手机号」。")
                 if str(fresh.get("status", "")) != ACTIVE:
                     with self._lock:
                         self._pending.pop(key, None)
                     self.audit.log(event="stale_pending", detail="no longer active", **base)
-                    return Outcome(DENIED, f"工号 {pending.user_no} 现在不是在职状态，没有修改手机号。")
+                    return Outcome(DENIED, f"员工ID {pending.user_no} 现在不是在职状态，没有修改手机号。")
                 self.audit.log(event="attempt", detail=f"new={mask_phone(pending.new_phone)}", **base)
                 self.dms.update_external_phone(fresh, pending.new_phone, code)
             after = self.dms.get_detail(pending.user_id_str).get("phoneNumber", "")
             if not same_phone(after, pending.new_phone):
                 reason = f"保存后手机号仍为 {after!r}，与预期 {pending.new_phone} 不符"
                 self.audit.log(event="verify_failed", detail=reason, **base)
-                return Outcome(ESCALATE, f"工号 {pending.user_no} 修改未生效，已转人工处理。", reason)
+                return Outcome(ESCALATE, f"员工ID {pending.user_no} 修改未生效，已转人工处理。", reason)
             with self._lock:
                 self._pending.pop(key, None)
             self.audit.log(event="ok", **base)
-            return Outcome(DONE, f"工号 {pending.user_no} 的手机号已由 {pending.old_phone} 改为 {pending.new_phone}。")
+            return Outcome(DONE, f"员工ID {pending.user_no} 的手机号已由 {pending.old_phone} 改为 {pending.new_phone}。")
         except DmsError as e:
             if isinstance(e, (DmsAuthError, DmsRateLimited)):
                 return self._error(e, base)

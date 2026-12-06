@@ -199,3 +199,33 @@ def test_employee_number_not_found_says_so_without_asking_to_check_a_phone(tmp_p
     assert card is None and out.text == "工号 999999 没查到（内部员工、外部员工里都没有）。"
     out, _ = svc.run("7725550009", Ctx("ou_1", "oc_1", "om_1"))              # a phone keeps its own wording
     assert "核对手机号" in out.text
+
+
+# ---------------------------------------------------------------- wording and failure reasons in the chat
+def test_external_cards_say_employee_id_and_internal_ones_keep_employee_number(tmp_path):
+    from app.features.query import QueryService
+    svc = QueryService(FakeQueryDms().client(), Audit(str(tmp_path / "w.db")))
+    ext = "\n".join(e.get("text", {}).get("content", "") for e in svc.run("7725550001", Ctx("o", "c", "m"))[1]["elements"])
+    internal = "\n".join(e.get("text", {}).get("content", "") for e in svc.run("7725550002", Ctx("o", "c", "m"))[1]["elements"])
+    assert "员工ID**：" in ext and "工号**" not in ext
+    assert "工号**：" in internal and "员工ID" not in internal
+
+
+def test_a_failed_dms_call_shows_dms_own_answer_in_the_chat_and_still_notifies_the_owner(tmp_path):
+    from app.core.outcome import ESCALATE, Outcome
+    from tests.test_multi_delivery import bot
+    b, lark = bot(tmp_path, FakeDms())
+    out = Outcome(ESCALATE, "DMS 调用失败，已转人工处理。", "DMS error code=500 msg=岗位不存在")
+    b._deliver(out, Ctx("ou_1", "oc_1", "om_1"), None, phone="7725550001", what="换车队")
+    assert lark.replies[-1] == "DMS 调用失败，已转人工处理。\n原因：DMS error code=500 msg=岗位不存在"
+    assert len(lark.owner) == 1 and "岗位不存在" in lark.owner[0]
+
+
+def test_only_a_dms_call_failure_gets_a_reason_other_escalations_keep_their_text(tmp_path):
+    from app.core.outcome import ESCALATE, Outcome
+    from app.bot import StaffOpsBot
+    token = Outcome(ESCALATE, "DMS 登录已失效，已通知管理员，请稍后再试。", "token help: open the browser, press F12 ...")
+    assert StaffOpsBot._public(token) == token.text                       # the token how-to never goes to the group
+    long = Outcome(ESCALATE, "DMS 调用失败，已转人工处理。", "x" * 500)
+    assert len(StaffOpsBot._public(long)) < 260
+    assert StaffOpsBot._public(Outcome(ESCALATE, "DMS 调用失败，已转人工处理。", "")) == "DMS 调用失败，已转人工处理。"

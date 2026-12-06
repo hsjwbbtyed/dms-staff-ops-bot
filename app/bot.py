@@ -1097,7 +1097,7 @@ class StaffOpsBot:
         els = [{"tag": "div", "text": {"tag": "lark_md", "content": f"**{out.text}**\n点选后会接着做你刚才发的指令（还会再弹确认卡，确认后才修改）："}}]
         for s in out.options:
             els.append({"tag": "div", "text": {"tag": "lark_md", "content":
-                        f"**{s.name or s.name_masked}**　工号 {s.user_no}\n手机 {s.phone or s.phone_masked}\n"
+                        f"**{s.name or s.name_masked}**　员工ID {s.user_no}\n手机 {s.phone or s.phone_masked}\n"
                         f"组织 {s.group_names or '-'}\n岗位 {s.post_name or '-'}"}})
             els.append({"tag": "action", "actions": [{
                 "tag": "button", "type": "primary", "text": {"tag": "plain_text", "content": f"处理 {s.user_no}"},
@@ -1134,7 +1134,7 @@ class StaffOpsBot:
         added (act staff_pick), which then shows the normal confirm card; the tap itself changes nothing."""
         base, s, new = _CUR_TEXT.get(), out.staff, out.new
         els = [{"tag": "div", "text": {"tag": "lark_md", "content":
-                f"**{s.name or s.name_masked}（工号 {s.user_no}）现在挂在 {len(out.options)} 个车队，要把哪一个换成 {new.name}？**\n"
+                f"**{s.name or s.name_masked}（员工ID {s.user_no}）现在挂在 {len(out.options)} 个车队，要把哪一个换成 {new.name}？**\n"
                 "只会换你点的这一个，其他车队不动。点选后还会弹确认卡，确认后才修改："}}]
         buttons = []
         for i, (g, posts) in enumerate(out.options):
@@ -1204,7 +1204,7 @@ class StaffOpsBot:
             return self._send_card(ctx, self._staff_pick_card(out, ctx))
         if out.kind in (DONE, NOOP):
             self.lark.react(ctx.message_id)
-        self.lark.reply(ctx.message_id, out.text)
+        self.lark.reply(ctx.message_id, self._public(out))
         if out.kind in (NOTFOUND, INVALID, DENIED):          # no result for the asker: counted for the hourly digest
             self.alerts.note(out.kind, (r.feature if r else what) or "-", out.text, _CUR_TEXT.get())
         if out.kind == DENIED and out.text.startswith("DMS 提示请求过于频繁"):
@@ -1361,6 +1361,14 @@ class StaffOpsBot:
             except Exception:  # noqa: BLE001 - the emoji is a courtesy, never fail the job over it
                 log.exception("could not react on %s", value.get("qid"))
 
+    @staticmethod
+    def _public(out: Outcome) -> str:
+        """The text for the chat. A failed DMS call shows what DMS itself answered (code and message), so the people in the
+        chat can say what happened without asking the owner. Only DMS's own answer is added: never the token help text."""
+        if out.kind == ESCALATE and out.text.startswith("DMS 调用失败") and out.owner_note:
+            return f"{out.text}\n原因：{' '.join(str(out.owner_note).split())[:200]}"
+        return out.text
+
     def _send_done(self, chat_id: str, requester: str, out: Outcome, uid: str = "") -> None:
         """The result message. A finished change that can be undone comes as a card with a 撤回这一步 button; the
         button only opens the usual confirm card (see `on_card`, act undo_open) and writes nothing."""
@@ -1369,7 +1377,7 @@ class StaffOpsBot:
             steps = self.undo_store.steps(uid, 1)
             entry = steps[0] if steps and steps[0].requester == requester else None
         if not entry:
-            return self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> {out.text}'})
+            return self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> {self._public(out)}'})
         card = {"config": {"wide_screen_mode": True},
                 "header": {"title": {"tag": "plain_text", "content": "已完成"}, "template": "green"},
                 "elements": [

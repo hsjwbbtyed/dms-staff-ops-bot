@@ -113,7 +113,7 @@ class QueryService:
         status = STATUS_NAME.get(str(detail.get("status", staff.status)), "未知")
         lines = [f"**{'内部员工' if internal else '外部员工（司机）'}**",
                  f"**姓名**：{(detail.get('userName') or staff.name_masked) if full else self._mask_name(staff.name_masked or detail.get('userName') or '')}",
-                 f"**工号**：{staff.job_number or staff.user_no}",
+                 f"**{'工号' if internal else '员工ID'}**：{staff.job_number or staff.user_no}",
                  f"**手机**：{(detail.get('phoneNumber') or phone) if full else mask_phone(digits(detail.get('phoneNumber') or phone))}",
                  f"**状态**：{status}"]
         if internal and mold:

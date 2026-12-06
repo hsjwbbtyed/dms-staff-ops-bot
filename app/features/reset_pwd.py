@@ -24,6 +24,7 @@ from ..core.security import email_allowed, validate_phone
 log = logging.getLogger(__name__)
 FEATURE = "reset_pwd"
 KIND_NAME = {EXTERNAL: "外部员工", INTERNAL: "内部员工"}
+ID_NAME = {EXTERNAL: "员工ID", INTERNAL: "工号"}          # what DMS calls the number of each kind
 
 
 DEFAULT_TARGET_EMAIL_DOMAINS = ["gmail.com", "outlook.com"]
@@ -248,7 +249,7 @@ class Cand:
     def line(self) -> str:
         s = self.staff
         mail = f"，邮箱 {self.email}" if self.email else ""
-        return (f"· {KIND_NAME[s.kind]} {s.name or s.name_masked}，工号 {s.job_number or s.user_no}，手机 {s.phone}，"
+        return (f"· {KIND_NAME[s.kind]} {s.name or s.name_masked}，{ID_NAME[s.kind]} {s.job_number or s.user_no}，手机 {s.phone}，"
                 f"{STATUS_NAME.get(s.status, s.status)}，{s.group_names} {s.post_name}{mail}")
 
 
@@ -258,7 +259,7 @@ def choice_card(cands: list[Cand], ctx: Ctx, phone: str, email: str, dry: bool, 
     blocks, buttons = [], []
     for c in cands:
         s = c.staff
-        blocks.append(f"**{KIND_NAME[s.kind]}**　{s.name or s.name_masked}\n工号 {s.job_number or s.user_no}　手机 {s.phone}"
+        blocks.append(f"**{KIND_NAME[s.kind]}**　{s.name or s.name_masked}\n{ID_NAME[s.kind]} {s.job_number or s.user_no}　手机 {s.phone}"
                       f"　{STATUS_NAME.get(s.status, s.status)}\n{s.group_names} {s.post_name}"
                       + (f"\n邮箱 {c.email}（新密码由 DMS 发到这里）" if s.kind == INTERNAL and c.email else ""))
         buttons.append({"tag": "button", "type": "danger",
@@ -288,7 +289,7 @@ def _confirm_card(staff: Staff, ctx: Ctx, phone: str, email: str = "", dry: bool
         tail = "确认后将重置该员工密码，新密码由 DMS 发送到其**系统中已存的邮箱**。"
     if dry:
         tail = "**【试运行】点确认只预览，不会真的重置，也不会发邮件。**\n" + tail
-    body = (f"**类型**：{KIND_NAME[staff.kind]}\n**姓名**：{staff.name or staff.name_masked}\n**工号**：{staff.user_no}\n"
+    body = (f"**类型**：{KIND_NAME[staff.kind]}\n**姓名**：{staff.name or staff.name_masked}\n**{ID_NAME[staff.kind]}**：{staff.user_no}\n"
             f"**手机**：{staff.phone or staff.phone_masked}\n**站点/分组**：{staff.group_names}\n**岗位**：{staff.post_name}\n\n{tail}")
     return {"config": {"wide_screen_mode": True},
             "header": {"title": {"tag": "plain_text", "content": "重置密码"}, "template": "orange"},

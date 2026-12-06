@@ -124,7 +124,7 @@ def test_switch_by_employee_number_confirms_then_writes_and_checks_the_phone_on_
 def test_employee_number_that_is_unknown_internal_or_left_is_refused(tmp_path):
     b, lark = bot(tmp_path, FakeDms(records=0))
     b._handle(CTX, "@_user_1 开通多人派送 496358")
-    assert "工号 496358 不存在（外部员工）" in lark.replies[-1] and lark.sent == []
+    assert "员工ID 496358 不存在（外部员工）" in lark.replies[-1] and lark.sent == []
     b._handle(CTX, "@_user_1 开通多人派送 GL700509")
     assert "内部员工的工号" in lark.replies[-1] and lark.sent == []
     b, lark = bot(tmp_path, FakeDms(extra_external=[dict(DRIVER, status="1")]))
