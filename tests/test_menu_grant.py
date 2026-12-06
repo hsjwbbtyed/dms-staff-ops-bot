@@ -674,3 +674,12 @@ def test_members_of_a_grant_admin_group_may_grant_in_a_dm_without_being_listed_o
     assert len(lark.sent) == n and "管理员" in lark.replies[-1]
     assert "grant" in b._features_on("ou_it2") and "grant" not in b._features_on("ou_stranger")
     assert fake.binds == []
+
+
+def test_a_listed_admin_can_grant_in_a_dm_without_any_grant_allowed_chat_ids(tmp_path):
+    fake = FakeMenuDms()
+    cfg = Config(grant=FeatureCfg(True, False, [], ["ou_adm"]), bot_allowed_open_ids=["ou_adm", "ou_boss"], owner_open_id="ou_boss")
+    lark = FakeLark()
+    b = StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "n.db")), lark)
+    b._handle(Ctx("ou_adm", "oc_dm", "om_1", private=True), "@_user_1 加权限 DFW01 站点PDA 站点签入")
+    assert lark.sent and "多站点临时工" in str(lark.sent[-1][1])            # the DM chat is not (and cannot be) in a chat whitelist

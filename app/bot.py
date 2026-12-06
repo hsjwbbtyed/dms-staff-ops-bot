@@ -768,8 +768,11 @@ class StaffOpsBot:
         if key in NEVER_OPEN:                                      # add / remove menu permissions: owner / GRANT_ALLOWED_OPEN_IDS / GRANT_ADMIN_CHAT_IDS only
             if not self._grant_admin(open_id):
                 return ADMIN_ONLY
-            if not self._sender_allowed(open_id) and self._grant_member(open_id):   # in a GRANT_ADMIN_CHAT_IDS group but not in BOT_ALLOWED_OPEN_IDS: a DM
-                return None                                        # is all they get (DM-only is enforced where commands arrive)
+            if self._sender_allowed(open_id) or self._grant_member(open_id):   # GRANT_ALLOWED_CHAT_IDS is not needed: this is DM-only
+                if fcfg.allowed_open_ids and open_id.lower() != self.cfg.owner_open_id.lower() \
+                        and open_id not in fcfg.allowed_open_ids and not self._grant_member(open_id):
+                    return "你没有使用该功能的权限。"
+                return None                                        # (DM-only is enforced where commands arrive)
         if key == "reset" and not self._sender_allowed(open_id) and self._reset_person(open_id):
             return None                                            # RESET_ALLOWED_EMPLOYEE_NOS: 重置密码 only, anywhere
         if chat_id in self._owner_dms and open_id.lower() == self.cfg.owner_open_id.lower():
