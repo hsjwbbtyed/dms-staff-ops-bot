@@ -125,3 +125,24 @@ def test_start_up_message_failure_never_stops_the_bot(tmp_path):
     b, lark = bot(tmp_path, FakeDms())
     b.lark.dm_owner = lambda text: (_ for _ in ()).throw(RuntimeError("feishu down"))
     b._announce_start()                                                       # must not raise
+
+
+def test_digest_lists_every_entry_with_time_asker_and_chat():
+    a, sent, now = rig(digest_s=3600, describe=lambda oid, cid: f"Sophia · 群{cid}")
+    a.note("notfound", "fleet_add", "没有找到组织/车队「X」。", "add 7725550001 X dsp", ("ou_1", "oc_9"))
+    a.note("notfound", "fleet_add", "没有找到组织/车队「X」。", "add 7725550002 X dsp", ("ou_2", "oc_8"))
+    now[0] += 3700
+    a.tick()
+    text = sent[0]
+    assert text.count("Sophia · 群oc_9") == 1 and "Sophia · 群oc_8" in text
+    assert "add 772***0001 X dsp" in text and "add 772***0002 X dsp" in text
+
+
+def test_digest_still_works_when_the_name_lookup_fails():
+    def boom(oid, cid):
+        raise RuntimeError("lark down")
+    a, sent, now = rig(digest_s=3600, describe=boom)
+    a.note("invalid", "status", "x", "离职", ("ou_1", "oc_1"))
+    now[0] += 3700
+    a.tick()
+    assert "ou_1 · oc_1" in sent[0]

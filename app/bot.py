@@ -57,6 +57,7 @@ log = logging.getLogger(__name__)
 
 # route.feature / card act -> the feature key used by BOT_OPEN_FEATURES and the help text
 _CUR_TEXT: contextvars.ContextVar[str] = contextvars.ContextVar("cur_text", default="")
+_CUR_WHO: contextvars.ContextVar[tuple] = contextvars.ContextVar("cur_who", default=("", ""))      # (requester open_id, chat_id) of the message being handled
 _KEY = {STATUS: "status", RESET: "reset", GRANT: "grant", FLEET: "fleet", FLEET_BATCH: "fleet", FLEET_REMOVE: "fleet", FLEET_MULTI: "fleet", FLEET_SWAP: "fleet", MULTI: "fleet", QUERY: "query", QUERY_ORG: "query", UNDO: "fleet",
         CHANGE_PHONE: "change_phone", CHANGE_PHONE_CONFIRM: "change_phone", CREATE: "create", CREATE_EXT: "create"}
 # a command word with nothing after it ("转车队", "离职", "查") opens the same form card as its menu button
@@ -108,7 +109,8 @@ class StaffOpsBot:
         audit.identify = getattr(self.lark, "identity", None)
         self.limiter = RateLimiter(cfg.rate_limit_count, cfg.rate_limit_window_s)
         self.version = ""                    # git commit, set by main.py (shown in the start-up message)
-        self.alerts = OwnerAlerts(self.lark.dm_owner, cfg.alert_window_s, cfg.alert_digest_s)
+        self.alerts = OwnerAlerts(self.lark.dm_owner, cfg.alert_window_s, cfg.alert_digest_s,
+                                  describe=lambda oid, cid: f"{self.lark.user_name(oid) or oid} · {self.lark.chat_label(cid)}")
         self._pool = ThreadPoolExecutor(max_workers=8)
         self._slow_pool = ThreadPoolExecutor(max_workers=2)   # slow DMS fan-out (the create form) never blocks normal messages
         self._seen: set[str] = set()        # Lark may redeliver events
@@ -895,6 +897,7 @@ class StaffOpsBot:
 
     def _handle_inner(self, ctx: Ctx, text: str) -> None:
         _CUR_TEXT.set(text)
+        _CUR_WHO.set((ctx.requester, ctx.chat_id))
         try:
             r = route(text)
             if not r or r.feature == MENU_CMD:                  # "菜单" / a bare @ / anything not a command -> the feature menu card
@@ -948,7 +951,7 @@ class StaffOpsBot:
                     PIN.set(pinned)                           # add / remove / swap: use exactly this account, not whoever the phone finds
                 r = dataclasses.replace(r, phone=phone, phones=(phone,), job="")
             if r.feature not in (GRANT, CHANGE_PHONE_CONFIRM, UNDO, QUERY_ORG) and not r.phone and not r.job and not r.phones and not r.name and not r.batch:   # 查车队 has no number at all
-                self.alerts.note(INVALID, r.feature, "没有识别到手机号", _CUR_TEXT.get())
+                self.alerts.note(INVALID, r.feature, "没有识别到手机号", _CUR_TEXT.get(), _CUR_WHO.get())
                 return self.lark.reply(ctx.message_id, "没有识别到手机号，请发完整的 10 位号码。" + (
                     "\n查询支持这几种写法：\n· 手机号：查 8132032728 或 谁8132032728\n· 工号：查 GL700509 或 查 700001"
                     "\n· 车队：查车队 站点-车队名（如 查车队 ABC-XYZ）" if r.feature == QUERY and self._unknown_query_arg(text) else ""))
@@ -1310,7 +1313,7 @@ class StaffOpsBot:
             self.lark.react(ctx.message_id)
         self.lark.reply(ctx.message_id, self._public(out))
         if out.kind in (NOTFOUND, INVALID, DENIED):          # no result for the asker: counted for the hourly digest
-            self.alerts.note(out.kind, (r.feature if r else what) or "-", out.text, _CUR_TEXT.get())
+            self.alerts.note(out.kind, (r.feature if r else what) or "-", out.text, _CUR_TEXT.get(), (ctx.requester, ctx.chat_id))
         if out.kind == DENIED and out.text.startswith("DMS 提示请求过于频繁"):
             self.alerts.fault(f"⚠️ DMS 提示请求过于频繁（限流），这条没有执行\n功能：{(r.feature if r else what) or '-'}\n"
                               f"{self.lark.who(ctx.requester, ctx.chat_id)}")
