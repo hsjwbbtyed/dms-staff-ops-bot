@@ -144,13 +144,14 @@ class Route:
     new_phone: str | None = None  # change_phone: raw digits of the new number
     targets: tuple[tuple[str | None, str], ...] = ()   # query: several (phone, employee number) pairs, one per line
     job: str = ""                 # reset: an internal employee's 员工工号 (no phone given); query: an employee number
+    name: str = ""                # query: a driver's full name (外部员工), asked for with 名字 / name
     count: int = 0                # recall_msg: how many of the latest bot messages (0 = one)
     remove: bool = False          # grant: 减权限 (take the menu away instead of adding it)
     captcha: str = ""             # change_phone_confirm: the SMS code the requester typed back
 
 
 HELP_LINES = {          # the bot lists only the features that are switched on (and, for 加权限, only in a private chat)
-    "query": "· 查询：查 / 查询 / query / select / search / find / lookup <手机号>，看这个人的站点、岗位和权限（也可以写 6 位员工号，如 查 700001；换行写多个号码可一次查多人，最多 10 个）\n"
+    "query": "· 查询：查 / 查询 / query / select / search / find / lookup <手机号>，看这个人的站点、岗位和权限（也可以写 6 位员工号，如 查 700001；换行写多个号码可一次查多人，最多 10 个）\n· 按名字查司机：查名字 <完整姓名>（如 查名字 John Smith；只查外部员工，姓名要写全）\n"
              "· 查车队：查车队 / check fleet <名称>（也可写 是否存在 / exists），看这个组织/车队在不在 DMS",
     "fleet": "· 添加岗位：添加 / 新增 / 加入 / add / assign / append <手机号> <组织或车队> <岗位>\n"
              "· 移除岗位：移除 / 移出 / 删除 / 去掉 / remove / delete / del / drop / revoke <手机号> <组织或车队> <岗位>\n"
@@ -171,6 +172,7 @@ HELP_LINES = {          # the bot lists only the features that are switched on (
 # English counterpart of HELP_LINES (same keys). Only command words the router really understands are listed.
 HELP_EN = {
     "query": "· Look up: query / search / find / lookup <phone>, or a 6-digit employee ID (e.g. query 700001); one number per line looks up several people (max 10).\n"
+             "· Driver by name: find name <full name> (e.g. find name John Smith; external drivers only, the full name is needed)\n"
              "· Fleet exists?: check fleet <name> / <name> exists",
     "fleet": "· Add a post: add / assign / append <phone> <org or fleet> <post>\n"
              "· Remove a post: remove / delete / drop / revoke <phone> <org or fleet> <post>\n"
@@ -380,6 +382,11 @@ def _multi_targets(text: str) -> tuple[tuple[str | None, str], ...]:
     return tuple(out)
 
 
+_NAME_QUERY = re.compile(
+    r"^\s*(?:(?:查询?|搜索?|找|看)\s*(?:一下)?\s*(?:司机)?\s*(?:名字|姓名|名称)\s*(?:是|叫)?|按\s*(?:名字|姓名)\s*查(?:询)?|"
+    r"(?:query|search|find|lookup|look\s*up)\s+(?:driver\s+)?name)\s*[:：]?\s*(?P<n>\S.*?)\s*$", re.I)
+
+
 def route(text: str) -> Route | None:
     text = _MAILTO.sub(r"\1", text)
     m = _EMAIL.search(text)
@@ -394,6 +401,10 @@ def route(text: str) -> Route | None:
     rm = _RECALL_MSG_WORD.match(t)
     if rm:                                  # "撤回消息 [3]": delete the bot's own messages; NOT the DMS undo below
         return Route(RECALL_MSG, None, count=int(rm.group(1) or 0))
+    nq = _NAME_QUERY.match(strip_mentions(text))
+    if nq:                                  # "查名字 John Smith" / "find name John Smith": an external driver by full name
+        n = " ".join(re.sub(r"试运行|\bdry\b", " ", nq.group("n"), flags=re.I).split())
+        return Route(QUERY, None, name=n)
     if _MULTI_WORD.search(t):               # "开通多人派送 <手机号>" / "关闭多人派送 <手机号>": before 取消… (undo) and 开通… (create)
         off, on = _MULTI_OFF.search(t), _MULTI_ON.search(t)
         if off or on:

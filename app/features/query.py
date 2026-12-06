@@ -204,6 +204,36 @@ class QueryService:
         return Outcome(DONE, f"{phone} 查到 {len(users)} 人"), _card(sections, len(users))
 
 
+    def run_name(self, name: str, ctx: Ctx, full: bool = True) -> tuple[Outcome, dict | None]:
+        """An external driver by full name. DMS matches the name exactly, but each hit is checked against its own detail
+        anyway (a server that ignored the filter must never put somebody else's record on the card)."""
+        name = " ".join(name.split())[:60]
+        base = self._base(ctx, phone=name)
+        if len(name) < 2:
+            return Outcome(INVALID, "请写完整的司机姓名，如：查名字 John Smith。"), None
+        sections: list[str] = []
+        users: list[str] = []
+        try:
+            for staff in self.dms.search_external_by_name(name):
+                detail = self.dms.get_detail(staff.user_id_str)
+                if _norm_name(detail.get("userName")) != _norm_name(name):
+                    continue
+                users.append(staff.user_no)
+                if len(sections) < MAX_MATCHES:
+                    sections.append(self._section("external", staff, detail, "", full))
+        except DmsAuthError as e:
+            self.audit.log(event="auth_error", detail=str(e), **base)
+            return Outcome(ESCALATE, "DMS 登录已失效，已通知管理员，请稍后再试。", f"DMS token 失效/无权限：{e}\n{TOKEN_HELP}"), None
+        except DmsError as e:
+            log.exception("DMS error")
+            self.audit.log(event="dms_error", detail=str(e), **base)
+            return Outcome(ESCALATE, "DMS 调用失败，已转人工处理。", str(e)), None
+        if not sections:
+            self.audit.log(event="not_found", detail="by name", **base)
+            return Outcome(NOTFOUND, f"外部员工里没有叫「{name}」的司机（要写完整姓名，大小写不限；只查外部员工）。"), None
+        self.audit.log(event="queried", target_user_no=",".join(users), detail=f"by name, matches={len(users)}", **base)
+        return Outcome(DONE, f"「{name}」查到 {len(users)} 人"), _card(sections, len(users))
+
     def _run_job(self, job: str, ctx: Ctx, full: bool = True) -> tuple[Outcome, dict | None]:
         base = self._base(ctx, phone=job)
         sections: list[str] = []
@@ -226,6 +256,10 @@ class QueryService:
             return Outcome(NOTFOUND, f"工号 {job} 没查到（内部员工、外部员工里都没有）。"), None
         self.audit.log(event="queried", target_user_no=",".join(users), detail=f"by employee number, matches={len(users)}", **base)
         return Outcome(DONE, f"员工号 {job} 查到 {len(users)} 人"), _card(sections, len(users))
+
+
+def _norm_name(x: str) -> str:
+    return " ".join(str(x or "").split()).casefold()
 
 
 def _card(sections: list[str], total: int) -> dict:

@@ -924,7 +924,7 @@ class StaffOpsBot:
             key = _BARE_FORM.get((r.feature, bool(r.remove))) or _BARE_FORM.get((r.feature, False))
             bare = re.sub(r"@_user_\d+|\s", "", text)
             if key and (self._grant_room(ctx.private, ctx.requester) or not key.startswith("grant")) and len(bare) <= 12 and not re.search(r"[\d*]", bare) and not (
-                    r.phone or r.job or r.phones or r.words or r.email or r.targets or r.rest or r.site):
+                    r.phone or r.job or r.name or r.phones or r.words or r.email or r.targets or r.rest or r.site):
                 self.lark.react(ctx.message_id)               # just the command word, nothing else: open its form card
                 if key == "create":
                     self._submit(self._slow_pool, self._send_create_form, ctx.chat_id, ctx.message_id, ctx.requester, ctx.private)
@@ -940,7 +940,7 @@ class StaffOpsBot:
                 if miss:
                     return self._deliver(miss, ctx, r)
                 r = dataclasses.replace(r, phone=phone, phones=(phone,), job="")
-            if r.feature not in (GRANT, CHANGE_PHONE_CONFIRM, UNDO, QUERY_ORG) and not r.phone and not r.job and not r.phones:   # 查车队 has no number at all
+            if r.feature not in (GRANT, CHANGE_PHONE_CONFIRM, UNDO, QUERY_ORG) and not r.phone and not r.job and not r.phones and not r.name:   # 查车队 has no number at all
                 self.alerts.note(INVALID, r.feature, "没有识别到手机号", _CUR_TEXT.get())
                 return self.lark.reply(ctx.message_id, "没有识别到手机号，请发完整的 10 位号码。" + (
                     "\n查询支持这几种写法：\n· 手机号：查 8132032728 或 谁8132032728\n· 工号：查 GL700509 或 查 700001"
@@ -977,7 +977,8 @@ class StaffOpsBot:
             if r.feature == QUERY and len(r.targets) > 1:
                 return self._query_many(r, ctx)
             if r.feature == QUERY:
-                out, card = self.query.run(r.phone, ctx, r.job, full=self._query_full(ctx.requester))
+                full = self._query_full(ctx.requester)
+                out, card = self.query.run_name(r.name, ctx, full=full) if r.name else self.query.run(r.phone, ctx, r.job, full=full)
                 if card:
                     self._send_card(ctx, card)
                 else:

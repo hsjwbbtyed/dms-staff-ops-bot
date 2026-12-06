@@ -42,7 +42,8 @@ class FakeQueryDms:
                        {"postId": 259, "postName": "站点路区集包", "postCode": "e"}])
         if path.endswith("/externalStaffUserPage/desensitize"):
             recs = [{"userIdStr": "E1", "userNo": "496358", "userName": "***** test", "groupNames": "LDJ-M88",
-                     "postName": "Driver", "status": "0"}] if body["phoneNumber"] == "7725550001" else []
+                     "postName": "Driver", "status": "0"}] if (
+                body["phoneNumber"] == "7725550001" or body.get("exactUserName") in ("Reset Test", "Ghost")) else []
             return ok({"records": recs})
         if path.endswith("/internalStaffUserPage/desensitize"):
             recs = []
@@ -236,3 +237,29 @@ def test_menus_without_a_name_are_grouped_under_their_parent_menu(tmp_path):
     s.dms.user_bind_menus = lambda uid: fake_items
     text = s._menus_text("U1")
     assert "另有 3 项没有名称" in text and "「入库/站点签入」下 2 项" in text and "系统 7 1 项" in text
+
+
+def test_query_by_driver_name_finds_exact_names_only_and_never_shows_a_record_the_server_should_not_have_returned(tmp_path):
+    for t in ("查名字 Reset Test", "查司机姓名 Reset Test", "按名字查 Reset Test", "find name Reset Test", "query name: Reset Test"):
+        r = route("@_user_1 " + t)
+        assert r.feature == QUERY and r.name == "Reset Test" and r.phone is None, t
+    assert route("@_user_1 查 7725550001").name == "" and route("@_user_1 查车队 LDJ-M88").feature != QUERY
+    s = svc(tmp_path, FakeQueryDms())
+    out, card = s.run_name("Reset Test", CTX)
+    assert out.kind == DONE and "496358" in str(card) and "7725550001" in str(card) and "员工ID" in str(card)
+    s.dms.search_external_by_name = lambda n: s.dms.search_external_by_phone("7725550001")      # DMS matched it loosely: the name check is ours
+    assert s.run_name("RESET test", CTX)[0].kind == DONE          # case does not matter
+    out, card = s.run_name("Ghost", CTX)                          # the fake returns E1 whatever the filter says: its own name differs
+    assert out.kind == NOTFOUND and card is None and "Ghost" in out.text
+    assert s.run_name("A", CTX)[0].kind == INVALID
+
+
+def test_query_by_name_goes_through_the_bot_and_the_access_checks(tmp_path):
+    cfg = Config(query=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=["ou_1"])
+    lark = FakeLark()
+    b = StaffOpsBot(cfg, FakeQueryDms().client(), Audit(str(tmp_path / "n.db")), lark)
+    b._handle(CTX, "@_user_1 查名字 Reset Test")
+    (_t, card), = lark.sent
+    assert "496358" in str(card)
+    b._handle(Ctx("ou_stranger", "oc_1", "om_2"), "@_user_1 查名字 Reset Test")
+    assert len(lark.sent) == 1                                  # not on the bot-wide list: nothing

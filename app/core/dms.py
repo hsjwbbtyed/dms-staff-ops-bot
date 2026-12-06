@@ -407,6 +407,13 @@ class DmsClient:
                                 "pageNum": 1, "pageSize": 10})
         return [self._staff(r, EXTERNAL) for r in (body.get("data") or {}).get("records") or []]
 
+    def search_external_by_name(self, name: str) -> list[Staff]:
+        """External staff by full name (the 姓名 box of 外部员工管理: `exactUserName`). The caller must still check each hit's
+        own name: this never assumes the server applied the filter."""
+        body = self._call("POST", "/bas-baseapi/pc/user-info/externalStaffUserPage/desensitize",
+                          json={"exactUserName": name, "phoneNumber": "", "userType": "01", "pageNum": 1, "pageSize": 10})
+        return [self._staff(r, EXTERNAL) for r in (body.get("data") or {}).get("records") or []]
+
     def search_external_by_user_no(self, no: str) -> list[Staff]:
         """External employee number: the 员工ID box of 外部员工管理 (HAR: the filter is `selectUserId`, the id as a string;
         the record's userNo / userId equal it). Only records whose userNo equals it exactly are returned."""
