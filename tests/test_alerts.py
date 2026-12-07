@@ -146,3 +146,28 @@ def test_digest_still_works_when_the_name_lookup_fails():
     now[0] += 3700
     a.tick()
     assert "ou_1 · oc_1" in sent[0]
+
+
+def test_daily_heartbeat_counts_the_audit_and_is_sent_once_a_day(tmp_path):
+    b, lark = bot(tmp_path, FakeDms())
+    object.__setattr__(b.cfg, "heartbeat_hour", 0)            # always past the hour
+    b.audit.log(feature="status", event="attempt", requester="ou_1", chat_id="oc_1", message_id="m1", target_user_no="1")
+    b.audit.log(feature="status", event="ok", requester="ou_1", chat_id="oc_1", message_id="m1", target_user_no="1")
+    b.audit.log(feature="status", event="attempt", requester="ou_1", chat_id="oc_1", message_id="m2", target_user_no="2")
+    b.alerts.note("notfound", "query", "x", "查1")
+    b._heartbeat_if_due()
+    b._heartbeat_if_due()                                     # same day: nothing more
+    assert len(lark.owner) == 1
+    text = lark.owner[0]
+    assert "运行正常" in text and "写入成功 1" in text and "没有结果的回复 1 条" in text and "1 次写入开始了但没有结果记录" in text
+
+
+def test_heartbeat_can_be_turned_off_and_a_restart_after_the_hour_does_not_resend(tmp_path):
+    b, lark = bot(tmp_path, FakeDms())
+    object.__setattr__(b.cfg, "heartbeat_hour", -1)
+    b._heartbeat_if_due()
+    assert lark.owner == []
+    object.__setattr__(b.cfg, "heartbeat_hour", 0)
+    b._arm_heartbeat()
+    b._heartbeat_if_due()
+    assert lark.owner == []

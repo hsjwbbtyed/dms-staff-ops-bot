@@ -44,7 +44,7 @@ from .features.query import QueryService
 from .features.menu_grant import confirm_card as grant_card
 from .features.menu_grant import choice_card as grant_choice_card
 from .alerts import OwnerAlerts
-from .timeutil import fmt, now_utc
+from .timeutil import ET, fmt, now_utc
 from .features.multi_delivery import MultiDeliveryService
 from .features.multi_delivery import confirm_card as multi_card, confirm_card_batch as multi_batch_card
 from .features.status import StatusService
@@ -1867,6 +1867,43 @@ class StaffOpsBot:
                 self.alerts.tick()
             except Exception:  # noqa: BLE001 - this thread must never die
                 log.exception("alerts tick failed")
+            try:
+                self._heartbeat_if_due()
+            except Exception:  # noqa: BLE001
+                log.exception("heartbeat failed")
+
+    def _heartbeat_text(self) -> str:
+        ev, lost = self.audit.counts_since(24)
+        n = lambda *k: sum(ev.get(x, 0) for x in k)   # noqa: E731
+        c = self.alerts.counters
+        faults = n("escalate", "dms_error", "auth_error", "error", "verify_failed")
+        lines = [f"💚 DMS 机器人日报（美东 {fmt(now_utc(), abbr=False)[5:16]}）：运行正常",
+                 f"版本：{self.version or '未知'}",
+                 f"过去 24 小时：写入成功 {n('ok')}｜试运行 {n('dry_run')}｜无需修改 {n('noop')}｜没查到 {n('not_found')}｜"
+                 f"取消 {n('cancelled')}｜查询 {n('queried')}",
+                 f"出错 {faults} 次（审计记录）｜故障提醒 {c.get('faults', 0)} 条｜没有结果的回复 {c.get('notes', 0)} 条"]
+        if lost:
+            lines.append(f"⚠️ 有 {lost} 次写入开始了但没有结果记录（可能被重启打断），请到 DMS 核对。")
+        lines.append("每天这个时间都会收到这条；哪天没收到，说明机器人或私聊通道有问题，请登录服务器看 bot.log。")
+        self.alerts.counters.clear()
+        return "\n".join(lines)
+
+    def _heartbeat_if_due(self) -> None:
+        h = self.cfg.heartbeat_hour
+        if h < 0:
+            return
+        now = now_utc().astimezone(ET)
+        day = now.strftime("%Y-%m-%d")
+        if now.hour < h or getattr(self, "_hb_day", None) == day:
+            return
+        self._hb_day = day
+        self.lark.dm_owner(self._heartbeat_text())
+
+    def _arm_heartbeat(self) -> None:
+        """A start after today's heartbeat hour must not send it again at once (the start-up DM just went out)."""
+        now = now_utc().astimezone(ET)
+        if self.cfg.heartbeat_hour >= 0 and now.hour >= self.cfg.heartbeat_hour:
+            self._hb_day = now.strftime("%Y-%m-%d")
 
     def _announce_start(self) -> None:
         """A DM to the owner each time the bot starts: proves the DM channel works and says which code and which switches
@@ -1884,12 +1921,14 @@ class StaffOpsBot:
             self.lark.dm_owner(f"✅ DMS 机器人已启动\n版本：{self.version or '未知'}\n时间：{fmt(now_utc())}\n"
                                f"功能（试运行 = 只预览不写入）：{feats}\n"
                                f"群里任何人可用：{', '.join(c.open_features) if c.auto_open_groups else '（未开放，只有白名单）'}\n"
-                               f"故障合并 {c.alert_window_s // 60} 分钟｜没有结果的回复汇总：{'每 %d 分钟' % (c.alert_digest_s // 60) if c.alert_digest_s else '关'}")
+                               f"故障合并 {c.alert_window_s // 60} 分钟｜没有结果的回复汇总：{'每 %d 分钟' % (c.alert_digest_s // 60) if c.alert_digest_s else '关'}｜"
+                               f"每日日报：{'美东每天 %d 点' % c.heartbeat_hour if c.heartbeat_hour >= 0 else '关'}")
         except Exception:  # noqa: BLE001 - a failed notice must never keep the bot from starting
             log.exception("could not send the start-up message")
 
     def run(self) -> None:
         self._announce_start()
+        self._arm_heartbeat()
         threading.Thread(target=self.alerts_loop, daemon=True).start()
         if self.cfg.dms_keepalive_s > 0:
             threading.Thread(target=self.keepalive_loop, daemon=True).start()

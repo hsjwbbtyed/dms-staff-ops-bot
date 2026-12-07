@@ -37,6 +37,17 @@ class Audit:
                 self._conn.execute(f"ALTER TABLE audit ADD COLUMN {col} {typ}")
         self._conn.commit()
 
+    def counts_since(self, hours: int = 24) -> tuple[dict, int]:
+        """({event: n} over the last `hours`, number of `attempt` rows that never got an outcome row). Read-only."""
+        with self._lock:
+            ev = dict(self._conn.execute("SELECT event, COUNT(*) FROM audit WHERE ts > datetime('now', ?) GROUP BY event",
+                                         (f"-{int(hours)} hours",)).fetchall())
+            lost = self._conn.execute(
+                "SELECT COUNT(*) FROM audit a WHERE a.event='attempt' AND a.ts > datetime('now', ?) AND NOT EXISTS ("
+                "SELECT 1 FROM audit b WHERE b.id > a.id AND b.message_id = a.message_id AND b.target_user_no = a.target_user_no "
+                "AND b.event IN ('ok','verify_failed','dms_error','error','auth_error'))", (f"-{int(hours)} hours",)).fetchone()[0]
+        return ev, lost
+
     def log(self, *, feature: str, event: str, requester: str, chat_id: str, message_id: str = "",
             phone: str = "", email: str = "", target_kind: str = "", target_user_no: str = "",
             from_status: str = "", to_status: str = "", dry_run: bool = False,

@@ -46,11 +46,13 @@ class OwnerAlerts:
         self._faults: dict[str, dict] = {}                  # signature -> {sent_at, suppressed, head}
         self._notes: list[tuple] = []   # (kind, feature, normalised reply, masked command, (open_id, chat_id, time text))
         self._digest_at = clock()
+        self.counters: Counter = Counter()                  # since the last daily heartbeat: faults / merged repeats / no-result replies
 
     # ---------------------------------------------------------------- real faults
     def fault(self, text: str) -> None:
         sig, now = _signature(text), self._clock()
         with self._lock:
+            self.counters["faults"] += 1
             e = self._faults.get(sig)
             if e is not None and now - e["sent_at"] < self.window_s:
                 e["suppressed"] += 1
@@ -66,6 +68,7 @@ class OwnerAlerts:
         """`who`: (requester open_id, chat_id) of the asker, so the digest says who asked and where."""
         when = fmt(now_utc(), abbr=False)[5:16]            # "12-06 13:18" Eastern, the same clock as bot.log
         with self._lock:
+            self.counters["notes"] += 1
             self._notes.append((kind, feature or "-", re.sub(r"\d{6,}", "#", reply.replace("\n", " "))[:60], mask_command(command),
                                 (who[0], who[1], when)))
             del self._notes[:-2000]                         # bounded: a flood never grows memory without limit
