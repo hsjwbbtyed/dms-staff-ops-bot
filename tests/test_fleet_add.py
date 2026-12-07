@@ -70,7 +70,8 @@ class FakeFleetDms:
                           "groupNames": "Y", "postName": "Driver", "status": st} for i, n, st in self.dups]
             return ok({"records": recs, "total": len(recs)})
         if path.endswith("/internalStaffUserPage/desensitize") and getattr(self, "internal", None):
-            recs = [r for r in self.internal if r["phoneNumber"] == body["phoneNumber"]]
+            recs = [r for r in self.internal if (body["phoneNumber"] and r["phoneNumber"] == body["phoneNumber"])
+                    or (body.get("userNo") and r["userNo"] == body["userNo"])]
             return ok({"records": recs, "total": len(recs)})
         if path.endswith("/getUserDetail"):
             return ok(self.detail())
@@ -1242,3 +1243,16 @@ def test_add_by_employee_id_uses_that_account_even_if_the_phone_has_two_active_a
     lark.sent.clear()
     b._handle(CTX, "添加 7725550001 LDJ-M88 driver")      # by phone it still asks which one
     assert "点选" in str(lark.sent) or "匹配到" in str(lark.sent)
+
+
+def test_employee_id_that_is_an_internal_number_says_so_instead_of_not_found(tmp_path):
+    fake = FakeFleetDms()
+    fake.internal = [{"userIdStr": "I1", "userNo": "237810", "userName": "李*", "phoneNumber": "3125550123",
+                      "groupNames": "SMF01", "postName": "站长", "status": "0"}]
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "dry 添加 卫星站 - 站长 SMF01 237810")
+    text = " ".join(lark.replies)
+    assert "内部员工" in text and "没查到" not in text and lark.sent == []
+    lark.replies.clear()
+    b._handle(CTX, "添加 999999 LDJ-M88 driver")
+    assert "没查到" in " ".join(lark.replies)

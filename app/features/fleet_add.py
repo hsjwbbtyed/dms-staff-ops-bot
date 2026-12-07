@@ -372,6 +372,21 @@ class FleetService:
                                            f"{job} 是内部员工的工号。改在职 / 离职只适用于外部员工（司机）。")
         found = self.dms.search_external_by_user_no(job)
         if not found:
+            try:                                          # not an external driver: is it an internal employee's number?
+                internal = self.dms.search_internal_by_user_no(job) or self.dms.search_internal_by_job_number(job)
+            except DmsAuthError:
+                raise
+            except Exception:  # noqa: BLE001 - a courtesy lookup only
+                log.exception("internal lookup after an external employee-number miss failed")
+                internal = []
+            if internal:
+                x = internal[0]
+                self.audit.log(event="internal_only", detail="employee number is an internal employee", **base)
+                return None, None, Outcome(INVALID, f"{job} 在外部员工里没有，但它是**内部员工**的工号：{x.name_masked}"
+                                           f"（{STATUS_NAME.get(x.status, x.status)} · 组织 {x.group_names or '-'} · 岗位 {x.post_name or '-'}）。"
+                                           + ("改在职 / 离职" if any_status else "添加/移除岗位、换车队")
+                                           + "只支持外部员工（司机），机器人不能改内部员工的组织和岗位，请到 DMS「内部员工」里改，或找 IT。"
+                                           + ("" if any_status else "要给内部员工开菜单权限请用：加权限 <工号> <菜单名>。"))
             self.audit.log(event="not_found", **base)
             return None, None, Outcome(NOTFOUND, f"员工ID {job} 没查到（外部员工里没有）。")
         active = list(found) if any_status else [s for s in found if s.status == ACTIVE]
