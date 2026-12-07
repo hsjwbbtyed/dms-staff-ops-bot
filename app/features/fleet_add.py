@@ -61,6 +61,7 @@ class FleetSuggest(Outcome):
     button per name; a tap re-runs the command with that name instead of the typed word."""
     options: tuple = ()
     word: str = ""
+    label: str = "车队"          # what is being chosen: "车队" or "岗位"
 
 
 @dataclass(frozen=True)
@@ -270,8 +271,9 @@ class FleetService:
         loose = [(pid, name) for pid, name, _code in posts if _norm(text) in _norm(name)]
         if len(loose) == 1:
             return loose[0], None
-        if len(loose) > 1:
-            return None, Outcome(INVALID, f"岗位「{text}」匹配到多个，请写得更完整一些：{'、'.join(n for _, n in loose)}")
+        if len(loose) > 1:                                # several fit: one button each (a tap re-runs the command with that exact name)
+            return None, FleetSuggest(INVALID, f"岗位「{text}」匹配到多个，请写得更完整一些：{'、'.join(n for _, n in loose)}",
+                                      options=tuple(n for _, n in loose[:MAX_SUGGEST]), word=text, label="岗位")
         names = "、".join(n for _, n, _c in posts[:15]) or "（无）"
         return None, Outcome(NOTFOUND, f"在 {group.name} 下找不到你可分配的岗位「{text}」。可选：{names}")
 
@@ -353,7 +355,8 @@ class FleetService:
             return None, Outcome(NOOP, f"{who} 在 {group.name} 里没有岗位「{post[1]}」，无需移除。")
         if len(mine["postList"]) == 1:
             return None, Outcome(INVALID, f"「{post[1]}」是 {who} 在 {group.name} 里的最后一个岗位，移除后该组织下就没有岗位了，"
-                                          "这种情况没有验证过，机器人不处理。请先给他加另一个岗位再移除这个，或到 DMS 里处理。")
+                                          "让他整个退出这个组织，机器人没有验证过，不处理。办法：先给他加另一个岗位再移除这个；"
+                                          "如果是要换去别的供应商的车队，用「添加 <手机号> <新车队> <岗位>」（跨供应商转车队，会退出旧车队）；其他情况请到 DMS 里处理。")
         mine["postList"].remove(post[0])
         return Plan(staff, group, post[0], post[1], "remove_post", tuple(dtos), phone, remove=True), None
 
@@ -789,8 +792,11 @@ class FleetService:
         conf, new_sup = self._supplier_conflicts(rest, new)
         if conf:
             held = "、".join(f"{n}（{sp}）" for _, n, sp in conf)
+            drop_names = "、".join([old.name] + [n for _, n, _s in conf])
+            post_words = " ".join(old_names.get(p, "") for p in mine_old["postList"][:1])
             return None, Outcome(INVALID, f"{who} 除了 {old.name} 还挂着 {held}，和 {new.name}（{new_sup}）不是同一供应商，"
-                                          "换车队不处理这种情况，请找 IT。")
+                                          f"一个人只能在同一供应商的车队里，所以不能直接换。要整体转过去，请用：添加 <手机号> {new.name} {post_words or '<岗位>'}"
+                                          f"（跨供应商转车队，会弹确认卡，写明他将退出 {drop_names}，点确认才执行）。")
         mine_new = next((d for d in rest if int(d["groupId"]) == new.group_id), None)
         if mine_new is not None:
             mine_new["postList"] = list(dict.fromkeys([*mine_new["postList"], *mine_old["postList"]]))
@@ -844,8 +850,8 @@ class FleetService:
                         return FleetSuggest(NOTFOUND, bad.text, options=tuple(near), word=words[0] if len(words) == 1 else
                                             next((w for w in words if "-" in w), words[0])), None
                 return bad or Outcome(NOTFOUND, USAGE_SWAP), None
-            if left or len(found) > 2:
-                return Outcome(INVALID, f"没看懂「{' '.join(left) or '、'.join(g.name for g in found)}」。{USAGE_SWAP}"), None
+            if len(found) > 2:
+                return Outcome(INVALID, f"没看懂「{'、'.join(g.name for g in found)}」。{USAGE_SWAP}"), None
             loaded, bad = self._load_staff(raw_phone, base)
             if bad:
                 return bad, None
@@ -882,6 +888,10 @@ class FleetService:
             if bad:
                 self.audit.log(event="refused", target_user_no=staff.user_no, detail=f"swap {old.name}->{new.name}", **base)
                 return bad, None
+            # words that are not a 车队: fine when they only name the posts he carries over ("transfer to X driver"); else say so
+            unknown = [w for w in left if not any(_norm(w) in _norm(n) for _, n in plan.posts)]
+            if unknown:
+                return Outcome(INVALID, f"没看懂「{' '.join(unknown)}」。{USAGE_SWAP}"), None
         except DmsAuthError as e:
             return self._auth(e, base), None
         except DmsError as e:

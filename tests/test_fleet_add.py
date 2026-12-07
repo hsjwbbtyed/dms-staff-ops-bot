@@ -1256,3 +1256,44 @@ def test_employee_id_that_is_an_internal_number_says_so_instead_of_not_found(tmp
     lark.replies.clear()
     b._handle(CTX, "添加 999999 LDJ-M88 driver")
     assert "没查到" in " ".join(lark.replies)
+
+
+def test_english_filler_words_role_post_are_dropped():
+    assert route("Remove manager role 7725550001 LDJ-M88").words == ("manager", "LDJ-M88")
+    assert route("add 7725550001 LDJ-M88 driver position").words == ("LDJ-M88", "driver")
+    assert "role" not in route("Transfer to LDJ-M88 role driver 7725550001").words
+
+
+def test_swap_ignores_a_trailing_post_word_that_is_the_carried_post(tmp_path):
+    fake = _swap_fake()
+    s, _ = svc(tmp_path, fake)
+    out, plan = s.prepare_swap("7725550001", ("LDJ-M88", "driver"), CTX)       # "transfer to LDJ-M88 driver"
+    assert out.kind == CONFIRM and plan.new_group.name == "LDJ-M88"
+    out, plan = s.prepare_swap("7725550001", ("LDJ-M88", "banana"), CTX)       # a word that is neither: still refused
+    assert out.kind == INVALID and "banana" in out.text and plan is None
+
+
+def test_swap_blocked_by_another_supplier_points_to_the_transfer_command(tmp_path):
+    fake = FakeFleetDms(groups=[{"groupId": 159, "postList": [115]}, {"groupId": 2, "postList": [115]}], suppliers=True)
+    s, _ = svc(tmp_path, fake)
+    out, p = s.prepare_swap("7725550001", ("LDJ-M88", "TEST-DSP"), CTX)
+    assert p is None and "添加 <手机号> LDJ-M88 Driver" in out.text and "确认" in out.text
+
+
+def test_removing_the_last_post_explains_what_to_do_instead(tmp_path):
+    fake = FakeFleetDms(groups=[{"groupId": 158, "postList": [115]}])
+    s, _ = svc(tmp_path, fake)
+    out, _p = s.prepare("7725550001", ("LDJ-M88", "driver"), CTX, remove=True)
+    assert out.kind == INVALID and "跨供应商转车队" in out.text
+
+
+def test_ambiguous_post_on_add_offers_one_button_per_candidate(tmp_path):
+    fake = FakeFleetDms()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "添加 7725550001 LDJ-M88 driv")                              # Driver / DSP Driver Lead / Driver Sorter all contain it
+    (msg_type, card), = lark.sent
+    assert msg_type == "interactive" and "选一个岗位" in str(card)
+    names = [x["text"]["content"] for x in card["elements"][1]["actions"]]
+    assert len(names) >= 2 and all("driv" in n.lower() for n in names)
+    value = card["elements"][1]["actions"][0]["value"]
+    assert value["act"] == "staff_pick"

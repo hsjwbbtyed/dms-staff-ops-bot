@@ -1219,7 +1219,8 @@ class StaffOpsBot:
         (act staff_pick); the confirm card still follows, nothing changes on the tap."""
         base = _CUR_TEXT.get()
         els = [{"tag": "div", "text": {"tag": "lark_md", "content":
-                f"**没有找到车队「{out.word}」。你是不是想选：**\n点选后会接着做你刚才的指令（还会弹确认卡）："}}]
+                (f"**没有找到车队「{out.word}」。你是不是想选：**\n" if out.label == "车队" else
+                 f"**岗位「{out.word}」匹配到多个，请选一个：**\n") + "点选后会接着做你刚才的指令（还会弹确认卡）："}}]
         buttons = []
         for name in out.options:
             nonce = uuid.uuid4().hex
@@ -1234,7 +1235,7 @@ class StaffOpsBot:
                                       "private": ctx.private, "ts": int(time.time())}})
         els.append({"tag": "action", "actions": buttons})
         return {"config": {"wide_screen_mode": True},
-                "header": {"title": {"tag": "plain_text", "content": "选一个车队"}, "template": "orange"}, "elements": els}
+                "header": {"title": {"tag": "plain_text", "content": f"选一个{out.label}"}, "template": "orange"}, "elements": els}
 
     def _swap_pick_card(self, out: SwapChoice, ctx: Ctx) -> dict:
         """He holds several fleets: one button per fleet to replace. A tap re-runs the command with that fleet's name

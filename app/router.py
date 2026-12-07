@@ -66,6 +66,13 @@ _REPLACE_WORD = re.compile(r"替换成|替换为|替换|换成|换为|\b(?:repla
 _LINK_WORDS = {"并", "并且", "同时", "然后", "再", "以及", "和", "与", "把", "将", "在", "从", "对", "and", "then", "also", "&", "+"}
 _FILLER_SUFFIX = ("权限", "角色", "岗位")        # "manager权限" -> "manager" (only when glued to another word)
 _FILLER = {"权限", "角色", "岗位", "职位", "站点", "车队", "组织", "一个", "的", "给", "把", "为"}   # words people add around a command
+_FILLER_EN = {"role", "roles", "post", "posts", "position", "positions", "permission", "permissions", "access"}   # "remove manager role", "transfer to X role driver"
+
+
+def _is_filler(w: str) -> bool:
+    return w in _FILLER or w.casefold() in _FILLER_EN
+
+
 _ADD_WORD = re.compile(r"添加|加入|新增|增加|新加|追加|加角色|加岗位|分配角色|分配岗位|加到|" + _CJK_NO.format("加")
                        + r"|\b(?:add|assign|append)\b", re.I)        # after _GRANT_WORD: "添加权限 …" is the menu feature
 _RESET_WORD = re.compile(r"重置|重设|重新设置|重新设定|初始化密码|改密码|改密|修改密码|更改密码|找回密码|忘记密码|忘了密码|重发密码|发送密码|发新密码"
@@ -305,7 +312,7 @@ def _compound(t: str, dry: bool) -> "Route":
         return re.sub(r"[,，、;；]", " ", seg).split()
 
     def keep(words) -> tuple[str, ...]:
-        return tuple(_trim_suffix(w) for w in words if not _phone_word(w) and not (job and _job_word(w)) and w not in _FILLER
+        return tuple(_trim_suffix(w) for w in words if not _phone_word(w) and not (job and _job_word(w)) and not _is_filler(w)
                      and w.lower() not in _LINK_WORDS)
 
     phones = tuple(dict.fromkeys(d for w in toks(text) if (d := _phone_word(w))))
@@ -450,7 +457,7 @@ def route(text: str) -> Route | None:
         phones = tuple(dict.fromkeys(d for w in ws if (d := _phone_word(w))))
         job, ws = _pull_job(ws, phones)
         return Route(FLEET_SWAP, phones[0] if phones else None, dry=dry, phones=phones, job=job,
-                     words=tuple(_trim_suffix(w) for w in ws if not _phone_word(w) and w not in _FILLER
+                     words=tuple(_trim_suffix(w) for w in ws if not _phone_word(w) and not _is_filler(w)
                                  and w.casefold() not in {"到", "去", "为", "成", "to"}))
     if _CREATE_EXT_WORD.search(t):            # always the card: name / phone / mailbox / fleet are typed there, the post is picked
         return Route(CREATE_EXT, None, dry=dry)
@@ -490,7 +497,7 @@ def route(text: str) -> Route | None:
         phones = tuple(dict.fromkeys(d for w in ws if (d := _phone_word(w))))
         job, ws = _pull_job(ws, phones)
         return Route(FLEET_REMOVE, phones[0] if phones else None, dry=dry, phones=phones, job=job,
-                     words=tuple(_trim_suffix(w) for w in ws if not _phone_word(w) and w not in _FILLER))
+                     words=tuple(_trim_suffix(w) for w in ws if not _phone_word(w) and not _is_filler(w)))
     a = _ADD_WORD.search(t)
     if a:                                         # "添加 <手机号> LDJ-M88 Driver", any order
         ws = re.sub(r"试运行|\bdry\b", " ", t[:a.start()] + " " + t[a.end():], flags=re.I)
@@ -498,7 +505,7 @@ def route(text: str) -> Route | None:
         phones = tuple(dict.fromkeys(d for w in ws if (d := _phone_word(w))))
         job, ws = _pull_job(ws, phones)
         return Route(FLEET, phones[0] if phones else None, dry=dry, phones=phones, job=job,
-                     words=tuple(_trim_suffix(w) for w in ws if not _phone_word(w) and w not in _FILLER))
+                     words=tuple(_trim_suffix(w) for w in ws if not _phone_word(w) and not _is_filler(w)))
     reset = bool(_RESET_WORD.search(t))
     left = bool(_LEFT_WORD.search(t))
     active = bool(_ACTIVE_WORD.search(t))
