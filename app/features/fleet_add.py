@@ -475,6 +475,26 @@ class FleetService:
             return None, Outcome(INVALID, f"员工ID {staff.user_no} 已离职，不能修改。")
         return (staff, detail, phone), None
 
+    def _segment_posts(self, group: Group, text: str) -> list[str]:
+        """`text` read as a run of WHOLE post names of this organisation (no separators: "driver DSP manager DSP owner" ->
+        Driver, DSP Manager, DSP Owner). The split with the fewest pieces wins. [] when the words are not exactly such a run."""
+        names: dict[str, str] = {}
+        for _pid, name, code in self.dms.group_posts(group.group_id):
+            names.setdefault(_norm(name), name)
+            if code:
+                names.setdefault(_norm(code), name)
+        toks = text.split()
+        best: list[list[str] | None] = [[]] + [None] * len(toks)
+        for i in range(1, len(toks) + 1):
+            for j in range(i):
+                if best[j] is None:
+                    continue
+                hit = names.get(_norm(" ".join(toks[j:i])))
+                if hit and (best[i] is None or len(best[j]) + 1 < len(best[i])):
+                    best[i] = best[j] + [hit]
+        out = best[len(toks)] or []
+        return list(dict.fromkeys(out))
+
     def prepare_batch(self, ops, ctx: Ctx, dry: bool = False) -> tuple[Outcome, "BatchPlan | None"]:
         """`ops`: ("add" | "remove", phone, words) per line. Each line is checked exactly like a single request. The ones that can
         be done go on one confirm card; the others are listed with the reason (a line that needs a choice or a transfer
@@ -485,6 +505,9 @@ class FleetService:
         for i, (kind, phone, words) in enumerate(ops):
             out, plan = self.prepare(phone, words, ctx, dry, remove=(kind == "remove"))
             label = phone
+            if out.kind == CONFIRM and isinstance(plan, MultiPlan):
+                problems.append(f"{label}：这一行要加多个岗位，要单独确认，请单独发这一条")
+                continue
             if out.kind == CONFIRM and isinstance(plan, Plan):
                 if plan.kind == "transfer":
                     problems.append(f"{label}：这一条会让他退出另一个供应商的车队，要单独确认，请单独发这一条")
@@ -574,6 +597,9 @@ class FleetService:
             else:
                 post, bad = self._find_post(group, post_text)
                 if bad:
+                    segs = self._segment_posts(group, post_text)
+                    if len(segs) >= 2:                     # "add driver DSP manager DSP owner GAD-NEL": several whole post names in a row
+                        return self.prepare_multi(raw_phone, (group.name,), tuple(("add", (n,)) for n in segs), ctx, dry)
                     self.audit.log(event="not_found", detail=f"post={post_text[:40]}", **base)
                     return bad, None
                 loaded, bad = self._load_staff(raw_phone, base)

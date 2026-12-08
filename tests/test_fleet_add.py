@@ -1297,3 +1297,25 @@ def test_ambiguous_post_on_add_offers_one_button_per_candidate(tmp_path):
     assert len(names) >= 2 and all("driv" in n.lower() for n in names)
     value = card["elements"][1]["actions"][0]["value"]
     assert value["act"] == "staff_pick"
+
+
+def test_several_post_names_in_a_row_become_one_multi_add_card(tmp_path):
+    fake = FakeFleetDms()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "add driver DSP manager to 7725550001 TEST-DSP for")          # TEST-DSP has Driver and DSP Manager
+    (msg_type, card), = lark.sent
+    assert msg_type == "interactive" and fake.updates == []
+    value = card["elements"][1]["actions"][0]["value"]
+    assert value["act"] == "fleet_multi" and sorted(value["adds"]) == [112, 115]
+    b.on_card(_click(value))
+    b._pool.shutdown(wait=True)
+    (body,) = fake.updates
+    assert {115, 112} <= set(next(d for d in body["baseUserGroupsDTOList"] if d["groupId"] == 2)["postList"])
+
+
+def test_a_run_of_words_that_are_not_whole_post_names_is_still_refused(tmp_path):
+    fake = FakeFleetDms()
+    s, _ = svc(tmp_path, fake)
+    out, plan = s.prepare("7725550001", ("TEST-DSP", "driver", "banana"), CTX)
+    assert plan is None and out.kind == NOTFOUND and fake.updates == []
+    assert s._segment_posts(next(g for g in s.dms.list_groups() if g.name == "TEST-DSP"), "driver DSP manager") == ["Driver", "DSP Manager"]

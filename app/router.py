@@ -66,7 +66,8 @@ _REPLACE_WORD = re.compile(r"替换成|替换为|替换|换成|换为|\b(?:repla
 _LINK_WORDS = {"并", "并且", "同时", "然后", "再", "以及", "和", "与", "把", "将", "在", "从", "对", "and", "then", "also", "&", "+"}
 _FILLER_SUFFIX = ("权限", "角色", "岗位")        # "manager权限" -> "manager" (only when glued to another word)
 _FILLER = {"权限", "角色", "岗位", "职位", "站点", "车队", "组织", "一个", "的", "给", "把", "为"}   # words people add around a command
-_FILLER_EN = {"role", "roles", "post", "posts", "position", "positions", "permission", "permissions", "access"}   # "remove manager role", "transfer to X role driver"
+_FILLER_EN = {"role", "roles", "post", "posts", "position", "positions", "permission", "permissions", "access",
+              "and", "to", "for", "the", "a", "an", "as", "with", "also", "plus", "please", "pls"}   # "remove manager role", "transfer to X role driver"
 
 
 def _is_filler(w: str) -> bool:

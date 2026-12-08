@@ -30,7 +30,7 @@ from .features.create_staff import CreateService
 from .features.create_staff import confirm_card as create_card
 from .features.create_external import CreateExternalService, confirm_card as create_ext_card
 from .features.reset_pwd import RESET_NEED_EMAIL, ResetService, choice_card, confirm_card
-from .features.fleet_add import FleetService, PICK, PIN, StaffChoice, SwapChoice, FleetSuggest
+from .features.fleet_add import FleetService, MultiPlan, PICK, PIN, StaffChoice, SwapChoice, FleetSuggest
 from .features.fleet_add import confirm_card as fleet_card
 from .features.fleet_add import confirm_card_multi as fleet_multi_card
 from .features.fleet_add import confirm_card_batch as fleet_batch_card
@@ -1021,8 +1021,8 @@ class StaffOpsBot:
             elif r.feature in (FLEET, FLEET_REMOVE):
                 out, plan = self.fleet.prepare(r.phone, r.words, ctx, r.dry, remove=r.feature == FLEET_REMOVE)
                 if out.kind == CONFIRM and plan:
-                    self._send_card(ctx,
-                                   fleet_card(plan, ctx, r.dry or self.cfg.fleet.dry_run, uuid.uuid4().hex))
+                    self._send_card(ctx, (fleet_multi_card if isinstance(plan, MultiPlan) else fleet_card)(
+                        plan, ctx, r.dry or self.cfg.fleet.dry_run, uuid.uuid4().hex))
                 else:
                     self._deliver(out, ctx, r, what="移除岗位" if r.feature == FLEET_REMOVE else "添加组织/岗位")
             elif r.feature == GRANT:
