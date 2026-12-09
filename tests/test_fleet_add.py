@@ -1331,3 +1331,26 @@ def test_six_digit_number_that_is_an_internal_GL_job_number_is_recognised(tmp_pa
     text = " ".join(lark.replies)
     assert "内部员工" in text and "GL700509" not in text.replace("内部员工的工号", "") or "内部员工" in text
     assert "没查到" not in text and lark.sent == []
+
+
+def test_typo_in_a_post_name_offers_the_look_alike_posts_as_buttons(tmp_path):
+    fake = FakeFleetDms()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "添加 7725550001 LDJ-M88 driveer sortr")
+    (msg_type, card), = lark.sent
+    assert msg_type == "interactive" and "选一个岗位" in str(card)
+    names = [x["text"]["content"] for x in card["elements"][1]["actions"]]
+    assert names == ["Driver Sorter"]
+    s, _ = svc(tmp_path, fake)
+    out, _p = s.prepare("7725550001", ("LDJ-M88", "zzzzqq"), CTX)
+    assert out.kind == NOTFOUND and not getattr(out, "options", ())          # nothing close: the plain list of posts
+
+
+def test_internal_staff_found_by_phone_is_labelled_with_the_job_number(tmp_path):
+    fake = FakeFleetDms()
+    fake.internal = [{"userIdStr": "I1", "userNo": "508901", "jobNumber": "GL508901", "userName": "H*", "phoneNumber": "3528889573",
+                      "groupNames": "Gofo-Express", "postName": "IT Support", "status": "0"}]
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "添加 3528889573 LDJ-M88 driver")
+    text = " ".join(lark.replies)
+    assert "内部员工" in text and "工号 GL508901" in text and "员工ID 508901" not in text

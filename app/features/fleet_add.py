@@ -275,7 +275,31 @@ class FleetService:
             return None, FleetSuggest(INVALID, f"岗位「{text}」匹配到多个，请写得更完整一些：{'、'.join(n for _, n in loose)}",
                                       options=tuple(n for _, n in loose[:MAX_SUGGEST]), word=text, label="岗位")
         names = "、".join(n for _, n, _c in posts[:15]) or "（无）"
+        near = self._near_posts(text, [n for _, n, _c in posts])
+        if near:                                          # a typo ("specilist"): one button per look-alike post
+            return None, FleetSuggest(NOTFOUND, f"在 {group.name} 下找不到你可分配的岗位「{text}」。你是不是想写：{'、'.join(near)}？可选：{names}",
+                                      options=tuple(near), word=text, label="岗位")
         return None, Outcome(NOTFOUND, f"在 {group.name} 下找不到你可分配的岗位「{text}」。可选：{names}")
+
+    @staticmethod
+    def _near_posts(text: str, names: list[str]) -> list[str]:
+        """Posts whose words each match one typed word closely ("station operation specilist" -> "Station Operations Specialist")."""
+        typed = [w for w in re.split(r"[\s,，、]+", text.casefold()) if w]
+        if not typed:
+            return []
+        scored: list[tuple[float, str]] = []
+        for n in names:
+            toks = [w for w in re.split(r"[^\w]+", n.casefold()) if w]
+            if not toks:
+                continue
+            ratios = []
+            for w in typed:
+                best = max((difflib.SequenceMatcher(None, w, t).ratio() for t in toks), default=0)
+                ratios.append(best)
+            if min(ratios) >= 0.75:
+                scored.append((sum(ratios) / len(ratios) - 0.01 * abs(len(toks) - len(typed)), n))
+        scored.sort(key=lambda x: -x[0])
+        return [n for _s, n in scored[:5]]
 
     def _find_held_post(self, group: Group, text: str, have: set[int], who: str
                         ) -> tuple[tuple[int, str] | None, list[tuple[int, str]] | None, Outcome | None]:
@@ -427,7 +451,7 @@ class FleetService:
                 internal = []
             if internal:
                 self.audit.log(event="internal_only", detail=f"{len(internal)} internal match(es)", **base)
-                rows = "\n".join(f"· 员工ID {x.user_no} {x.name_masked}　{STATUS_NAME.get(x.status, x.status)}　"
+                rows = "\n".join(f"· 工号 {x.job_number or x.user_no} {x.name_masked}　{STATUS_NAME.get(x.status, x.status)}　"
                                  f"组织 {x.group_names or '-'}　岗位 {x.post_name or '-'}" for x in internal[:3])
                 return None, Outcome(INVALID, f"{phone} 在外部员工里没有，但在**内部员工**里查到了：\n{rows}\n"
                                               "添加/移除岗位、换车队目前只支持外部员工（司机），机器人不能改内部员工的组织和岗位，"
