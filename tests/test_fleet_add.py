@@ -76,6 +76,11 @@ class FakeFleetDms:
             return ok({"records": recs, "total": len(recs)})
         if path.endswith("/getUserDetail"):
             return ok(self.detail())
+        if path.endswith("/internalStaffUserUpdate"):
+            self.internal_updates = getattr(self, "internal_updates", []) + [body]
+            if self.update_works:
+                self.vos = [dict(d) for d in body["baseUserGroupsDTOList"]]
+            return ok(True)
         if path.endswith("/externalStaffUserUpdate"):
             self.updates.append(body)
             dtos = body["baseUserGroupsDTOList"]
@@ -1354,3 +1359,84 @@ def test_internal_staff_found_by_phone_is_labelled_with_the_job_number(tmp_path)
     b._handle(CTX, "添加 3528889573 LDJ-M88 driver")
     text = " ".join(lark.replies)
     assert "内部员工" in text and "工号 GL508901" in text and "员工ID 508901" not in text
+
+
+# ---------------------------------------------------------------- internal employees: add / remove post
+def _internal_fake(groups=None):
+    fake = FakeFleetDms(groups=groups)
+    fake.internal = [{"userIdStr": "I1", "userNo": "508901", "jobNumber": "GL508901", "userName": "H*", "phoneNumber": fake.phone,
+                      "groupNames": "Gofo-Express", "postName": "IT Support", "status": "0"}]
+    fake.status = "0"
+    return fake
+
+
+def _internal_bot(tmp_path, fake, owner="ou_1", dry=False):
+    cfg = Config(fleet=FeatureCfg(True, dry, ["oc_1"], []), owner_open_id=owner, bot_allowed_open_ids=["ou_1"])
+    lark = FakeLark()
+    return StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "i.db")), lark), lark
+
+
+def test_internal_employee_add_post_by_phone_confirm_then_write(tmp_path):
+    fake = _internal_fake()
+    fake.external_hidden = True
+    fake.handler_orig = fake.handler
+    b, lark = _internal_bot(tmp_path, fake)
+    # make the external search come back empty so the number is "internal only"
+    orig = fake.handler
+    def handler(req):
+        if req.url.path.endswith("/externalStaffUserPage/desensitize"):
+            return httpx.Response(200, json={"code": 200, "data": {"records": [], "total": 0}})
+        return orig(req)
+    fake.handler = handler
+    b, lark = _internal_bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 添加 7725550001 LDJ-M88 driver")
+    (msg_type, card), = lark.sent
+    assert msg_type == "interactive" and "内部员工" in card["header"]["title"]["content"]
+    assert getattr(fake, "internal_updates", []) == [] and fake.updates == []
+    value = card["elements"][1]["actions"][0]["value"]
+    assert value["act"] == "internal_post"
+    assert "处理中" in b.on_card(_click(value)).toast.content
+    b._pool.shutdown(wait=True)
+    assert len(fake.internal_updates) == 1 and fake.updates == []
+    assert fake.internal_updates[0]["userType"] == "00"
+    assert any(d["groupId"] == 158 and 115 in d["postList"] for d in fake.vos)
+    assert "不能用「撤回」" in sent_text(lark.sent[-1])
+    assert "已处理过" in b.on_card(_click(value)).toast.content and len(fake.internal_updates) == 1
+
+
+def test_internal_employee_by_gl_number_remove_and_dry(tmp_path):
+    fake = _internal_fake(groups=[{"groupId": 158, "postList": [115, 116]}])
+    orig = fake.handler
+    def handler(req):
+        if req.url.path.endswith("/externalStaffUserPage/desensitize"):
+            return httpx.Response(200, json={"code": 200, "data": {"records": [], "total": 0}})
+        return orig(req)
+    fake.handler = handler
+    b, lark = _internal_bot(tmp_path, fake, dry=True)
+    b._handle(CTX, "@_user_1 移除 GL508901 LDJ-M88 driver")
+    (msg_type, card), = lark.sent
+    value = card["elements"][1]["actions"][0]["value"]
+    assert value["rm"] is True and value["dry"] is True
+    b.on_card(_click(value))
+    b._pool.shutdown(wait=True)
+    assert getattr(fake, "internal_updates", []) == []                      # dry-run never writes
+    assert "试运行" in sent_text(lark.sent[-1])
+
+
+def test_internal_post_refused_for_non_grant_admin_and_on_click(tmp_path):
+    fake = _internal_fake()
+    orig = fake.handler
+    def handler(req):
+        if req.url.path.endswith("/externalStaffUserPage/desensitize"):
+            return httpx.Response(200, json={"code": 200, "data": {"records": [], "total": 0}})
+        return orig(req)
+    fake.handler = handler
+    b, lark = _internal_bot(tmp_path, fake, owner="ou_boss")                # ou_1 is NOT an admin
+    b._handle(CTX, "@_user_1 添加 7725550001 LDJ-M88 driver")
+    assert lark.sent == [] and "管理员" in lark.replies[-1]
+    # a forged click from a non-admin is refused too
+    value = {"act": "internal_post", "requester": "ou_1", "uid": "I1", "gid": 158, "pid": 115, "phone": fake.phone,
+             "dry": False, "nonce": "n1", "rm": False}
+    b.on_card(_click(value))
+    b._pool.shutdown(wait=True)
+    assert getattr(fake, "internal_updates", []) == []

@@ -517,6 +517,15 @@ class DmsClient:
         if body.get("data") is not True:
             raise DmsError(body.get("code"), f"update returned data={body.get('data')!r}")
 
+    def update_internal_groups(self, detail: dict, group_dtos: list[dict]) -> None:
+        """Save an INTERNAL employee with new organisation/post assignments (status unchanged). HAR (内部员工管理 → 修改):
+        POST internalStaffUserUpdate with the same body as the external one but userType "00"; `groups` stays as DMS returned it."""
+        payload = build_update_payload(detail, str(detail.get("status", "0")), group_dtos)
+        payload["userType"] = "00"
+        body = self._call("POST", "/bas-baseapi/pc/user-info/internalStaffUserUpdate", json=payload, retry_limited=1)
+        if body.get("data") is not True:
+            raise DmsError(body.get("code"), f"update returned data={body.get('data')!r}")
+
     def update_external_state(self, detail: dict, status: str, group_dtos: list[dict], multi: int | None = None) -> None:
         """Save an external employee with exactly this status and organisation/post list (撤回 restores a snapshot)."""
         payload = build_update_payload(detail, status, group_dtos)

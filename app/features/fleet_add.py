@@ -65,6 +65,13 @@ class FleetSuggest(Outcome):
 
 
 @dataclass(frozen=True)
+class InternalOnly(Outcome):
+    """The number is an INTERNAL employee, not a driver. `text` explains it (the fallback when the bot does not go on);
+    the bot hands `staff` to the internal-post service for 添加 / 移除 岗位."""
+    staff: object = None
+
+
+@dataclass(frozen=True)
 class SwapChoice(Outcome):
     """He holds several fleets and the command named only the new one: `options` = ((old Group, post names), ...).
     The bot shows one button per old fleet; a tap re-runs the command with that fleet's name added."""
@@ -393,6 +400,19 @@ class FleetService:
         (None, Outcome) when he cannot be found or is not unique."""
         base = self._base(ctx, False, phone=job)
         if job.upper().startswith("GL"):                         # GL… is an internal employee's number
+            if not any_status:
+                try:
+                    internal = self.dms.search_internal_by_job_number(job.upper())
+                except DmsAuthError:
+                    raise
+                except Exception:  # noqa: BLE001 - courtesy lookup
+                    log.exception("internal lookup by GL number failed")
+                    internal = []
+                if len(internal) == 1:
+                    x = internal[0]
+                    self.audit.log(event="internal_only", detail="GL number is an internal employee", **base)
+                    return None, None, InternalOnly(INVALID, f"{job} 是内部员工：{x.name_masked}（组织 {x.group_names or '-'} · 岗位 {x.post_name or '-'}）。",
+                                                    staff=x)
             self.audit.log(event="not_found", detail="internal employee number", **base)
             return None, None, Outcome(NOTFOUND, f"{job} 是内部员工的工号。添加/移除岗位、换车队只适用于外部员工（司机）；"
                                            "内部员工要开菜单权限请用：加权限 <工号> <菜单名>。" if not any_status else
@@ -410,11 +430,12 @@ class FleetService:
             if internal:
                 x = internal[0]
                 self.audit.log(event="internal_only", detail="employee number is an internal employee", **base)
-                return None, None, Outcome(INVALID, f"{job} 在外部员工里没有，但它是**内部员工**的工号：{x.name_masked}"
+                return None, None, InternalOnly(INVALID, f"{job} 在外部员工里没有，但它是**内部员工**的工号：{x.name_masked}"
                                            f"（{STATUS_NAME.get(x.status, x.status)} · 组织 {x.group_names or '-'} · 岗位 {x.post_name or '-'}）。"
                                            + ("改在职 / 离职" if any_status else "添加/移除岗位、换车队")
                                            + "只支持外部员工（司机），机器人不能改内部员工的组织和岗位，请到 DMS「内部员工」里改，或找 IT。"
-                                           + ("" if any_status else "要给内部员工开菜单权限请用：加权限 <工号> <菜单名>。"))
+                                           + ("" if any_status else "要给内部员工开菜单权限请用：加权限 <工号> <菜单名>。"),
+                                           staff=x if len(internal) == 1 else None)
             self.audit.log(event="not_found", **base)
             return None, None, Outcome(NOTFOUND, f"员工ID {job} 没查到（外部员工里没有）。")
         active = list(found) if any_status else [s for s in found if s.status == ACTIVE]
@@ -453,9 +474,10 @@ class FleetService:
                 self.audit.log(event="internal_only", detail=f"{len(internal)} internal match(es)", **base)
                 rows = "\n".join(f"· 工号 {x.job_number or x.user_no} {x.name_masked}　{STATUS_NAME.get(x.status, x.status)}　"
                                  f"组织 {x.group_names or '-'}　岗位 {x.post_name or '-'}" for x in internal[:3])
-                return None, Outcome(INVALID, f"{phone} 在外部员工里没有，但在**内部员工**里查到了：\n{rows}\n"
+                return None, InternalOnly(INVALID, f"{phone} 在外部员工里没有，但在**内部员工**里查到了：\n{rows}\n"
                                               "添加/移除岗位、换车队目前只支持外部员工（司机），机器人不能改内部员工的组织和岗位，"
-                                              "请到 DMS「内部员工」里改，或找 IT。要给内部员工开菜单权限请用：加权限 <手机号> <菜单名>。")
+                                              "请到 DMS「内部员工」里改，或找 IT。要给内部员工开菜单权限请用：加权限 <手机号> <菜单名>。",
+                                     staff=internal[0] if len(internal) == 1 else None)
             self.audit.log(event="not_found", **base)
             return None, Outcome(NOTFOUND, f"{phone} 不存在（外部员工、内部员工里都没有），请核对手机号后重发。")
         pick = PICK.get()
