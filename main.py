@@ -78,6 +78,11 @@ def main() -> None:
     fixed = restrict_file_mode(cfg.audit_db_path)             # audit.db holds raw employee/task data: owner only
     if fixed:
         logging.info("restricted file mode (600) on %d database file(s)", len(fixed))
+    from app.sage_bridge import start_from_env      # Sage 入口（@Sage 发指令，以 Sage 身份回）：SAGE_BRIDGE_PORT 不设 = 关
+    try:
+        start_from_env(bot)
+    except Exception:  # noqa: BLE001 - the Sage entry must never keep the bot itself from starting
+        logging.exception("sage bridge failed to start")
     bot.run()
 
 
