@@ -37,7 +37,7 @@ import lark_oapi as lark
 from lark_oapi.api.contact.v3 import GetUserRequest
 
 from .core.lark import Lark
-from .router import HELP_CMD, MENU_CMD, route
+from .router import CHANGE_PHONE_CONFIRM, CREATE_EXT, GRANT, HELP_CMD, MENU_CMD, QUERY_ORG, RECALL_MSG, UNDO, route
 
 log = logging.getLogger(__name__)
 
@@ -181,6 +181,22 @@ def _response_dict(resp) -> dict:
         return {"toast": {"type": "error", "content": "处理失败，请重试。"}}
 
 
+_ASKING = re.compile(r"[?？吗么呢怎啥什为哪谁]")      # "…怎么关账号？" is a question, not the bare command word
+_NO_TARGET_OK = frozenset({GRANT, CHANGE_PHONE_CONFIRM, UNDO, QUERY_ORG, RECALL_MSG, CREATE_EXT})
+
+
+def actionable(r, text: str) -> bool:
+    """A command we should take from Sage: it names someone (phone / 工号 / name / batch), or it is a feature that needs
+    no number, or it is just the command word (which opens our form card). Anything else that merely contains one of our
+    keywords — "司机离职了怎么关账号？" — is a question for Sage, not "没有识别到手机号" from us."""
+    from .bot import _BARE_FORM
+    if r.feature in _NO_TARGET_OK or r.phone or r.job or r.phones or r.name or r.batch or r.targets:
+        return True
+    bare = re.sub(r"@_user_\d+|\s", "", text or "")
+    return bool(_BARE_FORM.get((r.feature, bool(r.remove))) or _BARE_FORM.get((r.feature, False))) \
+        and len(bare) <= 8 and not re.search(r"[\d*]", bare) and not _ASKING.search(bare)
+
+
 class SageEntry:
     """The two things Sage forwards: a message that @-mentioned Sage, and a click on a card Sage sent for us."""
 
@@ -202,6 +218,8 @@ class SageEntry:
         r = route(text)
         if not r or r.feature in (MENU_CMD, HELP_CMD):
             return {"claimed": False, "why": "not a command"}
+        if not actionable(r, text):
+            return {"claimed": False, "why": "no target"}
         self.bot.on_message(data)
         return {"claimed": True, "feature": r.feature}
 

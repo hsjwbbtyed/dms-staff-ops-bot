@@ -88,6 +88,8 @@ def test_not_a_command_or_not_allowed_is_left_to_sage(tmp_path):
     main, sb, entry, proxy, fake = make(tmp_path)
     assert entry.event(ev("@_user_1 你好"))["claimed"] is False                    # would be the menu card: Sage answers
     assert entry.event(ev("@_user_1 帮助"))["claimed"] is False
+    assert entry.event(ev("@_user_1 司机离职了怎么关账号？"))["claimed"] is False         # a question with our keyword
+    assert entry.event(ev("@_user_1 离职"))["claimed"] is True                             # bare command word: our form card
     assert entry.event(ev("@_user_1 离职 7725550001", who="on_unknown"))["claimed"] is False   # no such person
     main, sb, entry, proxy, fake = make(tmp_path, allowed=(OTHER,))
     assert entry.event(ev("@_user_1 离职 7725550001"))["claimed"] is False         # not allowed here: silence on our side
