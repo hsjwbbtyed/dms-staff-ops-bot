@@ -376,7 +376,8 @@ class FleetService:
         found = self.dms.search_external_by_user_no(job)
         if not found:
             try:                                          # not an external driver: is it an internal employee's number?
-                internal = self.dms.search_internal_by_user_no(job) or self.dms.search_internal_by_job_number(job)
+                internal = (self.dms.search_internal_by_job_number("GL" + job) or self.dms.search_internal_by_job_number(job)
+                            or self.dms.search_internal_by_user_no(job))        # 6 digits: the 工号 is usually GL + digits (same order as 查询)
             except DmsAuthError:
                 raise
             except Exception:  # noqa: BLE001 - a courtesy lookup only

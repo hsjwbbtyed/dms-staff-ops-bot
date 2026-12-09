@@ -71,7 +71,8 @@ class FakeFleetDms:
             return ok({"records": recs, "total": len(recs)})
         if path.endswith("/internalStaffUserPage/desensitize") and getattr(self, "internal", None):
             recs = [r for r in self.internal if (body["phoneNumber"] and r["phoneNumber"] == body["phoneNumber"])
-                    or (body.get("userNo") and r["userNo"] == body["userNo"])]
+                    or (body.get("userNo") and r["userNo"] == body["userNo"])
+                    or (body.get("jobNumber") and r.get("jobNumber") == body["jobNumber"])]
             return ok({"records": recs, "total": len(recs)})
         if path.endswith("/getUserDetail"):
             return ok(self.detail())
@@ -1319,3 +1320,14 @@ def test_a_run_of_words_that_are_not_whole_post_names_is_still_refused(tmp_path)
     out, plan = s.prepare("7725550001", ("TEST-DSP", "driver", "banana"), CTX)
     assert plan is None and out.kind == NOTFOUND and fake.updates == []
     assert s._segment_posts(next(g for g in s.dms.list_groups() if g.name == "TEST-DSP"), "driver DSP manager") == ["Driver", "DSP Manager"]
+
+
+def test_six_digit_number_that_is_an_internal_GL_job_number_is_recognised(tmp_path):
+    fake = FakeFleetDms()
+    fake.internal = [{"userIdStr": "I9", "userNo": "5000123", "jobNumber": "GL700509", "userName": "李*", "phoneNumber": "3125550199",
+                      "groupNames": "BOS01", "postName": "站长", "status": "0"}]
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "添加 700509 bos01 station sorter")                      # 700509 = GL700509, an internal employee
+    text = " ".join(lark.replies)
+    assert "内部员工" in text and "GL700509" not in text.replace("内部员工的工号", "") or "内部员工" in text
+    assert "没查到" not in text and lark.sent == []
