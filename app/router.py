@@ -30,9 +30,10 @@ _EMAIL = re.compile(r"[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+")
 # what the user typed/sees, so only the visible text is ever parsed.
 _MAILTO = re.compile(r"\[([^\]]*)\]\(mailto:[^)]*\)")
 _GRANT_WORD = re.compile(r"加权限|开权限|添加权限|分配权限|开通权限|菜单权限|add\s*权限|grant\s*权限"
-                         r"|\b(?:add|assign|give)[\s\-_]*(?:menu[\s\-_]*)?(?:permissions?|perms?|access|menus?)\b|\bgrant(?:\s+(?:menu\s+)?(?:permissions?|perms?|access|menus?))?\b", re.I)
+                         r"|加功能权限|加个权限|加点权限|给权限|加功能|加个功能|开功能|开通功能|添加功能|新增功能|分配功能|加菜单|添加菜单|开菜单|开通菜单|授权|赋权|给.{0,12}?开(?:通)?权限"
+                         r"|\bgive\b.{0,30}?\b(?:permissions?|perms?|access)\b|\b(?:add|assign|give)[\s\-_]*(?:menu[\s\-_]*)?(?:permissions?|perms?|access|menus?|functions?)\b|\bgrant(?:\s+(?:menu\s+)?(?:permissions?|perms?|access|menus?))?\b", re.I)
 # 减权限: the verb must sit right next to 权限 / menu / permission ("减权限", "删菜单权限", "remove permission", "revoke access")
-_GRANT_RM_WORD = re.compile(r"(?:减|删除|删掉|删|移除|取消|收回|去掉|撤销|撤掉|回收)\s*(?:菜单)?\s*权限|减\s*菜单|删\s*菜单"
+_GRANT_RM_WORD = re.compile(r"(?:减|删除|删掉|删|移除|取消|收回|去掉|撤销|撤掉|回收)\s*(?:菜单|功能)?\s*权限|减\s*(?:菜单|功能)|删\s*(?:菜单|功能)|(?:取消|收回|撤销|回收|去掉|移除)\s*(?:授权|功能|菜单)"
                             r"|\b(?:remove|revoke|delete|del|drop|take[\s\-_]*away)[\s\-_]*(?:menu[\s\-_]*)?(?:permissions?|perms?|access|menus?)\b"
                             r"|\b(?:rm|remove|revoke)[\s\-_]*(?:menu|perm|permission)s?\b", re.I)
 _RECALL_MSG_WORD = re.compile(r"^\s*(?:撤回|撤销|撤掉|删除|删掉|recall|delete)\s*(?:一下|下)?\s*(?:机器人)?(?:刚才的?|刚刚的?|上一条|那条|最近的?)?\s*(?:消息|message|messages|msg)\s*(?:(\d{1,2})\s*条?)?\s*(?:吧|一下|啊|哦|了|谢谢)?\s*$", re.I)
@@ -74,7 +75,7 @@ def _is_filler(w: str) -> bool:
     return w in _FILLER or w.casefold() in _FILLER_EN
 
 
-_ADD_WORD = re.compile(r"添加|加入|新增|增加|新加|追加|加角色|加岗位|分配角色|分配岗位|加到|" + _CJK_NO.format("加")
+_ADD_WORD = re.compile(r"添加|加入|新增|增加|新加|追加|加角色|加岗位|加个岗位|加个角色|加点岗位|开岗位|开通岗位|分配角色|分配岗位|加到|" + _CJK_NO.format("加")
                        + r"|\b(?:add|assign|append)\b", re.I)        # after _GRANT_WORD: "添加权限 …" is the menu feature
 _RESET_WORD = re.compile(r"重置|重设|重新设置|重新设定|初始化密码|改密码|改密|修改密码|更改密码|找回密码|忘记密码|忘了密码|重发密码|发送密码|发新密码"
                          r"|\b(?:reset|change|forgot(?:ten)?|forget)[\s_-]*(?:password|pwd|pw)\b|\breset\b|\bresetpwd\b", re.I)
@@ -403,7 +404,7 @@ def route(text: str) -> Route | None:
     email = m.group().lower() if m else ""
     if m:                                   # keep the email's digits out of phone extraction
         text = text[:m.start()] + " " + text[m.end():]
-    t = re.sub(r"[把将](?=[+\d(])", " ", _squash(strip_mentions(text)))      # "把7725550001加到…": the 把 glued to a number
+    t = re.sub(r"[把将给为对](?=[+\d(])", " ", _squash(strip_mentions(text)))      # "把7725550001加到…": the 把 glued to a number
     if _MENU_WORD.match(t):
         return Route(MENU_CMD, None)
     if _HELP_WORD.match(t):

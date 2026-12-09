@@ -1440,3 +1440,17 @@ def test_internal_post_refused_for_non_grant_admin_and_on_click(tmp_path):
     b.on_card(_click(value))
     b._pool.shutdown(wait=True)
     assert getattr(fake, "internal_updates", []) == []
+
+
+def test_more_add_remove_keywords_route_to_the_right_feature():
+    from app.router import route, GRANT, FLEET
+    for t in ("加功能 7725550001 路区集包", "加个权限 7725550001 路区集包", "授权 7725550001 站点签入", "赋权 7725550001 站点签入",
+              "加菜单 7725550001 站点签入", "开功能 7725550001 站点签入", "给权限 7725550001 站点签入",
+              "give 7725550001 access 站点签入", "给 7725550001 开通权限 路区集包"):
+        r = route(t)
+        assert r and r.feature == GRANT and not r.remove, t
+    for t in ("减功能 7725550001 站点签入", "去掉功能 7725550001 站点签入", "取消授权 7725550001 站点签入"):
+        r = route(t)
+        assert r and r.feature == GRANT and r.remove, t
+    r = route("给7725550001加个岗位 LDJ-M88 driver")
+    assert r.feature == FLEET and r.phone == "7725550001" and r.words == ("LDJ-M88", "driver")
