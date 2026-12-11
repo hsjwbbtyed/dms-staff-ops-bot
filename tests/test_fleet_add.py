@@ -1498,3 +1498,73 @@ def test_internal_remove_done_card_is_not_red():
     plan = Plan(st, Group(158, "EWR.H", 4), 9, "Dispatch Lead", "remove_post", (), "4128802900", remove=True)
     card = done_card(plan, st, "· 站点 EWR.H：x", "ou_1")
     assert card["header"]["template"] not in ("red", "carmine") and "已移除岗位" in card["header"]["title"]["content"]
+
+
+# ---------------------------------------------------------------- Driver 置顶
+def test_router_driver_first_keywords():
+    from app.router import route, DRIVER_FIRST
+    for t in ("driver置顶 7725550001 TEST-DSP", "把 driver 放最前面 7725550001 TEST-DSP", "置顶 driver 7725550001 TEST-DSP",
+              "move driver to top 7725550001 TEST-DSP", "7725550001 TEST-DSP driver first", "driver岗位置顶 TEST-DSP 7725550001"):
+        r = route(t)
+        assert r and r.feature == DRIVER_FIRST and r.phone == "7725550001" and r.words == ("TEST-DSP",), t
+    r = route("driver置顶 502423 TEST-DSP")
+    assert r.feature == DRIVER_FIRST and r.job == "502423" and r.words == ("TEST-DSP",)
+
+
+def test_driver_first_archives_then_writes_driver_first_and_keeps_the_rest_in_order(tmp_path):
+    fake = FakeFleetDms(groups=[{"groupId": 2, "postList": [112, 115]}, {"groupId": 118, "postList": [259]}])
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 driver置顶 7725550001 TEST-DSP")
+    (msg_type, card), = lark.sent
+    assert msg_type == "interactive" and fake.updates == []
+    assert "DSP Manager → Driver" in card["elements"][0]["text"]["content"] and "**修改后：Driver → DSP Manager**" in card["elements"][0]["text"]["content"]
+    value = card["elements"][1]["actions"][0]["value"]
+    assert value["act"] == "driver_first"
+    assert b.on_card(_click(value, who="ou_evil")).toast.content.startswith("只有发起人")
+    assert "处理中" in b.on_card(_click(value)).toast.content
+    b._pool.shutdown(wait=True)
+    (upd,) = fake.updates
+    assert next(d for d in upd["baseUserGroupsDTOList"] if d["groupId"] == 2)["postList"] == [115, 112]
+    assert next(d for d in upd["baseUserGroupsDTOList"] if d["groupId"] == 118)["postList"] == [259]      # other groups untouched
+    assert "置顶" in sent_text(lark.sent[-1])
+    rows = sqlite3.connect(tmp_path / "b.db").execute("select event, detail from audit order by id").fetchall()
+    assert [e for e, _ in rows if e in ("attempt", "ok")] == ["attempt", "ok"]
+    assert "DSP Manager', 'Driver'" in next(d for e, d in rows if e == "attempt") or "DSP Manager" in next(d for e, d in rows if e == "attempt")
+
+
+def test_driver_first_adds_driver_when_missing_and_noops_when_already_first(tmp_path):
+    fake = FakeFleetDms(groups=[{"groupId": 2, "postList": [112]}])
+    s, _ = svc(tmp_path, fake)
+    from app.features.driver_first import DriverFirstService
+    d = DriverFirstService(s, False)
+    out, plan = d.prepare("7725550001", ("TEST-DSP",), CTX)
+    assert out.kind == CONFIRM and plan.added and plan.after == ("Driver", "DSP Manager")
+    fake2 = FakeFleetDms(groups=[{"groupId": 2, "postList": [115, 112]}])
+    out, plan = DriverFirstService(svc(tmp_path, fake2)[0], False).prepare("7725550001", ("TEST-DSP",), CTX)
+    assert out.kind == NOOP and plan is None
+    fake3 = FakeFleetDms(groups=[{"groupId": 118, "postList": [259]}])
+    out, plan = DriverFirstService(svc(tmp_path, fake3)[0], False).prepare("7725550001", ("TEST-DSP",), CTX)
+    assert out.kind == INVALID and "不在" in out.text
+
+
+def test_driver_first_verify_failure_escalates_and_dry_run_writes_nothing(tmp_path):
+    fake = FakeFleetDms(groups=[{"groupId": 2, "postList": [112, 115]}], update_works=False)
+    s, db = svc(tmp_path, fake)
+    from app.features.driver_first import DriverFirstService
+    d = DriverFirstService(s, False)
+    out = d.execute("E1", 2, "7725550001", False, CTX)
+    assert out.kind == ESCALATE and "verify_failed" in events(db)
+    fake = FakeFleetDms(groups=[{"groupId": 2, "postList": [112, 115]}])
+    out = DriverFirstService(svc(tmp_path, fake)[0], False).execute("E1", 2, "7725550001", True, CTX)
+    assert out.kind == DRY and fake.updates == []
+
+
+def test_driver_first_respects_the_bot_wide_allowlist_for_command_and_click(tmp_path):
+    fake = FakeFleetDms(groups=[{"groupId": 2, "postList": [112, 115]}])
+    b, lark = _bot(tmp_path, fake, allowed=["ou_other"])
+    b._handle(CTX, "@_user_1 driver置顶 7725550001 TEST-DSP")
+    assert "没有使用" in lark.replies[-1] and lark.sent == []
+    value = {"act": "driver_first", "requester": "ou_1", "uid": "E1", "gid": 2, "phone": "7725550001", "dry": False, "nonce": "n"}
+    b.on_card(_click(value))
+    b._pool.shutdown(wait=True)
+    assert fake.updates == []

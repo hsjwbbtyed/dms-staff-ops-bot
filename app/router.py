@@ -20,6 +20,7 @@ STATUS, RESET, GRANT, FLEET, FLEET_REMOVE, QUERY = ("status", "reset_pwd", "menu
                                                     "query")
 CHANGE_PHONE, CHANGE_PHONE_CONFIRM = "change_phone", "change_phone_confirm"
 FLEET_SWAP = "fleet_swap"          # move a driver from his current 车队 to another one, posts unchanged
+DRIVER_FIRST = "driver_first"      # put the Driver post first in a driver's post list of one organisation
 CREATE_EXT = "create_external"     # create ONE external staff member (name, phone, mailbox, fleet; post chosen on the confirm card)
 CREATE = "create_staff"            # create internal temp-worker accounts (org + post + department + phones + mailbox)
 
@@ -64,6 +65,10 @@ _MASKED = re.compile(r"\d[\d\-]*\*{2,}[\d\-]*\d")      # "112***2600": a number 
 _CJK_NO = r"(?<![\u4e00-\u9fff]){}(?![\u4e00-\u9fff])"                 # a lone character, not inside a word
 _REMOVE_WORD = re.compile(r"移出|移除|去掉|删除|删掉|移走|撤掉|" + _CJK_NO.format("删")
                           + r"|\b(?:remove|delete|del|drop|revoke)\b", re.I)   # reverse of 添加; checked first
+_DRIVER_FIRST_WORD = re.compile(
+    r"driver\s*(?:岗位|角色)?\s*(?:置顶|置頂|放(?:到)?(?:最)?前(?:面)?|排(?:到)?(?:最)?(?:前面?|第一位?)|提(?:到)?(?:最)?前(?:面)?|优先|first|"
+    r"(?:to|at|on)\s+(?:the\s+)?(?:top|front|first))|(?:置顶|置頂)\s*driver|\b(?:move|put|set|make)\s+driver\s+(?:to\s+|at\s+)?(?:the\s+)?(?:top|front|first)\b|"
+    r"driver\s*(?:岗位|角色)\s*(?:置顶|放前面)", re.I)
 _REPLACE_WORD = re.compile(r"替换成|替换为|替换|换成|换为|\b(?:replace|swap)\b", re.I)   # "X 换成 Y" = remove X + add Y
 _LINK_WORDS = {"并", "并且", "同时", "然后", "再", "以及", "和", "与", "把", "将", "在", "从", "对", "and", "then", "also", "&", "+"}
 _FILLER_SUFFIX = ("权限", "角色", "岗位")        # "manager权限" -> "manager" (only when glued to another word)
@@ -169,6 +174,7 @@ HELP_LINES = {          # the bot lists only the features that are switched on (
     "fleet": "· 添加岗位：添加 / 新增 / 加入 / add / assign / append <手机号> <组织或车队> <岗位>\n"
              "· 移除岗位：移除 / 移出 / 删除 / 去掉 / remove / delete / del / drop / revoke <手机号> <组织或车队> <岗位>\n"
              "  顺序不限；一条里可同时添加并移除；换岗位写「把A换成B」/ replace / swap；外部员工可用员工ID（6 位）代替手机号；内部员工（仅管理员）用手机号或工号，可写「内部」，如 添加 内部 501059 EWR.H <岗位>\n"
+             "· Driver 置顶：driver置顶 / 置顶 driver / driver first <手机号或员工ID> <组织或车队>，把 Driver 排到这个组织岗位列表的最前面，其他岗位按原顺序排在后面（没有 Driver 会先加上；可发「撤回」改回）\n"
              "· 多人派送：开通多人派送 / 关闭多人派送 <手机号或工号>（司机；多人时每行写一个，可发「撤回」改回）",
     # shown only in a private chat with an allowed person (help_text(private=True)); never in groups
     "grant": "· 加权限：加权限 / add menu / add permission / grant <手机号或工号…> <菜单名>，给这几个人加菜单权限。菜单名说个大概就行（如 路区集包），机器人会翻遍所有菜单系统自己找，不用写站点、也不用写菜单系统，顺序不限；想给某站点所有单站点临时工一起开，写 加权限 <站点> <菜单名>",
@@ -475,6 +481,15 @@ def route_raw(text: str) -> Route | None:
     if tail:                                # "7725550001 撤回": the word may also come last, but only after a bare number
         return Route(UNDO, extract_phone_digits(tail.group(1)))
     dry = "试运行" in t or bool(re.search(r"\bdry\b", t, re.I))
+    df = _DRIVER_FIRST_WORD.search(t)
+    if df:                                        # "driver置顶 7725550001 LDJ-M88"
+        ws = re.sub(r"试运行|\bdry\b", " ", t[:df.start()] + " " + t[df.end():], flags=re.I)
+        ws = re.sub(r"[,，、;；]", " ", ws).split()
+        phones = tuple(dict.fromkeys(d for w in ws if (d := _phone_word(w))))
+        job, ws = _pull_job(ws, phones)
+        return Route(DRIVER_FIRST, phones[0] if phones else None, dry=dry, phones=phones, job=job,
+                     words=tuple(_trim_suffix(w) for w in ws if not _phone_word(w) and not _is_filler(w)
+                                 and w.casefold() not in {"driver", "司机"}))
     sw = _SWAP_WORD.search(t)
     if sw and not _CREATE_WORD.search(t):         # "换车队 <手机号> LDJ-M88": the new 车队; the old one is looked up
         ws = re.sub(r"试运行|\bdry\b", " ", t[:sw.start()] + " " + t[sw.end():], flags=re.I)
