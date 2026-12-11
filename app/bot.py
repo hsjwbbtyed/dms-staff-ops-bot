@@ -30,7 +30,7 @@ from .features.create_staff import CreateService
 from .features.create_staff import confirm_card as create_card
 from .features.create_external import CreateExternalService, confirm_card as create_ext_card
 from .features.reset_pwd import RESET_NEED_EMAIL, ResetService, choice_card, confirm_card
-from .features.fleet_add import FleetService, InternalOnly, MultiPlan, PICK, PIN, StaffChoice, SwapChoice, FleetSuggest
+from .features.fleet_add import BatchPlan, FleetService, InternalOnly, MultiPlan, PICK, PIN, StaffChoice, SwapChoice, FleetSuggest
 from .features.fleet_add import confirm_card as fleet_card
 from .features.fleet_add import confirm_card_multi as fleet_multi_card
 from .features.fleet_add import confirm_card_batch as fleet_batch_card
@@ -49,7 +49,7 @@ from .features.multi_delivery import MultiDeliveryService
 from .features.multi_delivery import confirm_card as multi_card, confirm_card_batch as multi_batch_card
 from .features.status import StatusService
 from .features.driver_first import DriverFirstService, confirm_card as driver_first_card
-from .features.internal_posts import InternalPostService, confirm_card as internal_post_card
+from .features.internal_posts import InternalPostService, MultiOrgPlan, confirm_card as internal_post_card, confirm_card_multi as internal_multi_card
 from .features.status import confirm_card_batch as status_batch_card
 from .features.status import confirm_card as status_card
 from .router import (MULTI, _squash, MAX_QUERY_TARGETS, CHANGE_PHONE, CREATE, CREATE_EXT, FLEET_SWAP, DRIVER_FIRST, CHANGE_PHONE_CONFIRM, FLEET, FLEET_BATCH, FLEET_MULTI, FLEET_REMOVE, GRANT, HELP_CMD, MENU_CMD, MENU_ITEMS, RECALL_MSG, HELP_LINES, HELP_EN, MENU_FORMS, OPTIONAL_FIELDS, QUERY, QUERY_ORG, RESET, UNDO, STATUS,
@@ -1038,7 +1038,7 @@ class StaffOpsBot:
                 if isinstance(out, InternalOnly) and out.staff is not None:       # not a driver: an internal employee
                     return self._internal_post(ctx, r, out)
                 if out.kind == CONFIRM and plan:
-                    self._send_card(ctx, (fleet_multi_card if isinstance(plan, MultiPlan) else fleet_card)(
+                    self._send_card(ctx, (fleet_batch_card if isinstance(plan, BatchPlan) else fleet_multi_card if isinstance(plan, MultiPlan) else fleet_card)(
                         plan, ctx, r.dry or self.cfg.fleet.dry_run, uuid.uuid4().hex))
                 else:
                     self._deliver(out, ctx, r, what="移除岗位" if r.feature == FLEET_REMOVE else "添加组织/岗位")
@@ -1700,7 +1700,8 @@ class StaffOpsBot:
                                    + "\n给内部员工加 / 移除岗位只有管理员可以操作，请找管理员（IT）。")
         out, plan = self.internal_posts.prepare(hit.staff, r.words, ctx, r.dry, remove=r.feature == FLEET_REMOVE)
         if out.kind == CONFIRM and plan:
-            self._send_card(ctx, internal_post_card(plan, ctx, r.dry or self.cfg.fleet.dry_run, uuid.uuid4().hex))
+            make = internal_multi_card if isinstance(plan, MultiOrgPlan) else internal_post_card
+            self._send_card(ctx, make(plan, ctx, r.dry or self.cfg.fleet.dry_run, uuid.uuid4().hex))
         else:
             self._deliver(out, ctx, r, what="内部员工添加/移除岗位")
 
@@ -1709,8 +1710,12 @@ class StaffOpsBot:
         if not self._grant_admin(requester):
             return self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> 给内部员工加 / 移除岗位只有管理员可以操作。'})
         try:
-            out = self.internal_posts.execute(value["uid"], int(value["gid"]), int(value["pid"]), value.get("phone", ""),
-                                              bool(value.get("dry")), ctx, bool(value.get("rm")))
+            if value.get("pairs"):
+                out = self.internal_posts.execute_multi(value["uid"], [(int(g), int(p)) for g, p in value["pairs"]],
+                                                        value.get("phone", ""), bool(value.get("dry")), ctx, bool(value.get("rm")))
+            else:
+                out = self.internal_posts.execute(value["uid"], int(value["gid"]), int(value["pid"]), value.get("phone", ""),
+                                                  bool(value.get("dry")), ctx, bool(value.get("rm")))
         except Exception:  # noqa: BLE001
             log.exception("internal post change failed")
             out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "internal post execute raised, see log")

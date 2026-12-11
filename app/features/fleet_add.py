@@ -258,6 +258,20 @@ class FleetService:
             lines.append(f"❌ 没有「{w}」" + (f"。相近的：{'、'.join(dict.fromkeys(near[:6]))}" if near else ""))
         return "\n".join(lines)
 
+    def split_orgs(self, words: tuple[str, ...]) -> tuple[list[Group], tuple[str, ...]]:
+        """Every word that names an organisation (in written order, no repeats) and the words that are left (the post).
+        `添加 GL700963 BDL01, BDR01 Operation Support Specialist` -> ([BDL01, BDR01], ("Operation", "Support", "Specialist"))."""
+        groups = self.dms.list_groups()
+        by_name = {_norm(g.name): g for g in groups}
+        found, rest = {}, []
+        for w in words:
+            g = by_name.get(_norm(w)) or (by_name.get(_org_key(w)) if _org_key(w) != _norm(w) else None)
+            if g:
+                found.setdefault(g.group_id, g)
+            else:
+                rest.append(w)
+        return list(found.values()), tuple(rest)
+
     def _group_and_post_text(self, words: tuple[str, ...]) -> tuple[Group | None, str, Outcome | None]:
         group, pos, bad = self._lookup_group([list(words)])
         if bad:
@@ -632,6 +646,13 @@ class FleetService:
         if not words:
             return Outcome(INVALID, USAGE_REMOVE if remove else USAGE), None
         try:
+            orgs, rest = self.split_orgs(words)
+            if len(orgs) >= 2 and rest:                  # "添加 <号码> BDL01, BDR01 <岗位>": the same post in several organisations
+                out, plan = self.prepare(raw_phone, (orgs[0].name, *rest), ctx, dry, remove=remove)
+                if isinstance(out, InternalOnly) or out.kind != CONFIRM or isinstance(plan, RemoveChoice):
+                    return out, plan                     # an internal employee, or a problem with the person / post: as for one org
+                ops = tuple(("remove" if remove else "add", raw_phone, (g.name, *rest)) for g in orgs)
+                return self.prepare_batch(ops, ctx, dry)
             group, post_text, bad = self._group_and_post_text(words)
             if bad:
                 self.audit.log(event="not_found", detail=f"words={' '.join(words)[:60]}", **base)

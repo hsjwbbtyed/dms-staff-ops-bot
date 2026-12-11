@@ -1568,3 +1568,64 @@ def test_driver_first_respects_the_bot_wide_allowlist_for_command_and_click(tmp_
     b.on_card(_click(value))
     b._pool.shutdown(wait=True)
     assert fake.updates == []
+
+
+# ---------------------------------------------------------------- the same post in several organisations at once
+def _no_external(fake):
+    orig = fake.handler
+
+    def handler(req):
+        if req.url.path.endswith("/externalStaffUserPage/desensitize"):
+            return httpx.Response(200, json={"code": 200, "data": {"records": [], "total": 0}})
+        return orig(req)
+    fake.handler = handler
+
+
+def test_internal_employee_same_post_in_several_organisations_one_card_one_write(tmp_path):
+    fake = _internal_fake()
+    _no_external(fake)
+    b, lark = _internal_bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 添加 内部 7725550001 LDJ-M88, TEST-DSP driver")
+    (msg_type, card), = lark.sent
+    body = card["elements"][0]["text"]["content"]
+    assert "共 2 个组织" in body and "LDJ-M88" in body and "TEST-DSP" in body
+    value = card["elements"][1]["actions"][0]["value"]
+    assert value["act"] == "internal_post" and sorted(p[0] for p in value["pairs"]) == [2, 158]
+    assert getattr(fake, "internal_updates", []) == []
+    b.on_card(_click(value))
+    b._pool.shutdown(wait=True)
+    (upd,) = fake.internal_updates                                          # ONE write for both organisations
+    got = {d["groupId"]: d["postList"] for d in upd["baseUserGroupsDTOList"]}
+    assert got[158] == [115] and got[2] == [115] and got[118] == [259] and fake.updates == []
+    assert "共 2 个组织" in sent_text(lark.sent[-1])
+
+
+def test_internal_multi_org_remove_and_post_missing_in_one_org(tmp_path):
+    fake = _internal_fake(groups=[{"groupId": 158, "postList": [115, 151]}, {"groupId": 2, "postList": [115, 112]},
+                                  {"groupId": 159, "postList": [115]}])
+    _no_external(fake)
+    b, lark = _internal_bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 移除 内部 7725550001 LDJ-M88, TEST-DSP, LDJ01 driver")
+    (msg_type, card), = lark.sent
+    body = card["elements"][0]["text"]["content"]
+    assert "不会处理的" in body and "LDJ01" in body                          # not a member there
+    value = card["elements"][1]["actions"][0]["value"]
+    assert value["rm"] is True and len(value["pairs"]) == 2
+    b.on_card(_click(value))
+    b._pool.shutdown(wait=True)
+    (upd,) = fake.internal_updates
+    got = {d["groupId"]: d["postList"] for d in upd["baseUserGroupsDTOList"]}
+    assert got[158] == [151] and got[2] == [112] and got[159] == [115]
+
+
+def test_external_driver_same_post_in_several_organisations_goes_on_one_batch_card(tmp_path):
+    fake = FakeFleetDms()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 添加 7725550001 LDJ-M88, TEST-DSP driver")
+    (msg_type, card), = lark.sent
+    value = card["elements"][1]["actions"][0]["value"]
+    assert value["act"] == "fleet_batch" and sorted(i[1] for i in value["items"]) == [2, 158]
+    b.on_card(_click(value))
+    b._pool.shutdown(wait=True)
+    assert len(fake.updates) == 2
+    assert "成功 2 条" in sent_text(lark.sent[-1])
