@@ -1488,3 +1488,13 @@ def test_fleet_menu_form_has_employee_type_dropdown_and_no_driver_wording():
     assert "司机" not in fields[2][2] and "driver" not in fields[2][1].lower()
     r = route(tmpl.format(op="添加", scope="内部", phone="GL700509", org="BOS01", post="Station Sorter"))
     assert r.feature == "fleet_add" and r.scope == "internal" and r.job == "GL700509"
+
+
+def test_internal_remove_done_card_is_not_red():
+    from app.features.internal_posts import done_card
+    from app.core.dms import Group, Staff
+    from app.features.fleet_add import Plan
+    st = Staff("internal", "I1", "501059", "Paopao", "", "", "", "0", job_number="GL501059")
+    plan = Plan(st, Group(158, "EWR.H", 4), 9, "Dispatch Lead", "remove_post", (), "4128802900", remove=True)
+    card = done_card(plan, st, "· 站点 EWR.H：x", "ou_1")
+    assert card["header"]["template"] not in ("red", "carmine") and "已移除岗位" in card["header"]["title"]["content"]

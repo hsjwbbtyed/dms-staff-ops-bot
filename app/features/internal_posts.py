@@ -212,7 +212,7 @@ def done_card(plan: Plan, staff: Staff, current: str, requester: str) -> dict:
             f"**修改后该员工的组织 / 岗位**\n" + "\n".join(lines))
     return {"config": {"wide_screen_mode": True},
             "header": {"title": {"tag": "plain_text", "content": ("✅ 内部员工：已移除岗位" if rm else "✅ 内部员工：已添加岗位")},
-                       "template": "red" if rm else "green"},
+                       "template": "violet" if rm else "green"},
             "elements": [{"tag": "div", "text": {"tag": "lark_md", "content": body}},
                          {"tag": "note", "elements": [{"tag": "plain_text", "content":
                           "内部员工的修改不能用「撤回」，要改回请再发一条移除 / 添加。"}]}]}
