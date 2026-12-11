@@ -1400,7 +1400,8 @@ def test_internal_employee_add_post_by_phone_confirm_then_write(tmp_path):
     assert len(fake.internal_updates) == 1 and fake.updates == []
     assert fake.internal_updates[0]["userType"] == "00"
     assert any(d["groupId"] == 158 and 115 in d["postList"] for d in fake.vos)
-    assert "不能用「撤回」" in sent_text(lark.sent[-1])
+    assert lark.sent[-1][0] == "interactive" and "已添加岗位" in lark.sent[-1][1]["header"]["title"]["content"]
+    assert "👉 **车队 LDJ-M88：Driver**" in sent_text(lark.sent[-1]) and "不能用「撤回」" in json.dumps(lark.sent[-1][1], ensure_ascii=False)
     assert "已处理过" in b.on_card(_click(value)).toast.content and len(fake.internal_updates) == 1
 
 

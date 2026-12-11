@@ -11,7 +11,7 @@ HAR: POST internalStaffUserUpdate, body = the detail with `baseUserGroupsDTOList
 from __future__ import annotations
 
 import logging
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from ..core.audit import Audit
 from ..core.card import with_cancel
@@ -23,6 +23,12 @@ from .fleet_add import KIND, FleetService, Plan, _describe, _dtos
 log = logging.getLogger(__name__)
 FEATURE = "fleet_add"
 ACT = "internal_post"
+
+
+@dataclass(frozen=True)
+class InternalDone(Outcome):
+    """A finished change: `text` is the plain message, `card` the result card the bot sends instead (None = text only)."""
+    card: dict | None = None
 
 
 class InternalPostService:
@@ -149,9 +155,11 @@ class InternalPostService:
                 self.audit.log(event="verify_failed", target_user_no=user_no, detail=reason, **base)
                 return Outcome(ESCALATE, f"工号 {user_no} 修改未生效，已转人工处理。", reason)
             self.audit.log(event="ok", target_user_no=user_no, detail=what, **base)
-            return Outcome(DONE, f"{self._who(staff)} 已{_describe(plan, done=True)}。\n"
-                                 "（内部员工的修改不能用「撤回」，要改回请再发一条移除 / 添加。）\n\n"
-                                 f"该员工目前的组织/岗位：\n{self.fleet._current(after)}")
+            current = self.fleet._current(after)
+            text = (f"{self._who(staff)} 已{_describe(plan, done=True)}。\n"
+                    "（内部员工的修改不能用「撤回」，要改回请再发一条移除 / 添加。）\n\n"
+                    f"该员工目前的组织/岗位：\n{current}")
+            return InternalDone(DONE, text, card=done_card(plan, staff, current, ctx.requester))
         except DmsAuthError as e:
             return self.fleet._auth(e, base)
         except DmsError as e:
@@ -187,3 +195,24 @@ def confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
                     "value": {"act": ACT, "requester": ctx.requester, "uid": s.user_id_str, "gid": plan.group.group_id,
                               "pid": plan.post_id, "phone": plan.phone, "dry": dry, "nonce": nonce, "rm": plan.remove}}]}]}
     return with_cancel(card, ctx.requester, ACT, nonce)
+
+
+def done_card(plan: Plan, staff: Staff, current: str, requester: str) -> dict:
+    """Result card: what was added / removed is the first, biggest thing on it; the employee's present list marks that line."""
+    rm = plan.remove
+    kind = KIND.get(plan.group.type, "组织")
+    lines = []
+    for ln in current.splitlines():
+        lines.append(("👉 **" + ln.lstrip("· ").strip() + "**") if plan.group.name in ln else ln)
+    head = ("➖ 已移除岗位" if rm else "➕ 已添加岗位")
+    if plan.kind == "add_group":
+        head = "➕ 已加入组织并添加岗位"
+    body = (f"<at id={requester}></at>\n\n**{head}：{plan.post_name}**\n**{kind}：{plan.group.name}**\n\n"
+            f"员工：{staff.name or staff.name_masked}　工号 {staff.job_number or staff.user_no}\n\n"
+            f"**修改后该员工的组织 / 岗位**\n" + "\n".join(lines))
+    return {"config": {"wide_screen_mode": True},
+            "header": {"title": {"tag": "plain_text", "content": ("✅ 内部员工：已移除岗位" if rm else "✅ 内部员工：已添加岗位")},
+                       "template": "red" if rm else "green"},
+            "elements": [{"tag": "div", "text": {"tag": "lark_md", "content": body}},
+                         {"tag": "note", "elements": [{"tag": "plain_text", "content":
+                          "内部员工的修改不能用「撤回」，要改回请再发一条移除 / 添加。"}]}]}

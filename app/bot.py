@@ -1692,7 +1692,10 @@ class StaffOpsBot:
         except Exception:  # noqa: BLE001
             log.exception("internal post change failed")
             out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "internal post execute raised, see log")
-        self._send_done(chat_id, requester, out, value.get("uid", ""))
+        if getattr(out, "card", None):
+            self.lark.send(chat_id, "interactive", out.card)
+        else:
+            self._send_done(chat_id, requester, out, value.get("uid", ""))
         self._ack(out, value)
         if out.kind == ESCALATE:
             self.alerts.fault(f"⚠️ 需人工处理：{out.owner_note}\n功能：内部员工添加/移除岗位\n{self.lark.who(requester, chat_id)}")

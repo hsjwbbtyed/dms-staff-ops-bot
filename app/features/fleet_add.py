@@ -281,7 +281,9 @@ class FleetService:
         if len(loose) > 1:                                # several fit: one button each (a tap re-runs the command with that exact name)
             return None, FleetSuggest(INVALID, f"岗位「{text}」匹配到多个，请写得更完整一些：{'、'.join(n for _, n in loose)}",
                                       options=tuple(n for _, n in loose[:MAX_SUGGEST]), word=text, label="岗位")
-        names = "、".join(n for _, n, _c in posts[:15]) or "（无）"
+        names = "、".join(n for _, n, _c in posts[:60]) or "（无）"
+        if len(posts) > 60:
+            names += f"…等共 {len(posts)} 个"
         near = self._near_posts(text, [n for _, n, _c in posts])
         if near:                                          # a typo ("specilist"): one button per look-alike post
             return None, FleetSuggest(NOTFOUND, f"在 {group.name} 下找不到你可分配的岗位「{text}」。你是不是想写：{'、'.join(near)}？可选：{names}",
