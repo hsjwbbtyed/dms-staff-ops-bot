@@ -1454,3 +1454,36 @@ def test_more_add_remove_keywords_route_to_the_right_feature():
         assert r and r.feature == GRANT and r.remove, t
     r = route("给7725550001加个岗位 LDJ-M88 driver")
     assert r.feature == FLEET and r.phone == "7725550001" and r.words == ("LDJ-M88", "driver")
+
+
+def test_internal_word_is_a_scope_not_part_of_the_post_name():
+    from app.router import route
+    r = route("加 内部 501059 EWR.H 调度组长")
+    assert r.feature == "fleet_add" and r.scope == "internal" and r.job == "501059" and r.words == ("EWR.H", "调度组长")
+    r = route("添加 外部员工 7725550001 LDJ-M88 driver")
+    assert r.scope == "external" and r.words == ("LDJ-M88", "driver")
+    r = route("add internal 7725550001 LDJ-M88 driver")
+    assert r.scope == "internal" and r.words == ("LDJ-M88", "driver")
+
+
+def test_grant_word_with_internal_employee_number_org_and_post_adds_a_post(tmp_path):
+    fake = _internal_fake()
+    fake.internal[0].update(userNo="501059", jobNumber="GL501059")
+    b, lark = _internal_bot(tmp_path, fake)
+    for text in ("@_user_1 加权限 内部 501059 LDJ-M88 driver", "@_user_1 加 内部 501059 LDJ-M88 driver",
+                 "@_user_1 授权 内部员工 GL501059 LDJ-M88 driver"):
+        lark.sent.clear()
+        b._handle(Ctx("ou_1", "oc_1", "om_" + text[-6:]), text)
+        (msg_type, card), = lark.sent
+        assert "内部员工" in card["header"]["title"]["content"], text
+        assert card["elements"][1]["actions"][0]["value"]["act"] == "internal_post"
+    assert getattr(fake, "internal_updates", []) == []
+
+
+def test_fleet_menu_form_has_employee_type_dropdown_and_no_driver_wording():
+    from app.router import MENU_FORMS, route
+    title, fields, tmpl = MENU_FORMS["fleet"]
+    assert [f[0] for f in fields] == ["op", "scope", "phone", "org", "post"]
+    assert "司机" not in fields[2][2] and "driver" not in fields[2][1].lower()
+    r = route(tmpl.format(op="添加", scope="内部", phone="GL700509", org="BOS01", post="Station Sorter"))
+    assert r.feature == "fleet_add" and r.scope == "internal" and r.job == "GL700509"

@@ -395,10 +395,24 @@ class FleetService:
         staff, phone, miss = self.staff_for_job(job, ctx, any_status)
         return phone, miss
 
-    def staff_for_job(self, job: str, ctx: Ctx, any_status: bool = False) -> "tuple[Staff | None, str | None, Outcome | None]":
+    def staff_for_job(self, job: str, ctx: Ctx, any_status: bool = False, scope: str = ""
+                      ) -> "tuple[Staff | None, str | None, Outcome | None]":
         """The driver's phone from his employee number (外部员工 call it 员工ID), read from DMS; the normal phone flow takes over.
         (None, Outcome) when he cannot be found or is not unique."""
         base = self._base(ctx, False, phone=job)
+        if scope == "internal" and not any_status and not job.upper().startswith("GL"):
+            try:                                         # the text said 内部: look among the internal employees first
+                internal = (self.dms.search_internal_by_job_number("GL" + job) or self.dms.search_internal_by_job_number(job)
+                            or self.dms.search_internal_by_user_no(job))
+            except DmsAuthError:
+                raise
+            except Exception:  # noqa: BLE001
+                log.exception("internal-first lookup failed")
+                internal = []
+            if len(internal) == 1:
+                x = internal[0]
+                self.audit.log(event="internal_only", detail="employee number, scope internal", **base)
+                return None, None, InternalOnly(INVALID, f"{job} 是内部员工：{x.name_masked}（组织 {x.group_names or '-'} · 岗位 {x.post_name or '-'}）。", staff=x)
         if job.upper().startswith("GL"):                         # GL… is an internal employee's number
             if not any_status:
                 try:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import dataclasses
 from dataclasses import dataclass
 
 from .core.dms import ACTIVE, EXTERNAL, INTERNAL, LEFT
@@ -159,6 +160,7 @@ class Route:
     count: int = 0                # recall_msg: how many of the latest bot messages (0 = one)
     remove: bool = False          # grant: 减权限 (take the menu away instead of adding it)
     captcha: str = ""             # change_phone_confirm: the SMS code the requester typed back
+    scope: str = ""               # fleet_add / fleet_remove / menu_grant: "internal" / "external" when the text says 内部 / 外部
 
 
 HELP_LINES = {          # the bot lists only the features that are switched on (and, for 加权限, only in a private chat)
@@ -166,7 +168,7 @@ HELP_LINES = {          # the bot lists only the features that are switched on (
              "· 查车队：查车队 / check fleet <名称>（也可写 是否存在 / exists），看这个组织/车队在不在 DMS",
     "fleet": "· 添加岗位：添加 / 新增 / 加入 / add / assign / append <手机号> <组织或车队> <岗位>\n"
              "· 移除岗位：移除 / 移出 / 删除 / 去掉 / remove / delete / del / drop / revoke <手机号> <组织或车队> <岗位>\n"
-             "  顺序不限；一条里可同时添加并移除；换岗位写「把A换成B」/ replace / swap；司机也可以用员工ID（6 位）代替手机号\n"
+             "  顺序不限；一条里可同时添加并移除；换岗位写「把A换成B」/ replace / swap；外部员工可用员工ID（6 位）代替手机号；内部员工（仅管理员）用手机号或工号，可写「内部」，如 添加 内部 501059 EWR.H <岗位>\n"
              "· 多人派送：开通多人派送 / 关闭多人派送 <手机号或工号>（司机；多人时每行写一个，可发「撤回」改回）",
     # shown only in a private chat with an allowed person (help_text(private=True)); never in groups
     "grant": "· 加权限：加权限 / add menu / add permission / grant <手机号或工号…> <菜单名>，给这几个人加菜单权限。菜单名说个大概就行（如 路区集包），机器人会翻遍所有菜单系统自己找，不用写站点、也不用写菜单系统，顺序不限；想给某站点所有单站点临时工一起开，写 加权限 <站点> <菜单名>",
@@ -221,10 +223,11 @@ MENU_FORMS = {
     "query": ("查询某人 · Look up a person", [("id", "手机号、员工号或车队名称 · Phone, employee ID or fleet name",
               "如 7725550001 / 700001 / BPT-KRV；多个用空格隔开，最多 10 个 · e.g. 7725550001 / 700001 / BPT-KRV; separate several with spaces, max 10")], "查 {id}"),
     "fleet": ("添加 / 移除岗位 · Add / remove a post", [("op", "要做什么 · Action", (("添加 Add", "添加"), ("移除 Remove", "移除"))),
-                              ("phone", "手机号 · Phone", "司机的手机号 · the driver's phone number"),
+                              ("scope", "员工类型 · Employee type", (("外部员工 External（司机等）", "外部"), ("内部员工 Internal（仅管理员）", "内部"))),
+                              ("phone", "手机号或工号 · Phone or employee number", "外部员工：手机号或员工ID；内部员工：手机号或工号（如 GL700509 / 501059）· external: phone or employee ID; internal: phone or GL number"),
                               ("org", "组织或车队 · Organisation or fleet", "如 LDJ-M88 · e.g. LDJ-M88"),
-                              ("post", "岗位 · Post", "如 Driver · e.g. Driver")], "{op} {phone} {org} {post}"),
-    "fleet_swap": ("换车队（岗位不变）· Change fleet (post stays)", [("phone", "手机号 · Phone", "司机的手机号 · the driver's phone number"),
+                              ("post", "岗位 · Post", "如 Driver · e.g. Driver")], "{op} {scope} {phone} {org} {post}"),
+    "fleet_swap": ("换车队（岗位不变）· Change fleet (post stays)", [("phone", "手机号或员工ID · Phone or employee ID", "外部员工的手机号或员工ID · the external employee's phone or employee ID"),
                    ("new", "新车队 · New fleet", "只写新车队，原车队自动识别 · only the new fleet; the old one is detected")],
                    "换车队 {phone} {new}"),
     "grant": ("菜单权限：加 / 减（仅管理员）· Menu assign: add / remove (admins only)", [("op", "要做什么 · Action", (("加权限 Add", "加权限"), ("减权限 Remove", "减权限"))),
@@ -398,7 +401,27 @@ _NAME_QUERY = re.compile(
     r"(?:query|search|find|lookup|look\s*up)\s+(?:driver\s+)?name)\s*[:：]?\s*(?P<n>\S.*?)\s*$", re.I)
 
 
+_SCOPE_RX = re.compile(r"(?<![\u4e00-\u9fff])(内部员工|外部员工|内部|外部)(?![\u4e00-\u9fff])|\b(internal|external)\b(?:\s+(?:staff|employee)s?)?", re.I)
+_SCOPE_FEATURES = {FLEET, FLEET_REMOVE, GRANT, FLEET_SWAP}
+
+
 def route(text: str) -> Route | None:
+    """`route_raw` plus the 内部 / 外部 (internal / external employee) word: it is not part of the organisation or post name,
+    it only says which kind of employee the number belongs to."""
+    r = route_raw(text)
+    if r is None or r.feature not in _SCOPE_FEATURES or r.remove and r.feature == GRANT:
+        return r
+    hits = {(m.group(1) or m.group(2)).lower() for w in (*r.words, r.rest) for m in _SCOPE_RX.finditer(w)}
+    if not hits:
+        return r
+    scope = "internal" if hits & {"内部", "内部员工", "internal"} else "external"
+    words = tuple(w for w in r.words if not _SCOPE_RX.fullmatch(w))
+    rest = " ".join(w for w in r.rest.split() if not _SCOPE_RX.fullmatch(w))
+    site = "" if _SCOPE_RX.fullmatch(r.site or "") else r.site
+    return dataclasses.replace(r, scope=scope, words=words, rest=rest, site=site)
+
+
+def route_raw(text: str) -> Route | None:
     text = _MAILTO.sub(r"\1", text)
     m = _EMAIL.search(text)
     email = m.group().lower() if m else ""

@@ -943,7 +943,8 @@ class StaffOpsBot:
             pinned = None
             if r.feature in (FLEET, FLEET_REMOVE, FLEET_MULTI, FLEET_SWAP, STATUS) and r.job and not r.phone and not r.phones:
                 try:                                          # "add 502423 AUS02-DOM driver": the employee number names the driver
-                    pinned, phone, miss = self.fleet.staff_for_job(r.job, ctx, any_status=(r.feature == STATUS))
+                    pinned, phone, miss = self.fleet.staff_for_job(r.job, ctx, any_status=(r.feature == STATUS),
+                                                                   scope=r.scope)
                 except Exception as e:  # noqa: BLE001
                     log.exception("employee-number lookup failed")
                     return self._deliver(Outcome(ESCALATE, "DMS 调用失败，已转人工处理。", str(e)), ctx, r)
@@ -1299,14 +1300,21 @@ class StaffOpsBot:
         if r.feature != GRANT or not r.phones:
             return r
         try:
-            if self.grant.names_menu_system(r.rest) or self.grant.menu_found_with_system_hint(r.rest) or not all(re.fullmatch(r"\d{10}", p) for p in r.phones):
-                return r                                           # a system is named, or an employee number is given
+            if self.grant.names_menu_system(r.rest) or self.grant.menu_found_with_system_hint(r.rest):
+                return r                                           # a system is named
+            one = len(r.phones) == 1 and not re.fullmatch(r"\d{10}", r.phones[0])
+            if not one and not all(re.fullmatch(r"\d{10}", p) for p in r.phones):
+                return r                                           # several employee numbers: the menu feature
+            if one and not self.grant.names_org(r.rest):
+                return r                                           # 加权限 <工号> <菜单名>: stays the menu feature
             if not self.grant.names_org(r.rest) and self.grant.menu_known(r.rest):
                 return r                                           # 加权限 <手机号> 中心看板: a menu in some system
         except Exception:  # noqa: BLE001 - DMS hiccup: keep the menu feature, its own handler will report it
             log.exception("could not tell menu system from organisation")
             return r
-        return Route(FLEET, r.phones[0], dry=r.dry, phones=r.phones, words=tuple(r.rest.split()))
+        if one:                                                    # 加权限 内部 501059 EWR.H 调度组长: an employee number + organisation + post
+            return Route(FLEET, None, dry=r.dry, job=r.phones[0], words=tuple(r.rest.split()), scope=r.scope)
+        return Route(FLEET, r.phones[0], dry=r.dry, phones=r.phones, words=tuple(r.rest.split()), scope=r.scope)
 
     def _deliver(self, out: Outcome, ctx: Ctx, r: Route | None, *, phone: str = "", what: str = "") -> None:
         """Reply to the requester; react on success; DM the owner on anomalies."""
