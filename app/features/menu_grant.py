@@ -178,7 +178,6 @@ def _people(ws: tuple[TempWorker, ...], held: frozenset = frozenset(), remove: b
 
 
 MAX_MENUS = 8
-MAIN_SYSTEM = 0        # the big 业务系统 menu: a name that also exists in Hub PDA / 站点PDA … means this one
 
 
 class MenuGrantService:
@@ -436,10 +435,6 @@ class MenuGrantService:
             if not hits:
                 self.audit.log(event="not_found", detail=f"menu={rest}", **base)
                 return None, bad                  # "没有识别到菜单系统。可选：…"
-            if len(hits) > 1:                     # the same name in several systems: the main 业务系统 menu wins when it has exactly one
-                main = [h for h in hits if h[0][0] == MAIN_SYSTEM]
-                if len(main) == 1 and len({h[0][0] for h in hits}) > 1:
-                    hits = main
             if len(hits) > 1:                     # several: never guess; ONE fuzzy hit goes to the card, which shows its full path
                 opts = "\n".join(f"· {h[0][1]} / {'/'.join(h[2])}" for h in hits[:10])
                 more = f"\n…等共 {len(hits)} 个" if len(hits) > 10 else ""

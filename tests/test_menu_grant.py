@@ -746,16 +746,15 @@ def test_several_menus_click_needs_the_grant_whitelist(tmp_path):
     assert fake.binds == []
 
 
-def test_a_menu_name_in_the_main_business_system_and_a_pda_system_picks_the_main_one(tmp_path):
+def test_a_menu_name_in_the_business_system_and_a_pda_system_is_never_guessed_you_tap_one(tmp_path):
     fake = FakeMenuDms()
     s, _ = svc(tmp_path, fake)
     real = s._hits_anywhere
     def hits(text, exact_only=False):
         h = real(text, exact_only)
         if h and "站点签入" in text:                                               # pretend 业务系统 has it too
-            node, path, anc = h[0][1], h[0][2], h[0][3]
-            return [((0, "业务系统"), node, path, anc)] + list(h)
+            return [((0, "业务系统"), h[0][1], h[0][2], h[0][3])] + list(h)
         return h
     s._hits_anywhere = hits
     out, plan = s.prepare("", "站点签入", CTX, phones=("7725550002",))
-    assert out.kind == CONFIRM and plan.target.system_type == 0
+    assert out.kind == INVALID and plan is None and len(out.options) == 2 and {o[0] for o in out.options} == {0, 4}
