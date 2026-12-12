@@ -1693,3 +1693,20 @@ def test_batch_internal_line_is_refused_for_a_non_admin(tmp_path):
 def test_type_word_is_not_part_of_a_name_query():
     from app.router import route
     assert route("查名字 外部 John Smith").name == "John Smith"
+
+
+def test_the_persons_own_name_next_to_the_number_is_not_part_of_the_post(tmp_path):
+    fake = FakeFleetDms(groups=[{"groupId": 158, "postList": [115, 151]}])       # the person is called "reset test"
+    s, _ = svc(tmp_path, fake)
+    out, plan = s.prepare("7725550001", ("reset", "test", "LDJ-M88", "DSP", "Driver", "Lead"), CTX)
+    assert out.kind == NOTFOUND or out.kind == NOOP or plan is None or plan.post_id == 151      # already holds it: no crash
+    fake = FakeFleetDms(groups=[{"groupId": 158, "postList": [115]}])
+    s, _ = svc(tmp_path, fake)
+    out, plan = s.prepare("7725550001", ("reset", "test", "LDJ-M88", "DSP", "Driver", "Lead"), CTX)
+    assert out.kind == CONFIRM and plan.post_id == 151                             # "reset test" dropped, "DSP Driver Lead" found
+    out, plan = s.prepare("7725550001", ("someone", "else", "LDJ-M88", "DSP", "Driver", "Lead"), CTX)
+    assert out.kind == NOTFOUND                                                     # words that are not his name still fail
+    fake = FakeFleetDms(groups=[{"groupId": 158, "postList": [115, 151]}])
+    s, _ = svc(tmp_path, fake)
+    out, plan = s.prepare("7725550001", ("reset", "test", "LDJ-M88", "DSP", "Driver", "Lead"), CTX, remove=True)
+    assert out.kind == CONFIRM and plan.post_id == 151 and plan.remove

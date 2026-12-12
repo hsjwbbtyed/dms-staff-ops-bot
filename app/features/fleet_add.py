@@ -272,6 +272,15 @@ class FleetService:
                 rest.append(w)
         return list(found.values()), tuple(rest)
 
+    @staticmethod
+    def _without_name(text: str, name: str) -> str:
+        """`text` without the words that are the person's own name ("Latonya Smith owner" for Latonya Smith -> "owner"): people
+        often copy the name next to the number. Unchanged when no word of it is in there."""
+        toks = {t.casefold() for t in re.split(r"[\s,]+", name or "") if t}
+        words = text.split()
+        kept = [w for w in words if w.casefold() not in toks]
+        return " ".join(kept) if toks and len(kept) < len(words) else text
+
     def _group_and_post_text(self, words: tuple[str, ...]) -> tuple[Group | None, str, Outcome | None]:
         group, pos, bad = self._lookup_group([list(words)])
         if bad:
@@ -708,6 +717,12 @@ class FleetService:
                     self.audit.log(event="noop", target_user_no=staff.user_no, detail=f"{group.name} not a member", **base)
                     return Outcome(NOOP, f"{who} 不在 {group.name} 里，无需移除。"), None
                 post, cands, bad = self._find_held_post(group, post_text, set(mine["postList"]), who)
+                if bad and bad.kind == NOTFOUND:                 # the person's own name may be in the text: "Latonya Smith owner"
+                    stripped = self._without_name(post_text, detail.get("userName") or staff.name)
+                    if stripped != post_text and stripped.strip():
+                        post, cands, bad2 = self._find_held_post(group, stripped, set(mine["postList"]), who)
+                        if not bad2:
+                            bad = None
                 if bad:
                     self.audit.log(event="noop" if bad.kind == NOOP else "not_found", target_user_no=staff.user_no,
                                    detail=f"post={post_text[:40]}", **base)
@@ -718,15 +733,25 @@ class FleetService:
                     return Outcome(CONFIRM, f"{group.name} · 请选择"), RemoveChoice(staff, group, tuple(cands), phone, post_text)
             else:
                 post, bad = self._find_post(group, post_text)
+                loaded = None
+                if bad and bad.kind == NOTFOUND:                 # the person's own name may be in the text: "Latonya Smith owner"
+                    loaded, lbad = self._load_staff(raw_phone, base)
+                    if loaded:
+                        stripped = self._without_name(post_text, loaded[1].get("userName") or loaded[0].name)
+                        if stripped != post_text and stripped.strip():
+                            post2, bad2 = self._find_post(group, stripped)
+                            if not bad2:
+                                post, bad, post_text = post2, None, stripped
                 if bad:
                     segs = self._segment_posts(group, post_text)
                     if len(segs) >= 2:                     # "add driver DSP manager DSP owner GAD-NEL": several whole post names in a row
                         return self.prepare_multi(raw_phone, (group.name,), tuple(("add", (n,)) for n in segs), ctx, dry)
                     self.audit.log(event="not_found", detail=f"post={post_text[:40]}", **base)
                     return bad, None
-                loaded, bad = self._load_staff(raw_phone, base)
-                if bad:
-                    return bad, None
+                if loaded is None:
+                    loaded, bad = self._load_staff(raw_phone, base)
+                    if bad:
+                        return bad, None
                 staff, detail, phone = loaded
             plan, bad = (self._plan_remove if remove else self._plan)(detail, staff, group, post, phone)
             if bad:
