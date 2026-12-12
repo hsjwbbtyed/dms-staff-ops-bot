@@ -6,7 +6,7 @@ import httpx
 from app.bot import StaffOpsBot
 from app.config import Config, FeatureCfg
 from app.core.audit import Audit
-from app.core.dms import DmsClient, StaticTokenProvider
+from app.core.dms import DmsClient, StaticTokenProvider, TempWorker
 from app.core.outcome import CONFIRM, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, Ctx, Outcome
 from app.features.menu_grant import MenuGrantService
 from app.router import GRANT, route
@@ -773,3 +773,9 @@ def test_several_menus_look_the_person_up_once_and_a_menu_word_never_touches_ext
     b._handle(CTX, "@_user_1 加菜单权限 7725550001 站点PDA 站点签入 一键卸车")
     assert calls.count("search_internal_by_phone") == 1 and not [c for c in calls if "external" in c]
     assert not route_("加权限 7725550001 LDJ-M88 driver").menu_only                      # a bare 加权限 may still be roles
+
+
+def test_the_card_shows_the_job_number_the_person_typed_next_to_dms_own_number():
+    from app.features.menu_grant import _people
+    w = TempWorker(1, "U1", "417688", "W***", "0", ("LAX.H",), phone="4432101736", mold="0", name="Xueming Wang", job_number="GL500726")
+    assert "工号 GL500726（编号 417688）" in _people((w,))

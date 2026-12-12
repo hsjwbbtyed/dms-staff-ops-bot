@@ -165,7 +165,7 @@ def _label(t: Target) -> str:
 
 def _people(ws: tuple[TempWorker, ...], held: frozenset = frozenset(), remove: bool = False) -> str:
     def row(w: TempWorker) -> str:
-        who = f"{w.user_no} {w.name or w.name_masked}"
+        who = (f"工号 {w.job_number}（编号 {w.user_no}）" if w.job_number else f"{w.user_no}") + f" {w.name or w.name_masked}"
         if w.phone:                                   # full phone; say who it is, incl. 正式/临时
             who += f" {w.phone} {'临时工' if w.mold == '1' else '非临时工'}"
         mark = ""
@@ -437,7 +437,7 @@ class MenuGrantService:
                     user_id=uid, user_id_str=found[0].user_id_str, user_no=found[0].user_no,
                     name_masked=found[0].name_masked, name=detail.get("userName") or "", status=ACTIVE,
                     groups=tuple(x.strip() for x in found[0].group_names.split(",") if x.strip()),
-                    phone=phone, mold=found[0].mold or str(detail.get("userMold", ""))))
+                    phone=phone, mold=found[0].mold or str(detail.get("userMold", "")), job_number=found[0].job_number or ""))
         return Plan(target, tuple(ok), (), 0, tuple(problems))
 
     def _resolve_menu(self, rest: str, base: dict) -> tuple[tuple[tuple[int, str], dict] | None, Outcome | None]:

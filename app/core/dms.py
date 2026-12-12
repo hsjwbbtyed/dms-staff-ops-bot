@@ -107,6 +107,7 @@ class TempWorker:
     phone: str = ""             # full phone, filled when found by phone number or revealed from the detail record
     mold: str = TEMP_WORKER     # userMold: "1" 临时工, "0" 正式员工
     name: str = ""              # real name from the detail record ("" = only the masked search name is known)
+    job_number: str = ""        # 员工工号 (GL…), what people call the 工号; user_no is DMS's own 员工编号
 
 
 PAGE_SIZE, MAX_PAGES = 50, 40
