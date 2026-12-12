@@ -31,7 +31,7 @@ _EMAIL = re.compile(r"[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+")
 # Lark turns "phone email" into a markdown link [visible](mailto:hidden). The hidden target can differ from
 # what the user typed/sees, so only the visible text is ever parsed.
 _MAILTO = re.compile(r"\[([^\]]*)\]\(mailto:[^)]*\)")
-_GRANT_WORD = re.compile(r"加权限|开权限|添加权限|分配权限|开通权限|菜单权限|add\s*权限|grant\s*权限"
+_GRANT_WORD = re.compile(r"(?:加|添加|新增|开通?|分配)\s*(?:菜单|功能)\s*权限|加权限|开权限|添加权限|分配权限|开通权限|菜单权限|add\s*权限|grant\s*权限"
                          r"|加功能权限|加个权限|加点权限|给权限|加功能|加个功能|开功能|开通功能|添加功能|新增功能|分配功能|加菜单|添加菜单|开菜单|开通菜单|授权|赋权|给.{0,12}?开(?:通)?权限"
                          r"|\bgive\b.{0,30}?\b(?:permissions?|perms?|access)\b|\b(?:add|assign|give)[\s\-_]*(?:menu[\s\-_]*)?(?:permissions?|perms?|access|menus?|functions?)\b|\bgrant(?:\s+(?:menu\s+)?(?:permissions?|perms?|access|menus?))?\b", re.I)
 # 减权限: the verb must sit right next to 权限 / menu / permission ("减权限", "删菜单权限", "remove permission", "revoke access")

@@ -708,3 +708,54 @@ def test_a_member_of_the_grant_admin_group_sees_the_menu_button_in_any_group_and
     b._handle(grp("ou_it1", "oc_other"), "@_user_1 加权限 DFW01 站点PDA 站点签入")
     assert "多站点临时工" in str(lark.sent[-1][1])
     assert fake.binds == []
+
+
+def test_several_menus_for_the_same_person_in_one_message_one_card_one_click(tmp_path):
+    from app.router import route as route_
+    fake = FakeMenuDms()
+    b, lark = _bot(tmp_path, fake)
+    r = route_("加菜单权限，7725550001, 站点签入 到达 集包签入")                      # full-width comma, no stray 权限 word
+    assert "权限" not in r.words and r.phones == ("7725550001",)
+    b._handle(CTX, "@_user_1 加菜单权限，7725550001, 站点PDA 站点签入 一键卸车")
+    (msg_type, card), = lark.sent
+    body = card["elements"][0]["text"]["content"]
+    assert msg_type == "interactive" and fake.binds == [] and "给谁加权限" in body and "要加的 2 个菜单" in body
+    assert "站点签入" in body and "一键卸车" in body
+    value = card["elements"][1]["actions"][0]["value"]
+    assert value["act"] == "grant_multi" and len(value["menus"]) == 2 and value["phones"] == ["7725550001"]
+    assert "处理中" in b.on_card(_click(value)).toast.content
+    b._pool.shutdown(wait=True)
+    assert len(fake.binds) == 2                                                    # one write per menu, same person
+    assert b.on_card(_click(value, who="ou_evil")).toast.content.startswith("只有发起人")
+    assert "已处理过" in b.on_card(_click(value)).toast.content
+
+
+def test_several_menus_one_unknown_grants_nothing_and_names_it(tmp_path):
+    fake = FakeMenuDms()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 加菜单权限 7725550001 站点PDA 站点签入 没有这个菜单")
+    assert lark.sent == [] and "没有这个菜单" in lark.replies[-1] and fake.binds == []
+
+
+def test_several_menus_click_needs_the_grant_whitelist(tmp_path):
+    fake = FakeMenuDms()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 加菜单权限 7725550001 站点PDA 站点签入 一键卸车")
+    value = lark.sent[-1][1]["elements"][1]["actions"][0]["value"]
+    assert b.on_card(_click(value, who="ou_x", chat="oc_other")).toast.type == "error"
+    assert fake.binds == []
+
+
+def test_a_menu_name_in_the_main_business_system_and_a_pda_system_picks_the_main_one(tmp_path):
+    fake = FakeMenuDms()
+    s, _ = svc(tmp_path, fake)
+    real = s._hits_anywhere
+    def hits(text, exact_only=False):
+        h = real(text, exact_only)
+        if h and "站点签入" in text:                                               # pretend 业务系统 has it too
+            node, path, anc = h[0][1], h[0][2], h[0][3]
+            return [((0, "业务系统"), node, path, anc)] + list(h)
+        return h
+    s._hits_anywhere = hits
+    out, plan = s.prepare("", "站点签入", CTX, phones=("7725550002",))
+    assert out.kind == CONFIRM and plan.target.system_type == 0
