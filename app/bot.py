@@ -12,6 +12,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
+import httpx
 import lark_oapi as lark
 from lark_oapi.event.callback.model.p2_card_action_trigger import (
     P2CardActionTrigger, P2CardActionTriggerResponse)
@@ -2009,15 +2010,35 @@ class StaffOpsBot:
             self.lark.dm_owner(f"启动时核对了机器人所在的群：新开放 {len(added)} 个{('：' + names) if names else ''}，"
                                f"移除 {len(removed)} 个。群里任何人可 @ 我使用 {'、'.join(self.cfg.open_features)}。")
 
+    KEEPALIVE_RETRY_S = 60            # after a network blip ping again soon, instead of going quiet for a whole interval
+    KEEPALIVE_NET_ALERT_AFTER = 3     # ... and only bother the owner when it lasts this many tries in a row
+
+    def keepalive_step(self, fails: int = 0) -> tuple[int, float]:
+        """One keepalive ping -> (consecutive network failures, seconds until the next ping).
+        A DNS / connection blip is not a login problem: retry in a minute, alert only if it keeps failing, and say it is
+        the network. Only a real login failure (after the plugin's own re-login) alerts at once and backs off for an hour."""
+        interval = self.cfg.dms_keepalive_s
+        try:
+            self.dms.keepalive()
+        except (httpx.TransportError, OSError) as e:
+            fails += 1
+            log.warning("keepalive failed (network, try %d): %s", fails, e)
+            if fails == self.KEEPALIVE_NET_ALERT_AFTER:
+                self.alerts.fault(f"⚠️ 服务器连不上 DMS（网络 / DNS，已连续 {fails} 次）：{e}\n"
+                                  "这不是登录失效；网络恢复后保活会自动继续，不用重新拿 token。")
+            return fails, min(self.KEEPALIVE_RETRY_S, interval)
+        except Exception as e:  # noqa: BLE001
+            log.warning("keepalive failed: %s", e)
+            self.alerts.fault(f"⚠️ DMS keepalive 失败（可能登录已失效）：{e}\n{TOKEN_HELP}")
+            return 0, 3600                    # don't spam the owner
+        if fails:
+            log.info("keepalive recovered after %d failed tries", fails)
+        return 0, interval
+
     def keepalive_loop(self) -> None:
-        stop = threading.Event()
-        while not stop.wait(self.cfg.dms_keepalive_s):
-            try:
-                self.dms.keepalive()
-            except Exception as e:  # noqa: BLE001
-                log.warning("keepalive failed: %s", e)
-                self.alerts.fault(f"⚠️ DMS keepalive 失败（可能登录已失效）：{e}\n{TOKEN_HELP}")
-                stop.wait(3600)               # don't spam the owner
+        stop, fails, wait = threading.Event(), 0, self.cfg.dms_keepalive_s
+        while not stop.wait(wait):
+            fails, wait = self.keepalive_step(fails)
 
     def alerts_loop(self) -> None:
         """Merged fault notices and the hourly digest of no-result replies (see app/alerts.py)."""
