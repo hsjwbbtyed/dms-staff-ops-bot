@@ -1629,3 +1629,67 @@ def test_external_driver_same_post_in_several_organisations_goes_on_one_batch_ca
     b._pool.shutdown(wait=True)
     assert len(fake.updates) == 2
     assert "成功 2 条" in sent_text(lark.sent[-1])
+
+
+def test_card_click_is_not_executed_twice_even_after_a_restart(tmp_path):
+    fake = FakeFleetDms()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 添加 7725550001 LDJ-M88 driver")
+    value = lark.sent[0][1]["elements"][1]["actions"][0]["value"]
+    assert "处理中" in b.on_card(_click(value)).toast.content
+    b._pool.shutdown(wait=True)
+    assert len(fake.updates) == 1
+    b2, _ = _bot(tmp_path, fake)                                          # "restart": new process, same audit.db
+    assert "已处理过" in b2.on_card(_click(value)).toast.content
+    b2._pool.shutdown(wait=True)
+    assert len(fake.updates) == 1
+
+
+def test_seen_message_ids_are_bounded():
+    from app.bot import _BoundedSet
+    s = _BoundedSet(limit=10)
+    for i in range(100):
+        s.add(f"m{i}")
+    assert len(s._d) <= 10 and "m99" in s and "m0" not in s
+
+
+def _mixed_fake():
+    fake = FakeFleetDms()
+    fake.internal = [{"userIdStr": "I1", "userNo": "508901", "jobNumber": "GL508901", "userName": "H*", "phoneNumber": "3125550123",
+                      "groupNames": "Gofo-Express", "postName": "IT Support", "status": "0"}]
+    return fake
+
+
+def test_batch_lines_may_name_an_internal_employee_by_gl_number_admins_only(tmp_path):
+    fake = _mixed_fake()
+    b, lark = _internal_bot(tmp_path, fake)                                  # ou_1 is the owner here
+    b._handle(CTX, "@_user_1 添加 7725550001 LDJ-M88 driver\n添加 内部 GL508901 TEST-DSP driver")
+    (msg_type, card), = lark.sent
+    body = card["elements"][0]["text"]["content"]
+    assert "工号 GL508901（内部员工" in body and "员工ID 496358" in body
+    value = card["elements"][1]["actions"][0]["value"]
+    assert value["act"] == "fleet_batch" and [i[5] for i in value["items"]] == [False, True]
+    b.on_card(_click(value))
+    b._pool.shutdown(wait=True)
+    assert len(fake.updates) == 1 and len(fake.internal_updates) == 1
+    assert "成功 2 条" in sent_text(lark.sent[-1])
+
+
+def test_batch_internal_line_is_refused_for_a_non_admin(tmp_path):
+    fake = _mixed_fake()
+    b, lark = _internal_bot(tmp_path, fake, owner="ou_boss")
+    b._handle(CTX, "@_user_1 添加 7725550001 LDJ-M88 driver\n添加 内部 GL508901 TEST-DSP driver")
+    (msg_type, card), = lark.sent
+    body = card["elements"][0]["text"]["content"]
+    assert "不会处理的" in body and "只有管理员" in body
+    value = card["elements"][1]["actions"][0]["value"]
+    assert len(value["items"]) == 1
+    forged = dict(value, items=value["items"] + [["I1", 2, 115, "3125550123", False, True]])       # a forged internal row
+    b.on_card(_click(forged))
+    b._pool.shutdown(wait=True)
+    assert getattr(fake, "internal_updates", []) == []
+
+
+def test_type_word_is_not_part_of_a_name_query():
+    from app.router import route
+    assert route("查名字 外部 John Smith").name == "John Smith"

@@ -187,7 +187,7 @@ def test_a_post_that_is_not_that_fleets_is_refused_and_cancel_creates_nothing(tm
     cancel = card["elements"][2]["actions"][0]["value"]
     assert b2.on_card(_click(cancel)).toast.type != "error"
     b2._pool.shutdown(wait=True)
-    assert b2.on_card(_click({**confirm, "ts": 9_999_999_999}, {"post": "115", "multi": "0"})).toast.content == "这个请求已经取消，没有执行。"
+    assert b2.on_card(_click({**confirm, "ts": 9_999_999_999}, {"post": "115", "multi": "0"})).toast.content in ("这个请求已经取消，没有执行。", "已处理过，请勿重复点击。")
     assert fake.created == []
 
 

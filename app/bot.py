@@ -73,6 +73,49 @@ NEVER_OPEN = frozenset({"grant", "grant_rm"})            # 菜单权限 (加/减
 IT_ONLY = frozenset({"reset", "status", "create", "create_ext"})      # only the owner and the IT group (RESET_IT_*), whatever BOT_OPEN_FEATURES says
 
 
+class _BoundedSet:
+    """A set that forgets its oldest entries (message ids Lark may redeliver): never grows without limit."""
+
+    def __init__(self, limit: int = 5000):
+        self._d: dict[str, None] = {}
+        self._limit = limit
+
+    def __contains__(self, k: str) -> bool:
+        return k in self._d
+
+    def add(self, k: str) -> None:
+        self._d[k] = None
+        if len(self._d) > self._limit:
+            for old in list(self._d)[: self._limit // 2]:
+                self._d.pop(old, None)
+
+
+class _MarkSet:
+    """Card keys already executed / cancelled. Kept in memory AND in audit.db, so a restart does not let an old card run twice."""
+
+    def __init__(self, audit, kind: str):
+        self._audit, self._kind, self._mem = audit, kind, set()
+
+    def __contains__(self, k: str) -> bool:
+        if k in self._mem:
+            return True
+        try:
+            hit = self._audit.has_mark(self._kind, k)
+        except Exception:  # noqa: BLE001 - a broken store must not stop the bot; the memory set still works
+            log.exception("could not read the %s marks", self._kind)
+            return False
+        if hit:
+            self._mem.add(k)
+        return hit
+
+    def add(self, k: str) -> None:
+        self._mem.add(k)
+        try:
+            self._audit.add_mark(self._kind, k)
+        except Exception:  # noqa: BLE001
+            log.exception("could not store the %s mark", self._kind)
+
+
 class StaffOpsBot:
     def __init__(self, cfg: Config, dms: DmsClient, audit: Audit, lark_api: Lark | None = None):
         self.cfg, self.dms, self.audit = cfg, dms, audit
@@ -104,6 +147,7 @@ class StaffOpsBot:
         self.change_phone = ChangePhoneService(dms, audit, dry_run=cfg.change_phone.dry_run)
         self.driver_first = DriverFirstService(self.fleet, cfg.fleet.dry_run)
         self.internal_posts = InternalPostService(dms, audit, self.fleet, cfg.fleet.dry_run)
+        self.fleet.internal = self.internal_posts          # a batch line may name an internal employee (admins only)
         self.create_ext = CreateExternalService(dms, audit, self.fleet, dry_run=cfg.create.dry_run,
                                                 email_domains=cfg.reset_email_domains,
                                                 target_email_domains=cfg.reset_target_email_domains)
@@ -117,13 +161,13 @@ class StaffOpsBot:
                                   describe=lambda oid, cid: f"{self.lark.user_name(oid) or oid} · {self.lark.chat_label(cid)}")
         self._pool = ThreadPoolExecutor(max_workers=8)
         self._slow_pool = ThreadPoolExecutor(max_workers=2)   # slow DMS fan-out (the create form) never blocks normal messages
-        self._seen: set[str] = set()        # Lark may redeliver events
+        self._seen = _BoundedSet()          # Lark may redeliver events (bounded: forgets the oldest)
         self._group_ids: set[str] = set()   # groups seen in the bot's group list (so a click there is never taken for the owner's DM)
         self._owner_dms: set[str] = self.chats.owner_dms()   # chat ids of the owner's private chat with the bot (kept in the db: survives restarts)
         self._undo_ids: dict[str, str] = {}   # 撤回加权限 card nonce -> menu ids that add created (kept apart from _picks)
         self._picks: dict[str, str] = {}    # pick-card nonce -> the command text to re-run for the person tapped
-        self._done: set[str] = set()        # card clicks already executed
-        self._cancelled: set[str] = set()   # cards the requester cancelled
+        self._done = _MarkSet(audit, "done")        # card clicks already executed (also in audit.db: survives a restart)
+        self._cancelled = _MarkSet(audit, "cancelled")   # cards the requester cancelled (also in audit.db)
         self._lock = threading.Lock()
 
     def _fcfg(self, feature: str) -> FeatureCfg:
@@ -1004,7 +1048,7 @@ class StaffOpsBot:
             if r.feature == STATUS and len(r.targets) > 1:
                 return self._status_batch(ctx, r)
             if r.feature == FLEET_BATCH:
-                out, plan = self.fleet.prepare_batch(r.batch, ctx, r.dry)
+                out, plan = self.fleet.prepare_batch(r.batch, ctx, r.dry, allow_internal=self._grant_admin(ctx.requester))
                 if out.kind == CONFIRM and plan:
                     self._send_card(ctx, fleet_batch_card(plan, ctx, r.dry or self.cfg.fleet.dry_run, uuid.uuid4().hex))
                 else:
@@ -1730,8 +1774,8 @@ class StaffOpsBot:
     def _do_fleet_batch(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
         ctx = Ctx(requester, chat_id, card_msg)
         try:
-            items = [tuple(i) for i in value.get("items") or [] if isinstance(i, (list, tuple)) and len(i) == 5]
-            out = self.fleet.execute_batch(items, bool(value.get("dry")), ctx)
+            items = [tuple(i) for i in value.get("items") or [] if isinstance(i, (list, tuple)) and len(i) in (5, 6)]
+            out = self.fleet.execute_batch(items, bool(value.get("dry")), ctx, allow_internal=self._grant_admin(requester))
         except Exception:  # noqa: BLE001
             log.exception("batch fleet change failed")
             out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "fleet batch raised, see log")

@@ -35,7 +35,20 @@ class Audit:
         for col, typ in COLUMNS.items():          # also upgrades an older audit.db in place
             if col not in have:
                 self._conn.execute(f"ALTER TABLE audit ADD COLUMN {col} {typ}")
+        self._conn.execute("CREATE TABLE IF NOT EXISTS marks (kind TEXT NOT NULL, key TEXT NOT NULL, "
+                           "ts TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (kind, key))")
+        self._conn.execute("DELETE FROM marks WHERE ts < datetime('now', '-2 days')")      # cards expire in minutes
         self._conn.commit()
+
+    def has_mark(self, kind: str, key: str) -> bool:
+        """Survives a restart: which card clicks were already executed / which cards were cancelled."""
+        with self._lock:
+            return self._conn.execute("SELECT 1 FROM marks WHERE kind=? AND key=?", (kind, key)).fetchone() is not None
+
+    def add_mark(self, kind: str, key: str) -> None:
+        with self._lock:
+            self._conn.execute("INSERT OR IGNORE INTO marks (kind, key) VALUES (?, ?)", (kind, key))
+            self._conn.commit()
 
     def counts_since(self, hours: int = 24) -> tuple[dict, int]:
         """({event: n} over the last `hours`, number of `attempt` rows that never got an outcome row). Read-only."""

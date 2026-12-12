@@ -415,6 +415,9 @@ def route(text: str) -> Route | None:
     """`route_raw` plus the 内部 / 外部 (internal / external employee) word: it is not part of the organisation or post name,
     it only says which kind of employee the number belongs to."""
     r = route_raw(text)
+    if r is not None and r.feature == QUERY and r.name:          # "查名字 外部 John Smith": the type word is not part of the name
+        name = " ".join(w for w in r.name.split() if not _SCOPE_RX.fullmatch(w))
+        return dataclasses.replace(r, name=name) if name and name != r.name else r
     if r is None or r.feature not in _SCOPE_FEATURES or r.remove and r.feature == GRANT:
         return r
     hits = {(m.group(1) or m.group(2)).lower() for w in (*r.words, r.rest) for m in _SCOPE_RX.finditer(w)}
@@ -444,9 +447,9 @@ def route_raw(text: str) -> Route | None:
     blines = [l for l in re.split(r"[\r\n]+", strip_mentions(text)) if l.strip()]
     if len(blines) > 1:                     # "添加 Driver AUS-DOM 7372…\n添加 Driver AUS-DOM 7379…": every line is its own add / remove
         subs = [route(l) for l in blines]
-        if all(x and x.feature in (FLEET, FLEET_REMOVE) and x.phone and len(x.phones) <= 1 and x.words for x in subs):
-            return Route(FLEET_BATCH, subs[0].phone, dry=any(x.dry for x in subs),
-                         batch=tuple(("remove" if x.feature == FLEET_REMOVE else "add", x.phone, x.words) for x in subs))
+        if all(x and x.feature in (FLEET, FLEET_REMOVE) and (x.phone or x.job) and len(x.phones) <= 1 and x.words for x in subs):
+            return Route(FLEET_BATCH, subs[0].phone, dry=any(x.dry for x in subs),      # a line may name the person by 员工ID / 工号 too
+                         batch=tuple(("remove" if x.feature == FLEET_REMOVE else "add", x.phone or x.job, x.words) for x in subs))
     nq = _NAME_QUERY.match(strip_mentions(text))
     if nq:                                  # "查名字 John Smith" / "find name John Smith": an external driver by full name
         n = " ".join(re.sub(r"试运行|\bdry\b", " ", nq.group("n"), flags=re.I).split())

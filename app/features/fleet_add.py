@@ -572,7 +572,9 @@ class FleetService:
         out = best[len(toks)] or []
         return list(dict.fromkeys(out))
 
-    def prepare_batch(self, ops, ctx: Ctx, dry: bool = False) -> tuple[Outcome, "BatchPlan | None"]:
+    internal = None                       # InternalPostService, set by the bot: lets a batch line name an INTERNAL employee
+
+    def prepare_batch(self, ops, ctx: Ctx, dry: bool = False, allow_internal: bool = False) -> tuple[Outcome, "BatchPlan | None"]:
         """`ops`: ("add" | "remove", phone, words) per line. Each line is checked exactly like a single request. The ones that can
         be done go on one confirm card; the others are listed with the reason (a line that needs a choice or a transfer
         confirmation has to be sent on its own)."""
@@ -580,8 +582,39 @@ class FleetService:
             return Outcome(INVALID, f"一次最多 {MAX_BATCH} 行，你发了 {len(ops)} 行，请分批。"), None
         plans, problems, seen = [], [], set()
         for i, (kind, phone, words) in enumerate(ops):
-            out, plan = self.prepare(phone, words, ctx, dry, remove=(kind == "remove"))
             label = phone
+            tok, out, plan = None, None, None
+            if re.fullmatch(r"(?i)gl\d{4,9}|\d{6}", phone):          # a line names the person by 员工ID / 工号
+                try:
+                    pinned, ph, miss = self.staff_for_job(phone, ctx)
+                except DmsAuthError:
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    log.exception("batch employee-number lookup failed")
+                    problems.append(f"{label}：DMS 调用失败（{e}）")
+                    continue
+                if isinstance(miss, InternalOnly) and miss.staff is not None:
+                    out = miss                                          # decided below: an internal employee
+                elif miss:
+                    problems.append(f"{label}：{miss.text}")
+                    continue
+                else:
+                    tok = PIN.set(pinned)                               # exactly this account, not whoever the phone finds
+                    phone = ph
+            if out is None:
+                try:
+                    out, plan = self.prepare(phone, words, ctx, dry, remove=(kind == "remove"))
+                finally:
+                    if tok is not None:
+                        PIN.reset(tok)
+            if isinstance(out, InternalOnly) and out.staff is not None:      # an internal employee on this line
+                if not (allow_internal and self.internal):
+                    problems.append(f"{label}：内部员工，只有管理员可以改（或请单独发）")
+                    continue
+                out, plan = self.internal.prepare(out.staff, words, ctx, dry, remove=(kind == "remove"))
+                if out.kind == CONFIRM and plan is not None and not isinstance(plan, Plan):
+                    problems.append(f"{label}：内部员工这一行要写多个组织，请单独发这一条")
+                    continue
             if out.kind == CONFIRM and isinstance(plan, MultiPlan):
                 problems.append(f"{label}：这一行要加多个岗位，要单独确认，请单独发这一条")
                 continue
@@ -607,17 +640,22 @@ class FleetService:
             return Outcome(INVALID, "没有可以执行的行：\n" + "\n".join(f"· {x}" for x in problems)), None
         return Outcome(CONFIRM, ""), BatchPlan(tuple(plans), tuple(problems))
 
-    def execute_batch(self, items, dry: bool, ctx: Ctx) -> Outcome:
+    def execute_batch(self, items, dry: bool, ctx: Ctx, allow_internal: bool = False) -> Outcome:
         """`items`: (user_id_str, group_id, post_id, phone, remove) from the confirm card. Each one goes through `execute`
         (re-read, re-check, snapshot, write, verify). One failing does not stop the others; DMS trouble does."""
         items = list(items)[:MAX_BATCH]
         done, same, failed, skipped, notes = [], [], [], [], []
         stop = False
-        for uid, gid, pid, phone, rm in items:
+        for item in items:
+            uid, gid, pid, phone, rm = item[:5]
+            internal = len(item) > 5 and bool(item[5])                  # a line that names an internal employee
             if stop:
                 skipped.append(str(phone))
                 continue
-            out = self.execute(str(uid), int(gid), int(pid), str(phone), dry, ctx, bool(rm))
+            if internal and not (allow_internal and self.internal):
+                failed.append(f"{phone}：内部员工，没有权限修改（只有管理员可以）")
+                continue
+            out = (self.internal.execute if internal else self.execute)(str(uid), int(gid), int(pid), str(phone), dry, ctx, bool(rm))
             line = out.text.replace("\n", " ")
             if out.kind in (DONE, DRY):
                 done.append(line)
@@ -1204,12 +1242,16 @@ def _confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
 
 
 def confirm_card_batch(plan: BatchPlan, ctx: Ctx, dry: bool, nonce: str) -> dict:
-    people = "\n".join(f"· 员工ID {p.staff.user_no}（{p.staff.name or p.staff.name_masked} · {p.phone}）：{_describe(p)}" for p in plan.plans)
+    people = "\n".join((f"· 工号 {p.staff.job_number or p.staff.user_no}（内部员工 · {p.staff.name or p.staff.name_masked} · {p.phone}）：{_describe(p)}"
+                        if p.staff.kind == "internal" else
+                        f"· 员工ID {p.staff.user_no}（{p.staff.name or p.staff.name_masked} · {p.phone}）：{_describe(p)}") for p in plan.plans)
     removing = any(p.remove for p in plan.plans)
     body = f"**批量添加 / 移除岗位，共 {len(plan.plans)} 条：**\n{people}"
     if plan.problems:
         body += "\n\n**不会处理的（请核对）：**\n" + "\n".join(f"· {x}" for x in plan.problems)
     tail = "确认后逐条写入 DMS（每个人都存档）；每个人都可以单独发「撤回 <手机号>」改回。"
+    if any(p.staff.kind == "internal" for p in plan.plans):
+        tail += "\n内部员工的行**不能用「撤回」**，要改回请再发一条移除 / 添加。"
     if removing:
         tail = "含移除：被移除的人会失去对应岗位的权限，请核对无误再确认。\n" + tail
     if dry:
@@ -1221,7 +1263,8 @@ def confirm_card_batch(plan: BatchPlan, ctx: Ctx, dry: bool, nonce: str) -> dict
                 {"tag": "action", "actions": [{
                     "tag": "button", "type": "danger", "text": {"tag": "plain_text", "content": f"确认执行 {len(plan.plans)} 条"},
                     "value": {"act": "fleet_batch", "requester": ctx.requester, "dry": dry, "nonce": nonce,
-                              "items": [[p.staff.user_id_str, p.group.group_id, p.post_id, p.phone, p.remove] for p in plan.plans]}}]}]}
+                              "items": [[p.staff.user_id_str, p.group.group_id, p.post_id, p.phone, p.remove, p.staff.kind == "internal"]
+                                        for p in plan.plans]}}]}]}
     return with_cancel(card, ctx.requester, "fleet_batch", nonce)
 
 
