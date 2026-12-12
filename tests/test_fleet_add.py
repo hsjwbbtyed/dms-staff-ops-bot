@@ -1716,3 +1716,13 @@ def test_phones_on_separate_lines_with_one_org_at_the_end_make_one_batch_card(tm
     b, lark = _bot(tmp_path, FakeFleetDms())
     b._handle(CTX, "@_user_1 add driver 7725550001\n\n7725550002\n\n7725550003 LDJ-M88")
     assert lark.sent and lark.sent[-1][0] == "interactive" and "一次只能" not in " ".join(lark.replies)
+
+
+def test_swap_keywords_to_and_transfer_words():
+    from app.router import route, FLEET_SWAP
+    for t in ("8644981641 转SPA-PFC", "8644981641 to SPA-PFC", "8644981641 转移车队 SPA-PFC", "8644981641 移到 SPA-PFC", "8644981641 转移到SPA-PFC"):
+        r = route(t)
+        assert r.feature == FLEET_SWAP and r.words == ("SPA-PFC",) and r.phone == "8644981641", t
+    assert route("8644981641 to SPA-PFC dry").dry
+    assert route("add 8644981641 to SPA-PFC driver").feature != FLEET_SWAP
+    assert route("添加 8644981641 to SPA-PFC").feature != FLEET_SWAP
