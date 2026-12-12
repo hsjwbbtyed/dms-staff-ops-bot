@@ -13,9 +13,11 @@ Two steps like reset: prepare() -> confirm card -> execute() (re-reads everythin
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import logging
 import re
+import threading
 import time
 from dataclasses import dataclass
 
@@ -183,6 +185,7 @@ MAX_MENUS = 8
 class MenuGrantService:
     def __init__(self, dms: DmsClient, audit: Audit, dry_run: bool):
         self.dms, self.audit, self.dry_run = dms, audit, dry_run
+        self._tl = threading.local()
         self.run_info: dict[str, dict] = {}        # card message id -> what execute() really changed (for 撤回加权限)
 
     def _base(self, ctx: Ctx, dry: bool, remove: bool = False, **kw) -> dict:
@@ -371,6 +374,15 @@ class MenuGrantService:
 
     def _classify_phones(self, target: Target, phones: tuple[str, ...]) -> Plan:
         """Look every number up among internal staff. Only a unique, active, phone-verified match is a target."""
+        cache = getattr(self._tl, "people", None)                 # several menus in one request: look the people up once
+        if cache is not None:
+            hit = cache.get(phones)
+            if hit is None:
+                hit = cache[phones] = self._classify_phones_raw(target, phones)
+            return dataclasses.replace(hit, target=target)
+        return self._classify_phones_raw(target, phones)
+
+    def _classify_phones_raw(self, target: Target, phones: tuple[str, ...]) -> Plan:
         ok: list[TempWorker] = []
         problems: list[str] = []
         for raw in phones:
@@ -526,6 +538,15 @@ class MenuGrantService:
     # ------------------------------------------------------------------ several menus for the same people
     _MENU_FILLER = frozenset({"权限", "菜单", "功能", "菜单权限", "的", "和", "及", "与", "以及", "还有"})
 
+    @contextlib.contextmanager
+    def people_cache(self):
+        """Inside this block the same list of numbers is looked up once, however many menus follow."""
+        self._tl.people = {}
+        try:
+            yield
+        finally:
+            self._tl.people = None
+
     def prepare_menus(self, words: tuple[str, ...], phones: tuple[str, ...], ctx: Ctx,
                       dry: bool = False) -> tuple[Outcome, list[Plan] | None]:
         """`加菜单权限 <号码> 提单信息维护 中心到件 轨迹查询`: every word is one menu (a menu system named among them is a hint
@@ -540,16 +561,17 @@ class MenuGrantService:
             return Outcome(INVALID, f"一次最多 {MAX_MENUS} 个菜单，你给了 {len(names)} 个，请分批发。"), None
         plans: list[Plan] = []
         bad: list[str] = []
-        for n in dict.fromkeys(names):
-            out, plan = self.prepare("", f"{hint} {n}".strip(), ctx, dry, phones)
-            if out.kind == CONFIRM and plan:
-                plans.append(plan)
-            elif isinstance(out, ChoiceOutcome):
-                bad.append(f"「{n}」匹配到多个菜单，请写具体一点（可写上一级的名字）")
-            elif out.kind == ESCALATE:
-                return out, None
-            else:
-                bad.append(out.text.splitlines()[0] if out.text else f"「{n}」没有识别")
+        with self.people_cache():
+            for n in dict.fromkeys(names):
+                out, plan = self.prepare("", f"{hint} {n}".strip(), ctx, dry, phones)
+                if out.kind == CONFIRM and plan:
+                    plans.append(plan)
+                elif isinstance(out, ChoiceOutcome):
+                    bad.append(f"「{n}」在多个菜单系统里都有，请在它前面写上系统名（如 业务系统 {n}）")
+                elif out.kind == ESCALATE:
+                    return out, None
+                else:
+                    bad.append(out.text.splitlines()[0] if out.text else f"「{n}」没有识别")
         if bad:
             return Outcome(NOTFOUND, "有菜单没有找到，一个都没有授权：\n" + "\n".join(f"· {b}" for b in bad)), None
         return Outcome(CONFIRM, " / ".join(_label(p.target) for p in plans)), plans

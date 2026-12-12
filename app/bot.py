@@ -1354,8 +1354,8 @@ class StaffOpsBot:
     def _reroute(self, r: Route, ctx: Ctx | None = None) -> Route:
         """`加权限 <手机号> <组织> <岗位>` means roles, not menus: with phone numbers and no menu system named,
         hand it to the organisation/post feature (that feature's own whitelist then applies)."""
-        if r.feature == GRANT and r.remove:
-            return r                       # 减权限 is never a roles request
+        if r.feature == GRANT and (r.remove or r.menu_only):
+            return r                       # 减权限 is never a roles request; 加菜单权限 / 加功能 is menus for internal staff: no DMS lookups here
         if r.feature in (FLEET, GRANT) and ctx is not None and all(
                 self._access(self._fcfg(f), ctx.chat_id, ctx.requester, _KEY[f]) for f in (FLEET, GRANT)):
             return r                       # allowed for neither: no DMS lookup, the access check below answers
@@ -1880,23 +1880,24 @@ class StaffOpsBot:
         ctx = Ctx(requester, chat_id, card_msg)
         phones = tuple(value.get("phones") or ())
         lines, last_kind = [], DONE
-        for st, mid in value.get("menus") or ():
-            try:
-                out = self.grant.execute(None, int(st), int(mid), bool(value.get("dry")), ctx, phones,
-                                         expect=int(value["n"]) if value.get("n") is not None else None)
-            except Exception:  # noqa: BLE001
-                log.exception("grant (multi) failed")
-                out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "grant execute raised, see log")
-            info = self.grant.run_info.pop(card_msg, None)
-            self._note_not_undoable(out, "menu_grant", "批量加菜单权限", requester, value,
-                                    {"st": info["st"], "mid": info["mid"], "who": info["who"], "ids": info["added"]} if info else None)
-            lines.append(out.text)
-            if out.kind == ESCALATE:
-                self.alerts.fault(f"⚠️ 需人工处理：{out.owner_note}\n功能：批量加多个菜单权限\n{self.lark.who(requester, chat_id)}")
-            if out.kind != DONE:
-                last_kind = out.kind
-            if out.kind == ESCALATE:
-                break
+        with self.grant.people_cache():                    # the same people for every menu: looked up once
+            for st, mid in value.get("menus") or ():
+                try:
+                    out = self.grant.execute(None, int(st), int(mid), bool(value.get("dry")), ctx, phones,
+                                             expect=int(value["n"]) if value.get("n") is not None else None)
+                except Exception:  # noqa: BLE001
+                    log.exception("grant (multi) failed")
+                    out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "grant execute raised, see log")
+                info = self.grant.run_info.pop(card_msg, None)
+                self._note_not_undoable(out, "menu_grant", "批量加菜单权限", requester, value,
+                                        {"st": info["st"], "mid": info["mid"], "who": info["who"], "ids": info["added"]} if info else None)
+                lines.append(out.text)
+                if out.kind == ESCALATE:
+                    self.alerts.fault(f"⚠️ 需人工处理：{out.owner_note}\n功能：批量加多个菜单权限\n{self.lark.who(requester, chat_id)}")
+                if out.kind != DONE:
+                    last_kind = out.kind
+                if out.kind == ESCALATE:
+                    break
         self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> 批量加菜单权限（{len(lines)} 个菜单）：\n\n' + "\n\n".join(lines)})
         self._ack(Outcome(last_kind, ""), value)
 

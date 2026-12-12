@@ -758,3 +758,18 @@ def test_a_menu_name_in_the_business_system_and_a_pda_system_is_never_guessed_yo
     s._hits_anywhere = hits
     out, plan = s.prepare("", "站点签入", CTX, phones=("7725550002",))
     assert out.kind == INVALID and plan is None and len(out.options) == 2 and {o[0] for o in out.options} == {0, 4}
+
+
+def test_several_menus_look_the_person_up_once_and_a_menu_word_never_touches_external_staff(tmp_path):
+    from app.router import route as route_
+    fake = FakeMenuDms()
+    b, lark = _bot(tmp_path, fake)
+    calls = []
+    for name in ("search_internal_by_phone", "search_external_by_phone", "search_external_by_name", "search_internal_by_job_number"):
+        orig = getattr(b.dms, name)
+        setattr(b.dms, name, (lambda n, o: lambda *a, **k: (calls.append(n), o(*a, **k))[1])(name, orig))
+    r = route_("加菜单权限 7725550001 站点PDA 站点签入 一键卸车")
+    assert r.menu_only and b._reroute(r) is r
+    b._handle(CTX, "@_user_1 加菜单权限 7725550001 站点PDA 站点签入 一键卸车")
+    assert calls.count("search_internal_by_phone") == 1 and not [c for c in calls if "external" in c]
+    assert not route_("加权限 7725550001 LDJ-M88 driver").menu_only                      # a bare 加权限 may still be roles

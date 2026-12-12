@@ -168,6 +168,7 @@ class Route:
     remove: bool = False          # grant: 减权限 (take the menu away instead of adding it)
     captcha: str = ""             # change_phone_confirm: the SMS code the requester typed back
     dsp: bool = False             # query: "which DSP (车队) does this person belong to?"
+    menu_only: bool = False       # menu_grant: the words said 菜单 / 功能 (not just 权限): never roles, never an external driver
     scope: str = ""               # fleet_add / fleet_remove / menu_grant: "internal" / "external" when the text says 内部 / 外部
 
 
@@ -534,8 +535,10 @@ def route_raw(text: str) -> Route | None:
         phones = tuple(dict.fromkeys(d for w in words if (d := who(w))))
         plain = tuple(w for w in words if not who(w))      # site / system / menu words, any order (the service sorts them out)
         if phones:                                # "加权限 站点PDA 站点签入 7725550001 7725550002"
-            return Route(GRANT, None, dry=dry, rest=" ".join(plain), phones=phones, words=plain)
-        return Route(GRANT, None, dry=dry, site=words[0] if words else "", rest=" ".join(words[1:]), words=plain)
+            return Route(GRANT, None, dry=dry, rest=" ".join(plain), phones=phones, words=plain,
+                         menu_only=bool(re.search(r"菜单|功能|menu|function", g.group(), re.I)))
+        return Route(GRANT, None, dry=dry, site=words[0] if words else "", rest=" ".join(words[1:]), words=plain,
+                     menu_only=bool(re.search(r"菜单|功能|menu|function", g.group(), re.I)))
     cap_m = _CAPTCHA_WORD.search(t)
     if cap_m:
         code_m = re.search(r"\d{3,8}", t)
