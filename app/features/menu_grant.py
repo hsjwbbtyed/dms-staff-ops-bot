@@ -777,6 +777,35 @@ def _group_paths(paths: list[str]) -> list[tuple[str, list[str]]]:
     return list(out.items())
 
 
+def _menu_list_lines(paths: list[str], target_path: str, remove: bool = False) -> list[str]:
+    """The menus a person has now, readable: this time's menus first (🆕), then one block per parent with one leaf per line."""
+    groups = _group_paths(paths)
+    fresh = lambda parent, leaf: f"{parent}/{leaf}".strip("/").startswith(target_path)         # noqa: E731
+    mine = [(pa, [lf for lf in leaves if fresh(pa, lf)]) for pa, leaves in groups]
+    rest = [(pa, [lf for lf in leaves if not fresh(pa, lf)]) for pa, leaves in groups]
+    out: list[str] = []
+    shown = 0
+    total = sum(len(lv) for _, lv in groups)
+    sections = ([] if remove else [("🆕 **本次新增的**", mine)]) + [("**目前剩下的**" if remove else "**原有的**", rest)]
+    for title, blocks in sections:
+        blocks = [b for b in blocks if b[1]]
+        if not blocks:
+            continue
+        out.append(title)
+        for parent, leaves in blocks:
+            if shown >= MAX_NAMES:
+                break
+            out.append(f"▸ {parent or '（顶层）'}（{len(leaves)}）")
+            for lf in leaves:
+                if shown >= MAX_NAMES:
+                    break
+                out.append(f"　· {lf}")
+                shown += 1
+    if shown < total:
+        out.append(f"…还有 {total - shown} 项没显示（共 {total} 项）")
+    return out
+
+
 def _result_card(plan: Plan, label: str, dry: bool, done, had, would, failed, abort, rows: list[dict], remove: bool,
                  kind: str) -> dict:
     verb = "移除" if remove else "新增"
@@ -812,13 +841,7 @@ def _result_card(plan: Plan, label: str, dry: bool, done, had, would, failed, ab
                 body = f"**{r['who']}**\n共 {r['total']} 项（{t.system_label} {len(r['mine'])} 项，其他系统 {r['other']} 项）"
             else:
                 lines = [f"**{r['who']}**　{t.system_label} {len(r['mine'])} 项" + (f"，其他系统 {r['other']} 项" if r["other"] else "")]
-                shown = 0
-                for parent, leaves in _group_paths(r["mine"]):
-                    if shown >= MAX_NAMES:
-                        lines.append("…")
-                        break
-                    shown += max(1, len(leaves))
-                    lines.append(f"▫ {parent or '（顶层）'}：{'、'.join(leaves)}")
+                lines += _menu_list_lines(r["mine"], t.menu_path, remove)
                 body = "\n".join(lines)
             els.append({"tag": "div", "text": {"tag": "lark_md", "content": body}})
     extra = []

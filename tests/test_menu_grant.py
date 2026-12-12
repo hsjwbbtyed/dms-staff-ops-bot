@@ -779,3 +779,15 @@ def test_the_card_shows_the_job_number_the_person_typed_next_to_dms_own_number()
     from app.features.menu_grant import _people
     w = TempWorker(1, "U1", "417688", "W***", "0", ("LAX.H",), phone="4432101736", mold="0", name="Xueming Wang", job_number="GL500726")
     assert "工号 GL500726（编号 417688）" in _people((w,))
+
+
+def test_current_menu_list_on_the_result_card_is_one_leaf_per_line_with_this_times_menu_first():
+    from app.features.menu_grant import _menu_list_lines
+    paths = ["服务质量/轨迹管理/轨迹查询", "服务质量/轨迹管理/轨迹查询/查看", "中心操作/异常管理/中心退回管理", "中心操作/异常管理/中心退回管理/修改运单",
+             "中心操作/异常管理/中心退回管理/查看"]
+    lines = _menu_list_lines(paths, "服务质量/轨迹管理/轨迹查询")
+    assert lines[0] == "🆕 **本次新增的**" and lines[1].startswith("▸ 服务质量/轨迹管理/轨迹查询") and "　· 查看" in lines[2]
+    assert "**原有的**" in lines and "　· 修改运单" in lines and not any("、" in l for l in lines)
+    many = [f"A/B/C/叶子{i}" for i in range(60)]
+    big = _menu_list_lines(many, "没有")
+    assert big[-1].startswith("…还有 20 项没显示（共 60 项）")
