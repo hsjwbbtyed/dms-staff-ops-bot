@@ -226,7 +226,7 @@ def test_bot_wide_allowlist_and_multi_phone_and_help(tmp_path):
     assert "没有使用" in lark.replies[-1] and lark.sent == []
     b, lark = _bot(tmp_path, fake)
     b._handle(CTX, "@_user_1 添加 7725550001 7725550002 LDJ-M88 driver")
-    assert "一次只能给一个手机号" in lark.replies[-1] and lark.sent == []
+    assert lark.sent and lark.sent[-1][0] == "interactive"            # several numbers + one org/post: one batch card
     b._handle(Ctx("ou_1", "oc_1", "om_2"), "@_user_1 添加 LDJ-M88 driver")
     assert "没有识别到手机号" in lark.replies[-1]
 
@@ -1710,3 +1710,9 @@ def test_the_persons_own_name_next_to_the_number_is_not_part_of_the_post(tmp_pat
     s, _ = svc(tmp_path, fake)
     out, plan = s.prepare("7725550001", ("reset", "test", "LDJ-M88", "DSP", "Driver", "Lead"), CTX, remove=True)
     assert out.kind == CONFIRM and plan.post_id == 151 and plan.remove
+
+
+def test_phones_on_separate_lines_with_one_org_at_the_end_make_one_batch_card(tmp_path):
+    b, lark = _bot(tmp_path, FakeFleetDms())
+    b._handle(CTX, "@_user_1 add driver 7725550001\n\n7725550002\n\n7725550003 LDJ-M88")
+    assert lark.sent and lark.sent[-1][0] == "interactive" and "一次只能" not in " ".join(lark.replies)

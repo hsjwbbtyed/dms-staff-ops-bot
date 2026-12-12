@@ -1055,6 +1055,16 @@ class StaffOpsBot:
                 else:
                     self._deliver(out, ctx, r, what="批量添加/移除岗位")
                 return
+            if r.feature in (FLEET, FLEET_REMOVE) and len(r.phones) > 1 and r.words and not r.scope:
+                # several numbers, one organisation + post: the same change for each, one confirm card
+                op = "remove" if r.feature == FLEET_REMOVE else "add"
+                r = dataclasses.replace(r, feature=FLEET_BATCH, batch=tuple((op, p, r.words) for p in r.phones))
+                out, plan = self.fleet.prepare_batch(r.batch, ctx, r.dry, allow_internal=self._grant_admin(ctx.requester))
+                if out.kind == CONFIRM and plan:
+                    self._send_card(ctx, fleet_batch_card(plan, ctx, r.dry or self.cfg.fleet.dry_run, uuid.uuid4().hex))
+                else:
+                    self._deliver(out, ctx, r, what="批量添加/移除岗位")
+                return
             if r.feature in (FLEET, FLEET_REMOVE, FLEET_MULTI, FLEET_SWAP, DRIVER_FIRST) and len(r.phones) > 1:
                 return self.lark.reply(ctx.message_id, "一次只能给一个手机号操作。")
             if r.feature == FLEET_MULTI:

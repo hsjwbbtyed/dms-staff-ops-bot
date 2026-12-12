@@ -60,7 +60,6 @@ def test_no_phone_or_bad_phone_gets_only_the_phone_problem(tmp_path):
     b._handle(CTX, "@_user_1 查")
     b._handle(Ctx("ou_1", "oc_1", "om_2"), "@_user_1 添加 LDJ-M88 driver")
     b._handle(Ctx("ou_1", "oc_1", "om_3"), "@_user_1 查 112***2600")
-    b._handle(Ctx("ou_1", "oc_1", "om_4"), "@_user_1 添加 7725550001 7725550002 LDJ-M88 driver")
     for r in lark.replies:
         assert "\n" not in r and "用法" not in r and "·" not in r, r
     assert all("手机号" in r for r in lark.replies)
