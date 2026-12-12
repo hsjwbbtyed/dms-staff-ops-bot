@@ -518,7 +518,7 @@ class FleetService:
                                               "请到 DMS「内部员工」里改，或找 IT。要给内部员工开菜单权限请用：加权限 <手机号> <菜单名>。",
                                      staff=internal[0] if len(internal) == 1 else None)
             self.audit.log(event="not_found", **base)
-            return None, Outcome(NOTFOUND, f"{phone} 不存在（外部员工、内部员工里都没有），请核对手机号后重发。")
+            return None, Outcome(NOTFOUND, f"{phone} 不存在（外部员工、内部员工里都没有），请核对手机号后重发。如果这个账号刚创建，DMS 列表可能还没搜到，过几分钟再试。")
         pick = PICK.get()
         if pick:
             found = [s for s in found if s.user_id_str == pick]
