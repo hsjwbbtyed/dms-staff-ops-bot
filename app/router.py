@@ -69,6 +69,8 @@ _DRIVER_FIRST_WORD = re.compile(
     r"driver\s*(?:岗位|角色)?\s*(?:置顶|置頂|放(?:到)?(?:最)?前(?:面)?|排(?:到)?(?:最)?(?:前面?|第一位?)|提(?:到)?(?:最)?前(?:面)?|优先|first|"
     r"(?:to|at|on)\s+(?:the\s+)?(?:top|front|first))|(?:置顶|置頂)\s*driver|\b(?:move|put|set|make)\s+driver\s+(?:to\s+|at\s+)?(?:the\s+)?(?:top|front|first)\b|"
     r"driver\s*(?:岗位|角色)\s*(?:置顶|放前面)", re.I)
+_DSP_WORD = re.compile(r"(?<![A-Za-z])dsps?(?![A-Za-z])|车队|(?<![A-Za-z])fleets?(?![A-Za-z])|供应商|(?<![A-Za-z])suppliers?(?![A-Za-z])|\bbelongs?\s+to\b|属于谁|归谁", re.I)
+_BELONG_WORD = re.compile(r"belongs?|属于|归属|所属|哪个|哪一个|哪家|哪支|是谁的|\bwhich\b|\bwhose\b|\bwho\s+owns\b", re.I)
 _REPLACE_WORD = re.compile(r"替换成|替换为|替换|换成|换为|\b(?:replace|swap)\b", re.I)   # "X 换成 Y" = remove X + add Y
 _LINK_WORDS = {"并", "并且", "同时", "然后", "再", "以及", "和", "与", "把", "将", "在", "从", "对", "and", "then", "also", "&", "+"}
 _FILLER_SUFFIX = ("权限", "角色", "岗位")        # "manager权限" -> "manager" (only when glued to another word)
@@ -165,6 +167,7 @@ class Route:
     count: int = 0                # recall_msg: how many of the latest bot messages (0 = one)
     remove: bool = False          # grant: 减权限 (take the menu away instead of adding it)
     captcha: str = ""             # change_phone_confirm: the SMS code the requester typed back
+    dsp: bool = False             # query: "which DSP (车队) does this person belong to?"
     scope: str = ""               # fleet_add / fleet_remove / menu_grant: "internal" / "external" when the text says 内部 / 外部
 
 
@@ -450,6 +453,16 @@ def route_raw(text: str) -> Route | None:
         if all(x and x.feature in (FLEET, FLEET_REMOVE) and (x.phone or x.job) and len(x.phones) <= 1 and x.words for x in subs):
             return Route(FLEET_BATCH, subs[0].phone, dry=any(x.dry for x in subs),      # a line may name the person by 员工ID / 工号 too
                          batch=tuple(("remove" if x.feature == FLEET_REMOVE else "add", x.phone or x.job, x.words) for x in subs))
+    if _DSP_WORD.search(t) and _BELONG_WORD.search(t) and not (
+            _ADD_WORD.search(t) or _REMOVE_WORD.search(t) or _REPLACE_WORD.search(t) or _SWAP_WORD.search(t)
+            or _CREATE_WORD.search(t) or _CREATE_EXT_WORD.search(t) or _GRANT_WORD.search(t)):
+        ws = re.sub(r"[,，、;；?？]", " ", t).split()               # "what DSP do 7622379191 belong to ?" / "7622379191 属于哪个DSP"
+        phones = tuple(dict.fromkeys(d for w in ws if (d := _phone_word(w))))
+        job, _rest = _pull_job(ws, phones)
+        if not phones and not job and (glued := extract_phone_digits(t)):          # "7622379191属于哪个DSP": the number is glued to the words
+            phones = (glued,)
+        if phones or job:
+            return Route(QUERY, phones[0] if phones else None, phones=phones, job=job, dsp=True)
     nq = _NAME_QUERY.match(strip_mentions(text))
     if nq:                                  # "查名字 John Smith" / "find name John Smith": an external driver by full name
         n = " ".join(re.sub(r"试运行|\bdry\b", " ", nq.group("n"), flags=re.I).split())

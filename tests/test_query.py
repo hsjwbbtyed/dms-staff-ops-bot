@@ -263,3 +263,28 @@ def test_query_by_name_goes_through_the_bot_and_the_access_checks(tmp_path):
     assert "496358" in str(card)
     b._handle(Ctx("ou_stranger", "oc_1", "om_2"), "@_user_1 查名字 Reset Test")
     assert len(lark.sent) == 1                                  # not on the bot-wide list: nothing
+
+
+def test_which_dsp_does_this_number_belong_to(tmp_path):
+    b, lark = _bot(tmp_path, FakeQueryDms())
+    b._handle(CTX, "@_user_1 what DSP do 7725550001 belong to ?")
+    (msg_type, card), = lark.sent
+    t = text_of(card)
+    assert msg_type == "interactive" and card["header"]["title"]["content"] == "DSP 归属"
+    assert "所属 DSP（车队）" in t and "LDJ-M88" in t and "Driver、DSP Driver Lead" in t
+    lark.sent.clear()
+    b._handle(Ctx("ou_1", "oc_1", "om_2"), "@_user_1 7725550001属于哪个DSP？")             # glued to the words, Chinese
+    assert "LDJ-M88" in text_of(lark.sent[-1][1])
+    lark.sent.clear()
+    b._handle(Ctx("ou_1", "oc_1", "om_3"), "@_user_1 7725550002 是哪个车队的")             # an internal employee has none
+    assert "没有 DSP" in text_of(lark.sent[-1][1])
+    b._handle(Ctx("ou_1", "oc_1", "om_4"), "@_user_1 7725550009 属于哪个DSP")
+    assert "没查到" in lark.replies[-1]
+
+
+def test_dsp_question_goes_through_whitelists_and_does_not_hijack_add_commands(tmp_path):
+    b, lark = _bot(tmp_path, FakeQueryDms(), allowed=["ou_other"])
+    b._handle(CTX, "@_user_1 what DSP do 7725550001 belong to ?")
+    assert "没有使用" in lark.replies[-1] and lark.sent == []
+    r = route("添加 7725550001 LDJ-M88 driver")
+    assert r.feature != QUERY and not r.dsp

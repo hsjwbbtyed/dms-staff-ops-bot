@@ -1039,7 +1039,8 @@ class StaffOpsBot:
                 return self._query_many(r, ctx)
             if r.feature == QUERY:
                 full = self._query_full(ctx.requester)
-                out, card = self.query.run_name(r.name, ctx, full=full) if r.name else self.query.run(r.phone, ctx, r.job, full=full)
+                out, card = (self.query.run_name(r.name, ctx, full=full) if r.name else
+                             self.query.run_dsp(r.phone, ctx, r.job, full=full) if r.dsp else self.query.run(r.phone, ctx, r.job, full=full))
                 if card:
                     self._send_card(ctx, card)
                 else:

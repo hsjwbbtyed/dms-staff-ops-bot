@@ -16,7 +16,7 @@ from ..core.audit import Audit
 from ..core.dms import STATUS_NAME, DmsAuthError, DmsClient, DmsError, Staff, digits
 from ..core.outcome import DONE, ESCALATE, INVALID, NOTFOUND, TOKEN_HELP, Ctx, Outcome
 from ..core.security import mask_phone
-from .fleet_add import FleetService
+from .fleet_add import KIND, FleetService
 from .menu_grant import _walk
 
 log = logging.getLogger(__name__)
@@ -204,6 +204,73 @@ class QueryService:
         return Outcome(DONE, f"{phone} 查到 {len(users)} 人"), _card(sections, len(users))
 
 
+    # ------------------------------------------------------------------ DSP 归属
+    def _dsp_section(self, kind: str, staff: Staff, detail: dict, full: bool) -> str:
+        internal = kind == "internal"
+        who = (detail.get("userName") or staff.name_masked) if full else self._mask_name(staff.name_masked or detail.get("userName") or "")
+        status = STATUS_NAME.get(str(detail.get("status", staff.status)), "未知")
+        head = (f"**{'内部员工' if internal else '外部员工（司机）'}**　{who}　"
+                f"{'工号' if internal else '员工ID'} {staff.job_number or staff.user_no}　{status}")
+        groups = {g.group_id: g for g in self.dms.list_groups()}
+        fleets, others = [], []
+        for vo in detail.get("baseUserGroupsInfoVOS") or []:
+            g = groups.get(int(vo["groupId"]))
+            if g is None:
+                continue
+            posts = "、".join(self._fleet._post_names(g, vo.get("postList") or [])) or "无岗位"
+            (fleets if g.type == 2 and not internal else others).append((g, posts))
+        if internal:
+            org = "；".join(f"{g.name}：{p}" for g, p in others) or "无"
+            return f"{head}\n内部员工没有 DSP（车队）归属。所属组织：{org}"
+        sup: dict = {}
+        if fleets:
+            try:
+                sup = self.dms.group_suppliers([g.name for g, _ in fleets])
+            except DmsAuthError:
+                raise
+            except Exception:                  # the supplier is a nice-to-have; never fail the answer for it
+                log.exception("supplier lookup failed")
+        if not fleets:
+            site = "；".join(f"{g.name}：{p}" for g, p in others)
+            return f"{head}\n**没有加入任何 DSP（车队）**" + (f"\n所属{KIND.get(3, '站点')} / 组织：{site}" if site else "")
+        lines = [head, f"**所属 DSP（车队）**（{len(fleets)} 个）"]
+        for g, posts in fleets:
+            s_ = sup.get(g.name.strip().casefold())
+            lines.append(f"· **{g.name}**" + (f"（供应商 {s_[1]}）" if s_ else "") + f"：{posts}")
+        if others:
+            lines.append("**其他组织 / 站点**：" + "；".join(f"{g.name}：{p}" for g, p in others))
+        return "\n".join(lines)
+
+    def run_dsp(self, raw_phone: str | None, ctx: Ctx, job: str = "", full: bool = True) -> tuple[Outcome, dict | None]:
+        """Which DSP (车队) does this person belong to: by phone or employee number. Read-only."""
+        phone = digits(raw_phone or "")
+        base = self._base(ctx, phone=phone or job)
+        if not job and len(phone) < MIN_DIGITS:
+            return Outcome(INVALID, "没有识别到手机号或工号。例：7622379191 属于哪个 DSP"), None
+        sections, users = [], []
+        try:
+            hits = self._find_job(job) if job else self._find(phone)
+            for kind, staff in hits:
+                detail = self.dms.get_detail(staff.user_id_str)
+                if not job and not self._same(detail.get("phoneNumber", ""), phone):
+                    continue                                        # fuzzy hit on somebody else
+                users.append(staff.user_no)
+                if len(sections) < MAX_MATCHES:
+                    sections.append(self._dsp_section(kind, staff, detail, full))
+        except DmsAuthError as e:
+            self.audit.log(event="auth_error", detail=str(e), **base)
+            return Outcome(ESCALATE, "DMS 登录已失效，已通知管理员，请稍后再试。", f"DMS token 失效/无权限：{e}\n{TOKEN_HELP}"), None
+        except DmsError as e:
+            log.exception("DMS error")
+            self.audit.log(event="dms_error", detail=str(e), **base)
+            return Outcome(ESCALATE, "DMS 调用失败，已转人工处理。", str(e)), None
+        if not sections:
+            self.audit.log(event="not_found", detail="dsp", **base)
+            what = f"工号 {job}" if job else phone
+            return Outcome(NOTFOUND, f"{what} 没查到（外部、内部员工里都没有）。如果这个账号刚创建，DMS 列表可能还没搜到，过几分钟再试。"), None
+        self.audit.log(event="queried", target_user_no=",".join(users), detail=f"dsp, matches={len(users)}", **base)
+        return Outcome(DONE, f"查到 {len(users)} 人"), _card(sections, len(users), "DSP 归属")
+
     def run_name(self, name: str, ctx: Ctx, full: bool = True) -> tuple[Outcome, dict | None]:
         """An external driver by full name. DMS matches the name exactly, but each hit is checked against its own detail
         anyway (a server that ignored the filter must never put somebody else's record on the card)."""
@@ -262,7 +329,7 @@ def _norm_name(x: str) -> str:
     return " ".join(str(x or "").split()).casefold()
 
 
-def _card(sections: list[str], total: int) -> dict:
+def _card(sections: list[str], total: int, title: str = "员工权限查询") -> dict:
     elements: list[dict] = []
     for i, s in enumerate(sections):
         if i:
@@ -271,5 +338,5 @@ def _card(sections: list[str], total: int) -> dict:
     if total > len(sections):
         elements.append({"tag": "note", "elements": [{"tag": "plain_text", "content": f"另有 {total - len(sections)} 人未显示"}]})
     return {"config": {"wide_screen_mode": True},
-            "header": {"title": {"tag": "plain_text", "content": "员工权限查询"}, "template": "blue"},
+            "header": {"title": {"tag": "plain_text", "content": title}, "template": "blue"},
             "elements": elements}
