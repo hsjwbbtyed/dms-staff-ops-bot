@@ -802,3 +802,13 @@ def test_the_result_card_names_whose_permissions_in_the_first_block(tmp_path):
     card = lark.sent[-1][1]
     first = card["elements"][1]["text"]["content"]                       # element 0 is the @ of the requester
     assert "新增谁的权限" in first and "7725550001" in first
+
+
+def test_a_menu_spelled_like_nothing_offers_the_closest_menus_of_the_whole_tree(tmp_path):
+    fake = FakeMenuDms()
+    s, _ = svc(tmp_path, fake)
+    out, plan = s.prepare("", "签入集包", CTX, phones=("7725550002",))          # no system named, no exact name: look through every tree
+    assert out.kind == INVALID and plan is None and "整棵菜单树里没有叫" in out.text
+    assert {o[3] for o in out.options} >= {16306, 16816} and fake.binds == []   # to tap, never granted by itself
+    out, plan = s.prepare("", "完全不存在的东西", CTX, phones=("7725550002",))
+    assert out.kind == INVALID and not getattr(out, "options", ()) and "找不到和" in out.text

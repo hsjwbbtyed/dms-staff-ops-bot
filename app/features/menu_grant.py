@@ -226,6 +226,22 @@ class MenuGrantService:
             return exact
         return _fuzzy_pick([(sc, h) for h in items if (sc := _fuzzy_score("".join(segs), h[2])) is not None])
 
+    def _loose_hits(self, text: str, limit: int = 8) -> list:
+        """No menu is spelled like `text`: the menus of ALL systems whose path shares most of its character pairs (批量集包 ->
+        集包批量导入, 集包签入 …), best first. Only offered to tap, never picked."""
+        q = _norm(re.sub(r"[/>＞]", "", text))
+        if len(q) < 3:
+            return []
+        grams = {q[i:i + 2] for i in range(len(q) - 1)}
+        scored = []
+        for h in self._all_menus():
+            hay = _norm("".join(h[2]))
+            sc = sum(1 for g in grams if g in hay) / len(grams)
+            if sc >= 0.5:
+                scored.append((sc, -len(hay), h))
+        scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        return [h for _, _, h in scored[:limit]]
+
     def menu_known(self, text: str, exact_only: bool = False) -> bool:
         try:
             return bool(self._hits_anywhere(text, exact_only))
@@ -447,7 +463,12 @@ class MenuGrantService:
             hits = self._hits_anywhere(rest)
             if not hits:
                 self.audit.log(event="not_found", detail=f"menu={rest}", **base)
-                return None, bad                  # "没有识别到菜单系统。可选：…"
+                near = self._loose_hits(rest)
+                if near:                          # nothing spelled like that anywhere: the closest menus of the whole tree, to tap
+                    opts = "\n".join(f"· {h[0][1]} / {'/'.join(h[2])}" for h in near)
+                    opt = tuple((h[0][0], h[0][1], "/".join(h[2]), int(h[1]["menuId"])) for h in near)
+                    return None, ChoiceOutcome(INVALID, f"整棵菜单树里没有叫「{rest}」的菜单，没有授权。最接近的有：\n{opts}", options=opt)
+                return None, Outcome(INVALID, f"所有菜单系统里都找不到和「{rest}」相近的菜单，没有授权。请核对菜单名，或写上菜单系统名和上一级的名字。")
             if len(hits) > 1:                     # several: never guess; ONE fuzzy hit goes to the card, which shows its full path
                 opts = "\n".join(f"· {h[0][1]} / {'/'.join(h[2])}" for h in hits[:10])
                 more = f"\n…等共 {len(hits)} 个" if len(hits) > 10 else ""
@@ -567,6 +588,8 @@ class MenuGrantService:
                 out, plan = self.prepare("", f"{hint} {n}".strip(), ctx, dry, phones)
                 if out.kind == CONFIRM and plan:
                     plans.append(plan)
+                elif isinstance(out, ChoiceOutcome) and out.text.startswith("整棵菜单树里没有叫"):
+                    bad.append(out.text.split("，没有授权。", 1)[0] + "（最接近的请单独发一次加权限，点选）")
                 elif isinstance(out, ChoiceOutcome):
                     bad.append(f"「{n}」在多个菜单系统里都有，请在它前面写上系统名（如 业务系统 {n}）")
                 elif out.kind == ESCALATE:
