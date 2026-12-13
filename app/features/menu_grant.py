@@ -824,7 +824,8 @@ def _result_card(plan: Plan, label: str, dry: bool, done, had, would, failed, ab
         chips.append(f"⏭ {'本来就没有' if remove else '本来就有，已跳过'} {len(had)} 人")
     if failed:
         chips.append(f"❌ **失败 {len(failed)} 人**")
-    head = f"**{label}**\n{who} 共 {n} 人\n\n" + "　".join(chips)
+    head = (f"**{label}**\n👤 **{'移除谁的权限' if remove else '新增谁的权限'}**（{who} 共 {n} 人）\n{_people(plan.single)}\n\n"
+            + "　".join(chips))                      # whose permissions, right at the top
     els: list[dict] = [{"tag": "div", "text": {"tag": "lark_md", "content": head}}]
     if failed:
         els.append({"tag": "div", "text": {"tag": "lark_md", "content": "**失败：**\n" + "\n".join(

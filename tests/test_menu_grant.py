@@ -791,3 +791,14 @@ def test_current_menu_list_on_the_result_card_is_one_leaf_per_line_with_this_tim
     many = [f"A/B/C/叶子{i}" for i in range(60)]
     big = _menu_list_lines(many, "没有")
     assert big[-1].startswith("…还有 20 项没显示（共 60 项）")
+
+
+def test_the_result_card_names_whose_permissions_in_the_first_block(tmp_path):
+    fake = FakeMenuDms()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 加菜单权限 7725550001 站点PDA 站点签入")
+    value = lark.sent[-1][1]["elements"][1]["actions"][0]["value"]
+    b._do_grant("oc_1", "cardR", "ou_1", value)
+    card = lark.sent[-1][1]
+    first = card["elements"][1]["text"]["content"]                       # element 0 is the @ of the requester
+    assert "新增谁的权限" in first and "7725550001" in first
