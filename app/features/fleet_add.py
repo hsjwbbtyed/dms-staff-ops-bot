@@ -258,13 +258,32 @@ class FleetService:
             lines.append(f"❌ 没有「{w}」" + (f"。相近的：{'、'.join(dict.fromkeys(near[:6]))}" if near else ""))
         return "\n".join(lines)
 
+    def _fuse(self, words: tuple[str, ...]) -> tuple[str, ...]:
+        """"转到 IAH TOS": two neighbouring words that together spell an organisation (IAH-TOS, EWR.H, DFW01KLE) become that
+        organisation's name. Only when the pair is really a group in DMS, so post words are never glued together."""
+        if len(words) < 2:
+            return words
+        by_name = {_norm(g.name): g.name for g in self.dms.list_groups()}
+        out: list[str] = []
+        i = 0
+        while i < len(words):
+            if i + 1 < len(words):
+                hit = next((by_name[k] for sep in ("-", ".", "", "_") if (k := _norm(words[i] + sep + words[i + 1])) in by_name), None)
+                if hit and (_norm(words[i]) not in by_name or _norm(words[i] + "-" + words[i + 1]) in by_name):
+                    out.append(hit)
+                    i += 2
+                    continue
+            out.append(words[i])
+            i += 1
+        return tuple(out)
+
     def split_orgs(self, words: tuple[str, ...]) -> tuple[list[Group], tuple[str, ...]]:
         """Every word that names an organisation (in written order, no repeats) and the words that are left (the post).
         `添加 GL700963 BDL01, BDR01 Operation Support Specialist` -> ([BDL01, BDR01], ("Operation", "Support", "Specialist"))."""
         groups = self.dms.list_groups()
         by_name = {_norm(g.name): g for g in groups}
         found, rest = {}, []
-        for w in words:
+        for w in self._fuse(words):
             g = by_name.get(_norm(w)) or (by_name.get(_org_key(w)) if _org_key(w) != _norm(w) else None)
             if g:
                 found.setdefault(g.group_id, g)
@@ -693,6 +712,7 @@ class FleetService:
         if not words:
             return Outcome(INVALID, USAGE_REMOVE if remove else USAGE), None
         try:
+            words = self._fuse(words)
             orgs, rest = self.split_orgs(words)
             if len(orgs) >= 2 and rest:                  # "添加 <号码> BDL01, BDR01 <岗位>": the same post in several organisations
                 out, plan = self.prepare(raw_phone, (orgs[0].name, *rest), ctx, dry, remove=remove)
@@ -1006,6 +1026,7 @@ class FleetService:
         if not words:
             return Outcome(INVALID, USAGE_SWAP), None
         try:
+            words = self._fuse(words)
             groups = self.dms.list_groups()
             by_name = {_norm(g.name): g for g in groups}
             found: list[Group] = []

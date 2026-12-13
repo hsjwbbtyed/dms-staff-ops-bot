@@ -1726,3 +1726,12 @@ def test_swap_keywords_to_and_transfer_words():
     assert route("8644981641 to SPA-PFC dry").dry
     assert route("add 8644981641 to SPA-PFC driver").feature != FLEET_SWAP
     assert route("添加 8644981641 to SPA-PFC").feature != FLEET_SWAP
+
+
+def test_a_fleet_name_written_with_a_space_instead_of_a_dash_is_still_the_fleet(tmp_path):
+    fake = _swap_fake()
+    s, db = svc(tmp_path, fake)
+    out, plan = s.prepare_swap("7725550001", ("LDJ", "M88"), CTX)                      # "转到 LDJ M88"
+    assert out.kind == CONFIRM and plan.new_group.name == "LDJ-M88"
+    out, plan = s.prepare("7725550001", ("LDJ", "M88", "driver"), CTX)                  # "添加 … LDJ M88 driver"
+    assert out.kind == CONFIRM and plan.group.name == "LDJ-M88"
