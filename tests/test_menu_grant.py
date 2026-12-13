@@ -828,3 +828,14 @@ def test_a_parent_menu_followed_by_some_of_its_sub_menus_adds_or_removes_just_th
     value = card["elements"][1]["actions"][0]["value"]
     assert value["act"] == "grant_multi" and value["rm"] is True and card["header"]["template"] == "red"
     assert "减菜单权限" in card["header"]["title"]["content"] and "要减的 2 个菜单" in card["elements"][0]["text"]["content"]
+
+
+def test_nothing_changed_is_not_reported_as_removed_zero(tmp_path):
+    fake = FakeMenuDms()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 减权限 7725550001 站点PDA 站点签入")                          # he never had it
+    value = lark.sent[-1][1]["elements"][1]["actions"][0]["value"]
+    b._do_grant("oc_1", "cardZ", "ou_1", value)
+    out = lark.sent[-1][1]
+    text = str(out)
+    assert "已移除 0 人" not in text and "本来就没有 1 人" in text and "没有需要移除的" in out["header"]["title"]["content"]

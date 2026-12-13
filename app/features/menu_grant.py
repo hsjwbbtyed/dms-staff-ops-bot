@@ -166,7 +166,8 @@ def _label(t: Target) -> str:
 
 def _people(ws: tuple[TempWorker, ...], held: frozenset = frozenset(), remove: bool = False) -> str:
     def row(w: TempWorker) -> str:
-        who = (f"工号 {w.job_number}（编号 {w.user_no}）" if w.job_number else f"{w.user_no}") + f" {w.name or w.name_masked}"
+        who = (f"工号 {w.job_number}（编号 {w.user_no}）" if w.job_number and w.job_number != w.user_no else
+               f"工号 {w.job_number}" if w.job_number else f"{w.user_no}") + f" {w.name or w.name_masked}"
         if w.phone:                                   # full phone; say who it is, incl. 正式/临时
             who += f" {w.phone} {'临时工' if w.mold == '1' else '非临时工'}"
         mark = ""
@@ -788,7 +789,7 @@ class MenuGrantService:
             parts = [f"[试运行] 将{verb} {len(would)} 人"] + ([f"{len(had)} 人{skip}"] if had else [])
             lines.append("，".join(parts) + "，未写入 DMS。")
         else:
-            parts = [f"已{verb} {len(done)} 人"] + ([f"{len(had)} 人{skip}"] if had else []) + \
+            parts = ([f"已{verb} {len(done)} 人"] if done or not had else []) + ([f"{len(had)} 人{skip}"] if had else []) + \
                     ([f"失败 {len(failed)} 人"] if failed else [])
             lines.append("，".join(parts) + "。")
         if failed:
@@ -855,7 +856,9 @@ def _menu_list_lines(paths: list[str], target_path: str, remove: bool = False) -
 def _result_card(plan: Plan, label: str, dry: bool, done, had, would, failed, abort, rows: list[dict], remove: bool,
                  kind: str) -> dict:
     verb = "移除" if remove else "新增"
-    title = ("试运行" if dry else ("部分失败" if kind == ESCALATE else f"已{verb}权限"))
+    nothing = not dry and not done and not failed and bool(had)           # everybody already was as asked: nothing changed
+    title = ("试运行" if dry else ("部分失败" if kind == ESCALATE else
+                                  (f"没有需要{verb}的（本来就{'没有' if remove else '有'}）" if nothing else f"已{verb}权限")))
     color = "yellow" if dry else ("red" if kind == ESCALATE else ("green" if done else "grey"))
     t = plan.target
     n = len(plan.single)
@@ -863,7 +866,7 @@ def _result_card(plan: Plan, label: str, dry: bool, done, had, would, failed, ab
     chips = []
     if dry:
         chips.append(f"🧪 **将{verb} {len(would)} 人**")
-    else:
+    elif done or not had:                                  # "已移除 0 人" next to "本来就没有 1 人" says the same thing twice, and reads as a joke
         chips.append(f"✅ **已{verb} {len(done)} 人**")
     if had:
         chips.append(f"⏭ {'本来就没有' if remove else '本来就有，已跳过'} {len(had)} 人")
