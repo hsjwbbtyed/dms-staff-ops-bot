@@ -1141,12 +1141,13 @@ class StaffOpsBot:
                     self._deliver(out, ctx, r, what="移除岗位" if r.feature == FLEET_REMOVE else "添加组织/岗位")
             elif r.feature == GRANT:
                 out, plan = self.grant.prepare_words(r.words, ctx, r.dry, r.phones, remove=r.remove)
-                if (not r.remove and r.phones and not (out.kind == CONFIRM and plan) and not getattr(out, "options", ())
+                loose = out.text.startswith("整棵菜单树里没有叫")          # nothing spelled like that: the words may be several menus
+                if (r.phones and not (out.kind == CONFIRM and plan) and (loose or not getattr(out, "options", ()))
                         and out.kind in (NOTFOUND, INVALID) and len([w for w in r.words if w not in self.grant._MENU_FILLER]) >= 2):
-                    mout, mplans = self.grant.prepare_menus(r.words, r.phones, ctx, r.dry)         # "<号码> 菜单A 菜单B 菜单C"
+                    mout, mplans = self.grant.prepare_menus(r.words, r.phones, ctx, r.dry, remove=r.remove)   # "<号码> 菜单A 菜单B 菜单C"
                     if mout.kind == CONFIRM and mplans:
-                        return self._send_card(ctx, grant_card_multi(mplans, ctx, r.dry or self.cfg.grant.dry_run, uuid.uuid4().hex, r.phones))
-                    if mout.kind in (NOTFOUND, ESCALATE) or mout.text != out.text and "最多" in mout.text:
+                        return self._send_card(ctx, grant_card_multi(mplans, ctx, r.dry or self.cfg.grant.dry_run, uuid.uuid4().hex, r.phones, r.remove))
+                    if not loose and (mout.kind in (NOTFOUND, ESCALATE) or mout.text != out.text and "最多" in mout.text):
                         out = mout
                 if out.kind == CONFIRM and plan:
                     card = grant_card(plan, ctx, r.dry or self.cfg.grant.dry_run, uuid.uuid4().hex, r.phones, r.remove)
@@ -1923,7 +1924,7 @@ class StaffOpsBot:
         with self.grant.people_cache():                    # the same people for every menu: looked up once
             for st, mid in value.get("menus") or ():
                 try:
-                    out = self.grant.execute(None, int(st), int(mid), bool(value.get("dry")), ctx, phones,
+                    out = self.grant.execute(None, int(st), int(mid), bool(value.get("dry")), ctx, phones, remove=bool(value.get("rm")),
                                              expect=int(value["n"]) if value.get("n") is not None else None)
                 except Exception:  # noqa: BLE001
                     log.exception("grant (multi) failed")
@@ -1938,7 +1939,7 @@ class StaffOpsBot:
                     last_kind = out.kind
                 if out.kind == ESCALATE:
                     break
-        self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> 批量加菜单权限（{len(lines)} 个菜单）：\n\n' + "\n\n".join(lines)})
+        self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> {'减菜单权限' if value.get('rm') else '批量加菜单权限'}（{len(lines)} 个菜单）：\n\n' + "\n\n".join(lines)})
         self._ack(Outcome(last_kind, ""), value)
 
     def _do_grant(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:

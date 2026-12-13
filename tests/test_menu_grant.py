@@ -812,3 +812,19 @@ def test_a_menu_spelled_like_nothing_offers_the_closest_menus_of_the_whole_tree(
     assert {o[3] for o in out.options} >= {16306, 16816} and fake.binds == []   # to tap, never granted by itself
     out, plan = s.prepare("", "完全不存在的东西", CTX, phones=("7725550002",))
     assert out.kind == INVALID and not getattr(out, "options", ()) and "找不到和" in out.text
+
+
+def test_a_parent_menu_followed_by_some_of_its_sub_menus_adds_or_removes_just_those(tmp_path):
+    fake = FakeMenuDms()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 加权限 7725550001 站点PDA 入库 集包签入 站点签入")
+    card = lark.sent[-1][1]
+    value = card["elements"][1]["actions"][0]["value"]
+    body = card["elements"][0]["text"]["content"]
+    assert value["act"] == "grant_multi" and not value["rm"] and sorted(m for _, m in value["menus"]) == [16790, 16816]
+    assert "入库/集包签入" in body and "入库/站点签入" in body and "到达" not in body                   # the other sub-menus are left alone
+    b._handle(Ctx("ou_1", "oc_1", "om_9", private=True), "@_user_1 减权限 7725550001 站点PDA 入库 集包签入 站点签入")
+    card = lark.sent[-1][1]
+    value = card["elements"][1]["actions"][0]["value"]
+    assert value["act"] == "grant_multi" and value["rm"] is True and card["header"]["template"] == "red"
+    assert "减菜单权限" in card["header"]["title"]["content"] and "要减的 2 个菜单" in card["elements"][0]["text"]["content"]

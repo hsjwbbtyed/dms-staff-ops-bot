@@ -569,8 +569,29 @@ class MenuGrantService:
         finally:
             self._tl.people = None
 
+    def _parent_children(self, names: list[str], hints: list[str]) -> list[str] | None:
+        """`袋号查询 导出 日志`: the first word is ONE menu that has sub-menus and every other word names one of them -> those
+        sub-menus ("袋号查询/导出", "袋号查询/日志"). None when the words do not read that way."""
+        if len(names) < 3:
+            return None
+        hits = self._hits_anywhere(names[0], exact_only=True)
+        if hints:
+            want = {_norm(h) for h in hints}
+            hits = [h for h in hits if _norm(h[0][1]) in want] or hits
+        if len(hits) != 1 or not hits[0][1].get("children"):
+            return None
+        node, path = hits[0][1], hits[0][2]
+        out: list[str] = []
+        for t in names[1:]:
+            kids = [c for c in node["children"] if _norm(c["menuName"]) == _norm(t)] or \
+                   [c for c in node["children"] if _norm(t) in _norm(c["menuName"])]
+            if len(kids) != 1:
+                return None
+            out.append("/".join(path) + "/" + kids[0]["menuName"])
+        return out
+
     def prepare_menus(self, words: tuple[str, ...], phones: tuple[str, ...], ctx: Ctx,
-                      dry: bool = False) -> tuple[Outcome, list[Plan] | None]:
+                      dry: bool = False, remove: bool = False) -> tuple[Outcome, list[Plan] | None]:
         """`加菜单权限 <号码> 提单信息维护 中心到件 轨迹查询`: every word is one menu (a menu system named among them is a hint
         for the others). All menus must resolve, otherwise nothing is offered. -> (outcome, one Plan per menu)."""
         toks = [w for w in words if w not in self._MENU_FILLER]
@@ -578,14 +599,15 @@ class MenuGrantService:
         names = [w for w in toks if w not in hints]
         hint = " ".join(hints)
         if len(names) < 2 or not phones:
-            return Outcome(INVALID, USAGE), None
+            return Outcome(INVALID, REMOVE_USAGE if remove else USAGE), None
+        names = self._parent_children(names, hints) or names
         if len(names) > MAX_MENUS:
             return Outcome(INVALID, f"一次最多 {MAX_MENUS} 个菜单，你给了 {len(names)} 个，请分批发。"), None
         plans: list[Plan] = []
         bad: list[str] = []
         with self.people_cache():
             for n in dict.fromkeys(names):
-                out, plan = self.prepare("", f"{hint} {n}".strip(), ctx, dry, phones)
+                out, plan = self.prepare("", f"{hint} {n}".strip(), ctx, dry, phones, remove=remove)
                 if out.kind == CONFIRM and plan:
                     plans.append(plan)
                 elif isinstance(out, ChoiceOutcome) and out.text.startswith("整棵菜单树里没有叫"):
@@ -597,7 +619,7 @@ class MenuGrantService:
                 else:
                     bad.append(out.text.splitlines()[0] if out.text else f"「{n}」没有识别")
         if bad:
-            return Outcome(NOTFOUND, "有菜单没有找到，一个都没有授权：\n" + "\n".join(f"· {b}" for b in bad)), None
+            return Outcome(NOTFOUND, f"有菜单没有找到，一个都没有{'减' if remove else '授权'}：\n" + "\n".join(f"· {b}" for b in bad)), None
         return Outcome(CONFIRM, " / ".join(_label(p.target) for p in plans)), plans
 
     def _auth(self, e: Exception, base: dict) -> Outcome:
@@ -919,7 +941,7 @@ def confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str, phones: tuple[str,
     return with_cancel(_confirm_card(plan, ctx, dry, nonce, phones, remove), ctx.requester, "grant", nonce)
 
 
-def confirm_card_multi(plans: list[Plan], ctx: Ctx, dry: bool, nonce: str, phones: tuple[str, ...]) -> dict:
+def confirm_card_multi(plans: list[Plan], ctx: Ctx, dry: bool, nonce: str, phones: tuple[str, ...], remove: bool = False) -> dict:
     """One card for several menus granted to the same people."""
     first = plans[0]
     rows = []
@@ -927,15 +949,17 @@ def confirm_card_multi(plans: list[Plan], ctx: Ctx, dry: bool, nonce: str, phone
         t = p.target
         have = len(p.held - {""}) if p.held else 0
         rows.append(f"{i}. {t.system_label} / {t.menu_path}（含上下级共 {len(t.entries)} 项）" + (f" ✅{have} 人已有" if have else ""))
-    body = (f"**👤 给谁加权限（指定手机号或工号的内部员工）：{len(first.single)} 人**\n{_people(first.single)}\n\n"
-            f"**要加的 {len(plans)} 个菜单：**\n" + "\n".join(rows))
+    body = (f"**{'👤 给谁减权限' if remove else '👤 给谁加权限'}（指定手机号或工号的内部员工）：{len(first.single)} 人**\n{_people(first.single)}\n\n"
+            f"**要{'减' if remove else '加'}的 {len(plans)} 个菜单：**\n" + "\n".join(rows))
     if first.problems:
         body += f"\n\n**{len(first.problems)} 个号码未处理：**\n" + "\n".join(f"· {x}" for x in first.problems[:SHOW])
-    tail = "追加权限，不会删除已有权限。点确认后才会依次写入。"
+    tail = ("只去掉上面这几个菜单和它们的下级，其他权限原样保留。点确认后才会依次写入。" if remove
+            else "追加权限，不会删除已有权限。点确认后才会依次写入。")
     if dry:
         tail = "**【试运行】点确认只预览，不会写入 DMS。**\n" + tail
     card = {"config": {"wide_screen_mode": True},
-            "header": {"title": {"tag": "plain_text", "content": f"批量加菜单权限（{len(plans)} 个菜单）"}, "template": "orange"},
+            "header": {"title": {"tag": "plain_text", "content": f"{'减菜单权限' if remove else '批量加菜单权限'}（{len(plans)} 个菜单）"},
+                       "template": "red" if remove else "orange"},
             "elements": [
                 {"tag": "div", "text": {"tag": "lark_md", "content": f"{body}\n\n{tail}"}},
                 {"tag": "action", "actions": [{
@@ -943,7 +967,7 @@ def confirm_card_multi(plans: list[Plan], ctx: Ctx, dry: bool, nonce: str, phone
                     "text": {"tag": "plain_text", "content": f"确认（{len(first.single)} 人 × {len(plans)} 个菜单）"},
                     "value": {"act": "grant_multi", "requester": ctx.requester, "phones": list(phones),
                               "menus": [[p.target.system_type, p.target.menu_id] for p in plans],
-                              "dry": dry, "nonce": nonce, "n": len(first.single)}}]}]}
+                              "dry": dry, "nonce": nonce, "n": len(first.single), "rm": remove}}]}]}
     return with_cancel(card, ctx.requester, "grant_multi", nonce)
 
 
