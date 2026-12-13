@@ -104,8 +104,20 @@ _WHO_WORD = re.compile(r"是谁|谁是|谁的|(?<![\u4e00-\u9fff])谁(?![\u4e00-
 _CAPTCHA_WORD = re.compile(r"验证码|captcha", re.I)
 
 
+_LEAD = re.compile(r"^(?:[#<\[「『“\"'‘【《]|(?:tel|phone|mobile|id|no)[:：#]?|手机号码|手机号|手机|电话|号码|工号|员工\s*id|员工号|账号)+", re.I)
+_TRAIL = re.compile(r"(?:[。！!？?，,、；;：:」』”\"'’>】》\]]|号码|号|的|吧|呢|啊|吗)+$")
+
+
+def _unwrap(w: str) -> str:
+    """A number as people really type it: "7725550001。", "「7725550001」", "tel:7725550001", "手机号7725550001", "7725550001的",
+    "#700001" -> the bare number word. Anything that is not such a wrapper is left alone."""
+    w2 = _TRAIL.sub("", _LEAD.sub("", w))
+    return w2 or w
+
+
 def _job_word(w: str) -> str | None:
     """An employee number written as a word: 6 digits, or GL + digits."""
+    w = _unwrap(w)
     return w.upper() if re.fullmatch(r"gl\d{4,9}|\d{6}", w, re.I) else None
 
 
@@ -122,6 +134,7 @@ def _pull_job(ws: list, phones: tuple) -> tuple[str, list]:
 
 def _phone_word(w: str) -> str | None:
     """A whitespace-separated word that is a phone number (10 digits, or 11 with a leading 1 which is dropped): its digits."""
+    w = _unwrap(w)
     if not re.fullmatch(r"\+?[\d\-().]{10,16}", w):
         return None
     d = re.sub(r"\D", "", w)
@@ -132,6 +145,7 @@ def _phone_word(w: str) -> str | None:
 
 def _long_number_word(w: str) -> str | None:
     """A number of any length from 7 digits (people make up test numbers like 20250000001): its digits, as typed."""
+    w = _unwrap(w)
     if not re.fullmatch(r"\+?[\d\-().]{7,24}", w):
         return None
     d = re.sub(r"\D", "", w)
@@ -140,6 +154,7 @@ def _long_number_word(w: str) -> str | None:
 
 def _any_number_word(w: str) -> str | None:
     """加权限 only: whatever number a person typed, 5-20 digits (phones of labour workers come in every length)."""
+    w = _unwrap(w)
     if not re.fullmatch(r"\+?[\d\-().]{5,28}", w):
         return None
     d = re.sub(r"\D", "", w)

@@ -28,6 +28,7 @@ import time
 from dataclasses import dataclass, replace
 
 from ..core.audit import Audit
+from ..core.textkey import norm_key
 from ..core.card import with_cancel
 from ..core.dms import per_user, ACTIVE, STATUS_NAME, DmsAuthError, DmsClient, DmsError, Group, Staff, same_phone
 from ..core.outcome import (CONFIRM, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, TOKEN_HELP, Ctx,
@@ -81,7 +82,7 @@ class SwapChoice(Outcome):
 
 
 def _norm(s: str) -> str:
-    return re.sub(r"\s+", "", s).casefold()
+    return norm_key(s)
 
 
 def _org_key(s: str) -> str:
@@ -248,7 +249,7 @@ class FleetService:
         by_name = {_norm(g.name): g for g in groups}
         kind = {2: "车队", 3: "站点"}
         lines = []
-        for w in words:
+        for w in self._fuse(words):
             g = by_name.get(_norm(w)) or by_name.get(_org_key(w))
             if g:
                 lines.append(f"✅ {g.name} 存在（{kind.get(g.type, '组织')}）")
@@ -259,22 +260,22 @@ class FleetService:
         return "\n".join(lines)
 
     def _fuse(self, words: tuple[str, ...]) -> tuple[str, ...]:
-        """"转到 IAH TOS": two neighbouring words that together spell an organisation (IAH-TOS, EWR.H, DFW01KLE) become that
-        organisation's name. Only when the pair is really a group in DMS, so post words are never glued together."""
+        """"转到 IAH TOS" / "LDJ M 88": neighbouring words (2-3) that together spell an organisation become that organisation's
+        name. Only when the run really is a group in DMS, so post words are never glued together."""
         if len(words) < 2:
             return words
         by_name = {_norm(g.name): g.name for g in self.dms.list_groups()}
         out: list[str] = []
         i = 0
         while i < len(words):
-            if i + 1 < len(words):
-                hit = next((by_name[k] for sep in ("-", ".", "", "_") if (k := _norm(words[i] + sep + words[i + 1])) in by_name), None)
-                if hit and (_norm(words[i]) not in by_name or _norm(words[i] + "-" + words[i + 1]) in by_name):
+            for n in (3, 2):
+                if i + n <= len(words) and (hit := by_name.get(_norm("".join(words[i:i + n])))):
                     out.append(hit)
-                    i += 2
-                    continue
-            out.append(words[i])
-            i += 1
+                    i += n
+                    break
+            else:
+                out.append(words[i])
+                i += 1
         return tuple(out)
 
     def split_orgs(self, words: tuple[str, ...]) -> tuple[list[Group], tuple[str, ...]]:

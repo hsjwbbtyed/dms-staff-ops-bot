@@ -22,6 +22,7 @@ import time
 from dataclasses import dataclass
 
 from ..core.audit import Audit
+from ..core.textkey import norm_key
 from ..core.card import with_cancel
 from ..core.dms import (ACTIVE, DmsAuthError, digits, DmsClient, DmsError, DmsRateLimited, Group, TempWorker,
                         same_phone)
@@ -47,7 +48,7 @@ _JOB = re.compile(r"gl\d{4,9}|\d{6}", re.I)        # an employee number as typed
 
 
 def _norm(s: str) -> str:
-    return re.sub(r"\s+", "", s).casefold()
+    return norm_key(s)
 
 
 @dataclass(frozen=True)

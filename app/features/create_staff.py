@@ -17,6 +17,7 @@ import logging
 import re
 
 from ..core.audit import Audit
+from ..core.textkey import norm_key
 from ..core.card import with_cancel
 from ..core.dms import DmsAuthError, DmsClient, DmsError, Group
 from ..core.outcome import CONFIRM, DONE, DRY, ESCALATE, INVALID, NOTFOUND, TOKEN_HELP, Ctx, Outcome
@@ -31,7 +32,7 @@ USAGE = ("格式：创建 <组织/车队> <岗位> <部门> <手机号…> <邮�
 
 
 def _norm(s: str) -> str:
-    return re.sub(r"\s+", "", s).casefold()
+    return norm_key(s)
 
 
 @dataclass(frozen=True)

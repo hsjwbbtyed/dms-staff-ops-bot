@@ -1735,3 +1735,23 @@ def test_a_fleet_name_written_with_a_space_instead_of_a_dash_is_still_the_fleet(
     assert out.kind == CONFIRM and plan.new_group.name == "LDJ-M88"
     out, plan = s.prepare("7725550001", ("LDJ", "M88", "driver"), CTX)                  # "添加 … LDJ M88 driver"
     assert out.kind == CONFIRM and plan.group.name == "LDJ-M88"
+
+
+def test_organisation_and_number_spelled_in_every_ordinary_way_are_understood(tmp_path):
+    from app.router import route
+    for v in ("ldj-m88", "LDJ M88", "LDJ_M88", "LDJM88", "ＬＤＪ-Ｍ88", "LDJ-M88。", "「LDJ-M88」", "(LDJ-M88)", "LDJ.M88", "#LDJ-M88", "LDJ M 88",
+              "LDJ-M88车队", "车队LDJ-M88", "LDJ–M88"):
+        r = route(f"@_user_1 7725550001 转到 {v}")
+        s, db = svc(tmp_path, _swap_fake())
+        out, plan = s.prepare_swap(r.phone, r.words, CTX)
+        assert out.kind == CONFIRM and plan.new_group.name == "LDJ-M88", v
+        r = route(f"@_user_1 添加 7725550001 {v} driver")
+        out, plan = s.prepare(r.phone, r.words, CTX)
+        assert out.kind == CONFIRM and plan.group.name == "LDJ-M88", v
+    assert "LDJ-M88 存在" in svc(tmp_path, _swap_fake())[0].org_exists(("LDJ", "M88"))
+    for ph in ("7725550001。", "tel:7725550001", "手机号7725550001", "7725550001的", "「7725550001」", "#7725550001", "７７２５５５０００１！"):
+        r = route(f"@_user_1 添加 {ph} LDJ-M88 driver")
+        assert r.phone == "7725550001", ph
+        assert route(f"@_user_1 查 {ph}").phone == "7725550001", ph
+    for j in ("GL500726,", "工号GL500726", "500726。", "员工ID500726"):
+        assert route(f"@_user_1 添加 {j} LDJ-M88 driver").job in ("GL500726", "500726"), j
