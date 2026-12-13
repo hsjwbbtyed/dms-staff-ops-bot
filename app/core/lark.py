@@ -1,6 +1,7 @@
 """Thin wrapper over the Lark SDK: reply, react, send, DM, employee lookup."""
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import time
@@ -14,6 +15,9 @@ from lark_oapi.api.im.v1 import (ListChatRequest, CreateMessageReactionRequest, 
 from ..config import Config
 
 log = logging.getLogger(__name__)
+
+
+SILENT: contextvars.ContextVar[bool] = contextvars.ContextVar("lark_silent", default=False)
 
 
 class Lark:
@@ -91,6 +95,9 @@ class Lark:
         return bool(resp.success())
 
     def reply(self, message_id: str, text: str, track: bool = True) -> None:
+        if SILENT.get():                      # a message picked up without an @: errors and "not found" stay silent
+            log.info("silent (no @) reply suppressed: %s", text[:80].replace("\n", " "))
+            return
         req = (ReplyMessageRequest.builder().message_id(message_id)
                .request_body(ReplyMessageRequestBody.builder()
                              .msg_type("text").content(json.dumps({"text": text})).build()).build())

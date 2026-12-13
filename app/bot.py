@@ -22,10 +22,10 @@ from .core.audit import Audit
 from .core.card import CANCEL_ACT, cancelled_card
 from .core.chats import ChatRegistry
 from .core.dms import INTERNAL, STATUS_NAME, DmsClient
-from .core.lark import Lark
+from .core.lark import SILENT, Lark
 from .core.sentlog import SentLog
 from .core.outcome import CHOOSE, CONFIRM, DENIED, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, TOKEN_HELP, Ctx, Outcome
-from .core.security import RateLimiter, check_access, mask_phone, validate_phone
+from .core.security import RateLimiter, check_access, mask_phone, strip_mentions, validate_phone
 from .features.change_phone import ChangePhoneService, Plan as ChangePlan, confirm_card as change_phone_card
 from .features.create_staff import CreateService
 from .features.create_staff import confirm_card as create_card
@@ -212,8 +212,11 @@ class StaffOpsBot:
                 self.chats.add_owner_dm(msg.chat_id)
             self._owner_dms.add(msg.chat_id)                 # the owner's own DM with the bot (card clicks there carry this chat_id)
         self.sentlog.record_inbound(msg.message_id, sender)
+        me = self.lark.bot_open_id()
+        auto = msg.chat_type != "p2p" and me not in [getattr(getattr(m, "id", None), "open_id", None) for m in (msg.mentions or [])]
         self._pool.submit(self._handle, Ctx(sender, msg.chat_id, msg.message_id, private=msg.chat_type == "p2p",
-                                            parent_id=getattr(msg, "parent_id", "") or ""), json.loads(msg.content).get("text", ""))
+                                            parent_id=getattr(msg, "parent_id", "") or "", auto=auto),
+                          json.loads(msg.content).get("text", ""))
 
     @staticmethod
     def _age_s(msg) -> float | None:
@@ -912,9 +915,41 @@ class StaffOpsBot:
             return False
         ids = [getattr(getattr(m, "id", None), "open_id", None) for m in (msg.mentions or [])]
         if me not in ids:
+            if self._auto_candidate(msg, sender, ids):
+                return True                          # AUTO_DETECT_*: a clear command in a listed group needs no @
             log.info("group message not addressed to the bot: msg=%s mentions=%s me=%s", msg.message_id, ids, me)
             return False                             # @ someone else, or nobody
         return True
+
+    def _auto_candidate(self, msg, sender: str, ids: list) -> bool:
+        """No @: only a listed group, only a listed user (BOT_ALLOWED_OPEN_IDS / the owner), nobody @-ed, and the text is an
+        unmistakable command of an enabled auto-detect feature (see `_auto_ok`)."""
+        c = self.cfg
+        if not c.auto_detect_features or msg.chat_id not in c.auto_detect_chat_ids or not self._sender_allowed(sender):
+            return False
+        if [i for i in ids if i]:                    # @ someone else: it is talking to a person, not to us
+            return False
+        try:
+            text = json.loads(msg.content).get("text", "")
+        except Exception:  # noqa: BLE001
+            return False
+        r = route(text)
+        return bool(r) and self._auto_ok(r, text)
+
+    def _auto_ok(self, r: Route, text: str) -> bool:
+        """Is this route one of the auto-detect features, and specific enough (a person AND what to do) that it cannot be chatter?"""
+        on = set(self.cfg.auto_detect_features)
+        who = bool(r.phone or r.job or r.phones or r.batch)
+        if r.feature == FLEET_SWAP:
+            return "swap" in on and who and bool(r.words)
+        if r.feature in (FLEET, FLEET_REMOVE):
+            return "fleet" in on and who and bool(r.words)
+        if r.feature == FLEET_BATCH:
+            return "fleet" in on and bool(r.batch)
+        if r.feature == QUERY:
+            letters = re.sub(r"[\d\s+\-().,，、;；]", "", strip_mentions(text))       # a bare number is chatter, not a question
+            return "query" in on and not r.name and bool(r.phone or r.job) and bool(letters)
+        return False
 
     @staticmethod
     def _log_incoming(data, with_text: bool = False) -> None:
@@ -939,9 +974,11 @@ class StaffOpsBot:
 
     def _handle(self, ctx: Ctx, text: str) -> None:
         t0 = time.monotonic()
+        tok = SILENT.set(ctx.auto)
         try:
             self._handle_inner(ctx, text)
         finally:
+            SILENT.reset(tok)
             PIN.set(None)                                       # a pinned person (by 员工ID) is only for this one message
             log.info("handled msg=%s in %d ms", ctx.message_id, (time.monotonic() - t0) * 1000)
 
@@ -957,6 +994,9 @@ class StaffOpsBot:
             if r.feature == RECALL_MSG:
                 return self._recall_messages(ctx, r.count)
             r = self._reroute(r, ctx)
+            if ctx.auto and not self._auto_ok(r, text):         # no @: only exactly what was enabled (a 加权限 that turned out to be menus is not)
+                log.info("auto-detect: %s is not enabled for no-@ messages, ignored", r.feature)
+                return
             fcfg = self._fcfg(r.feature)
             if not fcfg.enabled:
                 return self.lark.reply(ctx.message_id, "该功能暂未开通。")
@@ -1401,7 +1441,7 @@ class StaffOpsBot:
         if out.kind in (DONE, NOOP):
             self.lark.react(ctx.message_id)
         self.lark.reply(ctx.message_id, self._public(out))
-        if out.kind in (NOTFOUND, INVALID, DENIED):          # no result for the asker: counted for the hourly digest
+        if out.kind in (NOTFOUND, INVALID, DENIED) and not ctx.auto:          # no result for the asker: counted for the hourly digest
             self.alerts.note(out.kind, (r.feature if r else what) or "-", out.text, _CUR_TEXT.get(), (ctx.requester, ctx.chat_id))
         if out.kind == DENIED and out.text.startswith("DMS 提示请求过于频繁"):
             self.alerts.fault(f"⚠️ DMS 提示请求过于频繁（限流），这条没有执行\n功能：{(r.feature if r else what) or '-'}\n"

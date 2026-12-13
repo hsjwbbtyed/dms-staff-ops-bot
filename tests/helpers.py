@@ -120,7 +120,10 @@ class FakeLark:
         self.recalled, self.recall_fails = [], set()
         self.owner_cards = []
 
-    def reply(self, message_id, text, track=True): self.replies.append(text)
+    def reply(self, message_id, text, track=True):
+        from app.core.lark import SILENT                 # the real client drops replies to messages picked up without an @
+        if not SILENT.get():
+            self.replies.append(text)
     def recall(self, message_id):
         if message_id in self.recall_fails:
             return False
