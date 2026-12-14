@@ -424,6 +424,11 @@ class DmsClient:
         return [c for c in (self._staff(r, EXTERNAL) for r in (body.get("data") or {}).get("records") or [])
                 if c.user_no.strip() == no]
 
+    def search_internal_by_name(self, name: str) -> list[Staff]:
+        """内部员工管理 → 姓名 box (`userName`). The server may match a part of the name; the caller must still check each
+        hit's own detail name, and a full page (10) means there may be more."""
+        return self._search_internal(userName=name)
+
     def search_internal_by_user_no(self, no: str) -> list[Staff]:
         return [c for c in self._search_internal(userNo=no) if c.user_no.strip() == no]
 

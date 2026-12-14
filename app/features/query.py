@@ -272,22 +272,35 @@ class QueryService:
         return Outcome(DONE, f"查到 {len(users)} 人"), _card(sections, len(users), "DSP 归属")
 
     def run_name(self, name: str, ctx: Ctx, full: bool = True) -> tuple[Outcome, dict | None]:
-        """An external driver by full name. DMS matches the name exactly, but each hit is checked against its own detail
-        anyway (a server that ignored the filter must never put somebody else's record on the card)."""
+        """A person by name, in both 外部员工 (the exact full name) and 内部员工 (the whole name, or a part of it). Each hit is
+        checked against its own detail anyway: a server that ignored the filter must never put somebody else's record on
+        the card."""
         name = " ".join(name.split())[:60]
         base = self._base(ctx, phone=name)
         if len(name) < 2:
-            return Outcome(INVALID, "请写完整的司机姓名，如：查名字 John Smith。"), None
+            return Outcome(INVALID, "请写姓名，如：查名字 John Smith（内部员工可以只写姓名的一部分）。"), None
+        want = _norm_name(name)
         sections: list[str] = []
         users: list[str] = []
+        maybe_more = False
         try:
             for staff in self.dms.search_external_by_name(name):
                 detail = self.dms.get_detail(staff.user_id_str)
-                if _norm_name(detail.get("userName")) != _norm_name(name):
+                if _norm_name(detail.get("userName")) != want:
                     continue
                 users.append(staff.user_no)
                 if len(sections) < MAX_MATCHES:
                     sections.append(self._section("external", staff, detail, "", full))
+            internal = self.dms.search_internal_by_name(name)
+            maybe_more = len(internal) >= 10
+            for staff in internal:
+                detail = self.dms.get_detail(staff.user_id_str)
+                have = _norm_name(detail.get("userName"))
+                if not all(tok in have for tok in want.split()):           # every typed word must be in the real name
+                    continue
+                users.append(staff.user_no)
+                if len(sections) < MAX_MATCHES:
+                    sections.append(self._section("internal", staff, detail, "", full))
         except DmsAuthError as e:
             self.audit.log(event="auth_error", detail=str(e), **base)
             return Outcome(ESCALATE, "DMS 登录已失效，已通知管理员，请稍后再试。", f"DMS token 失效/无权限：{e}\n{TOKEN_HELP}"), None
@@ -297,9 +310,14 @@ class QueryService:
             return Outcome(ESCALATE, "DMS 调用失败，已转人工处理。", str(e)), None
         if not sections:
             self.audit.log(event="not_found", detail="by name", **base)
-            return Outcome(NOTFOUND, f"外部员工里没有叫「{name}」的司机（要写完整姓名，大小写不限；只查外部员工）。"), None
+            return Outcome(NOTFOUND, f"外部、内部员工里都没有叫「{name}」的人（外部员工要写完整姓名，内部员工可以写一部分；大小写不限）。"
+                                     "也可以直接用手机号或工号查。"), None
         self.audit.log(event="queried", target_user_no=",".join(users), detail=f"by name, matches={len(users)}", **base)
-        return Outcome(DONE, f"「{name}」查到 {len(users)} 人"), _card(sections, len(users))
+        card = _card(sections, len(users))
+        if maybe_more or len(users) > MAX_MATCHES:
+            card["elements"].append({"tag": "note", "elements": [{"tag": "plain_text", "content":
+                                     "名字比较常见，可能还有别人没显示；请写完整姓名，或直接用手机号 / 工号查。"}]})
+        return Outcome(DONE, f"「{name}」查到 {len(users)} 人"), card
 
     def _run_job(self, job: str, ctx: Ctx, full: bool = True) -> tuple[Outcome, dict | None]:
         base = self._base(ctx, phone=job)

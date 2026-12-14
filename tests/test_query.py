@@ -47,7 +47,7 @@ class FakeQueryDms:
             return ok({"records": recs})
         if path.endswith("/internalStaffUserPage/desensitize"):
             recs = []
-            if body["phoneNumber"] == "7725550002":
+            if body["phoneNumber"] == "7725550002" or (body.get("userName") and body["userName"] in "李小红"):
                 recs.append({"userIdStr": "I1", "userId": 2002, "userNo": "2002", "userName": "李**", "jobNumber": "2002",
                              "groupNames": "LDJ01", "status": "0", "userMold": "1"})
             if self.neighbour and body["phoneNumber"] == "7725550001":
@@ -288,3 +288,24 @@ def test_dsp_question_goes_through_whitelists_and_does_not_hijack_add_commands(t
     assert "没有使用" in lark.replies[-1] and lark.sent == []
     r = route("添加 7725550001 LDJ-M88 driver")
     assert r.feature != QUERY and not r.dsp
+
+
+def test_query_by_name_also_searches_internal_staff_by_a_part_of_the_name(tmp_path):
+    s = svc(tmp_path, FakeQueryDms())
+    out, card = s.run_name("小红", CTX)                                        # a part of an internal employee's name
+    assert out.kind == DONE and "2002" in str(card) and "内部" in str(card)
+    out, card = s.run_name("李小红", CTX)
+    assert out.kind == DONE and "7725550002" in str(card)
+    out, card = s.run_name("红小", CTX)                                        # DMS returns him, his real name does not contain 红小 as typed: tokens decide
+    assert out.kind == NOTFOUND
+    out, card = s.run_name("Reset Test", CTX)                                 # external keeps working (exact full name)
+    assert out.kind == DONE and "496358" in str(card)
+
+
+def test_plain_name_questions_are_names_but_organisations_and_numbers_are_not():
+    for t in ("查 John Smith", "find Maria Lopez", "谁是 John Smith", "search John Smith"):
+        r = route("@_user_1 " + t)
+        assert r.feature == QUERY and r.name == t.split(" ", 1)[1], t
+    for t in ("查 LDJ-M88", "查 7725550001", "find fleet abc def", "查车队 LDJ M88", "查 IAH-TOS"):
+        r = route("@_user_1 " + t)
+        assert not (r and r.name), t

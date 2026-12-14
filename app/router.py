@@ -426,6 +426,11 @@ _NAME_QUERY = re.compile(
     r"(?:query|search|find|lookup|look\s*up)\s+(?:driver\s+)?name)\s*[:：]?\s*(?P<n>\S.*?)\s*$", re.I)
 
 
+# "查 John Smith" / "find Maria Lopez Garcia" / "谁是 John Smith": two or more plain letter words and no number at all: a person, not an organisation
+_PLAIN_NAME = re.compile(
+    r"^\s*(?:查询?|搜索?|找|看|find|search|lookup|look\s*up|who\s+is|谁是)\s*[:：]?\s*(?!(?:fleet|org|dsp|station|site|name)\b)"
+    r"(?P<n>[A-Za-z][A-Za-z'.]*(?:\s+[A-Za-z][A-Za-z'.]*)+)\s*$", re.I)
+
 _SCOPE_RX = re.compile(r"(?<![\u4e00-\u9fff])(内部员工|外部员工|内部|外部)(?![\u4e00-\u9fff])|\b(internal|external)\b(?:\s+(?:staff|employee)s?)?", re.I)
 _SCOPE_FEATURES = {FLEET, FLEET_REMOVE, GRANT, FLEET_SWAP}
 
@@ -479,7 +484,7 @@ def route_raw(text: str) -> Route | None:
             phones = (glued,)
         if phones or job:
             return Route(QUERY, phones[0] if phones else None, phones=phones, job=job, dsp=True)
-    nq = _NAME_QUERY.match(strip_mentions(text))
+    nq = _NAME_QUERY.match(strip_mentions(text)) or _PLAIN_NAME.match(strip_mentions(text))
     if nq:                                  # "查名字 John Smith" / "find name John Smith": an external driver by full name
         n = " ".join(re.sub(r"试运行|\bdry\b", " ", nq.group("n"), flags=re.I).split())
         return Route(QUERY, None, name=n)
