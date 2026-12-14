@@ -188,7 +188,7 @@ class Route:
 
 
 HELP_LINES = {          # the bot lists only the features that are switched on (and, for 加权限, only in a private chat)
-    "query": "· 查询：查 / 查询 / query / select / search / find / lookup <手机号>，看这个人的站点、岗位和权限（也可以写 6 位员工号，如 查 700001；换行写多个号码可一次查多人，最多 10 个）\n· 按名字查司机：查名字 <完整姓名>（如 查名字 John Smith；只查外部员工，姓名要写全）\n"
+    "query": "· 查询：查 / 查询 / query / select / search / find / lookup <手机号>，看这个人的站点、岗位和权限（也可以写 6 位员工号，如 查 700001；换行写多个号码可一次查多人，最多 10 个）\n· 按姓名查人：查 <姓名>（如 查 John Smith、查 李小红，也可写 查名字 …）；外部员工（司机）要写完整姓名，内部员工写姓名的一部分也行\n"
              "· 查车队：查车队 / check fleet <名称>（也可写 是否存在 / exists），看这个组织/车队在不在 DMS",
     "fleet": "· 添加岗位：添加 / 新增 / 加入 / add / assign / append <手机号> <组织或车队> <岗位>\n"
              "· 移除岗位：移除 / 移出 / 删除 / 去掉 / remove / delete / del / drop / revoke <手机号> <组织或车队> <岗位>\n"
@@ -209,7 +209,7 @@ HELP_LINES = {          # the bot lists only the features that are switched on (
 }
 # English counterpart of HELP_LINES (same keys). Only command words the router really understands are listed.
 HELP_EN = {
-    "query": "· Look up: query / search / find / lookup <phone>, or a 6-digit employee ID (e.g. query 700001); one number per line looks up several people (max 10).\n"
+    "query": "· Look up: query / search / find / lookup <phone>, a 6-digit employee ID (e.g. query 700001) or a name (e.g. find John Smith; drivers need the full name, internal staff a part of it); one number per line looks up several people (max 10).\n"
              "· Driver by name: find name <full name> (e.g. find name John Smith; external drivers only, the full name is needed)\n"
              "· Fleet exists?: check fleet <name> / <name> exists",
     "fleet": "· Add a post: add / assign / append <phone> <org or fleet> <post>\n"
@@ -229,7 +229,7 @@ HELP_EN = {
 }
 # 功能菜单: key (same keys as HELP_LINES) -> (button text, what to type). The button only shows the usage; it runs nothing.
 MENU_ITEMS = {
-    "query": ("查询某人 / 车队 · Look up a person or fleet", "查 <手机号或6位工号>\n这个号码是谁 <手机号>\n谁 <手机号或工号>（也可以写在号码后面）\n查车队 <车队名>"),
+    "query": ("查询某人 / 车队 · Look up a person or fleet", "查 <手机号或6位工号>\n查 <姓名>（如 查 John Smith / 查 李小红）\n这个号码是谁 <手机号>\n谁 <手机号或工号>（也可以写在号码后面）\n查车队 <车队名>"),
     "fleet": ("添加 / 移除岗位 · Add / remove a post", "添加 <手机号> <组织或车队> <岗位>\n移除 <手机号> <组织或车队> <岗位>\n顺序不限，一条里可以同时加和移除"),
     "fleet_swap": ("换车队（岗位不变）· Change fleet (post stays)", "换车队 <手机号> <新车队>\n原车队自动识别；他挂着多个车队时把要换掉的也写上"),
     "grant": ("菜单权限：加 / 减（仅私聊、仅管理员）· Menu assign: add / remove (DM only, admins only)", "加权限 7725550001 路区集包\n加权限 7725550001 7725550002 站点签入（多人同一个菜单）\n只写菜单名就行：不用写站点、不用写菜单系统（站点PDA 等），机器人翻遍所有菜单系统的整棵树去找；找到多个只列出来让你选，不会乱授予"),
@@ -245,8 +245,8 @@ MENU_ITEMS = {
 # drop-down, (name, label, ("选项1", "选项2")). The submitted text goes through route() like a typed command, so every
 # check (who may, the confirm card, the audit) is the same as for the command.
 MENU_FORMS = {
-    "query": ("查询某人 · Look up a person", [("id", "手机号、员工号或车队名称 · Phone, employee ID or fleet name",
-              "如 7725550001 / 700001 / BPT-KRV；多个用空格隔开，最多 10 个 · e.g. 7725550001 / 700001 / BPT-KRV; separate several with spaces, max 10")], "查 {id}"),
+    "query": ("查询某人 · Look up a person", [("id", "手机号、员工号、姓名或车队名称 · Phone, employee ID, name or fleet name",
+              "如 7725550001 / 700001 / John Smith / 李小红 / BPT-KRV；号码可多个，用空格隔开，最多 10 个 · e.g. 7725550001 / 700001 / John Smith / BPT-KRV; several numbers separated by spaces, max 10")], "查 {id}"),
     "fleet": ("添加 / 移除岗位 · Add / remove a post", [("op", "要做什么 · Action", (("添加 Add", "添加"), ("移除 Remove", "移除"))),
                               ("scope", "员工类型 · Employee type", (("外部员工 External（司机等）", "外部"), ("内部员工 Internal（仅管理员）", "内部"))),
                               ("phone", "手机号或工号 · Phone or employee number", "外部员工：手机号或员工ID；内部员工：手机号或工号（如 GL700509 / 501059）· external: phone or employee ID; internal: phone or GL number"),
@@ -431,6 +431,8 @@ _PLAIN_NAME = re.compile(
     r"^\s*(?:查询?|搜索?|找|看|find|search|lookup|look\s*up|who\s+is|谁是)\s*[:：]?\s*(?!(?:fleet|org|dsp|station|site|name)\b)"
     r"(?P<n>[A-Za-z][A-Za-z'.]*(?:\s+[A-Za-z][A-Za-z'.]*)+)\s*$", re.I)
 
+_CJK_NAME = re.compile(r"^\s*(?:查询?|搜索?|找|看|谁是)\s*[:：]?\s*(?P<n>(?!(?:车队|站点|组织|菜单|权限|名字|姓名|司机|帮助|功能|岗位|全部|所有)$)[\u4e00-\u9fff·]{2,4})\s*$")
+
 _SCOPE_RX = re.compile(r"(?<![\u4e00-\u9fff])(内部员工|外部员工|内部|外部)(?![\u4e00-\u9fff])|\b(internal|external)\b(?:\s+(?:staff|employee)s?)?", re.I)
 _SCOPE_FEATURES = {FLEET, FLEET_REMOVE, GRANT, FLEET_SWAP}
 
@@ -484,7 +486,7 @@ def route_raw(text: str) -> Route | None:
             phones = (glued,)
         if phones or job:
             return Route(QUERY, phones[0] if phones else None, phones=phones, job=job, dsp=True)
-    nq = _NAME_QUERY.match(strip_mentions(text)) or _PLAIN_NAME.match(strip_mentions(text))
+    nq = _NAME_QUERY.match(strip_mentions(text)) or _PLAIN_NAME.match(strip_mentions(text)) or _CJK_NAME.match(strip_mentions(text))
     if nq:                                  # "查名字 John Smith" / "find name John Smith": an external driver by full name
         n = " ".join(re.sub(r"试运行|\bdry\b", " ", nq.group("n"), flags=re.I).split())
         return Route(QUERY, None, name=n)

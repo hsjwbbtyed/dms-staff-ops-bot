@@ -709,7 +709,7 @@ def test_query_form_turns_numbers_into_the_query_command_and_usage_buttons_still
     text = "查 7725550001\n700001"
     assert text in got
     assert text == "查 7725550001\n700001" and ctx.requester == "ou_1" and ctx.private
-    assert b.on_card(_form_click(v, {"id": ""})).toast.content == "请填写「手机号、员工号或车队名称 · Phone, employee ID or fleet name」。"
+    assert b.on_card(_form_click(v, {"id": ""})).toast.content == "请填写「手机号、员工号、姓名或车队名称 · Phone, employee ID, name or fleet name」。"
     # "撤回": the number is optional; create / grant keep the usage text
     b2, lark2 = _bot(tmp_path, FakeFleetDms(), allowed=["ou_1"])
     seen2 = []

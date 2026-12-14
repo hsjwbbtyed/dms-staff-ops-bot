@@ -309,3 +309,15 @@ def test_plain_name_questions_are_names_but_organisations_and_numbers_are_not():
     for t in ("查 LDJ-M88", "查 7725550001", "find fleet abc def", "查车队 LDJ M88", "查 IAH-TOS"):
         r = route("@_user_1 " + t)
         assert not (r and r.name), t
+
+
+def test_chinese_names_and_the_query_form_and_help_mention_names():
+    from app.router import HELP_EN, HELP_LINES, MENU_FORMS
+    for t, n in (("查 李小红", "李小红"), ("谁是张三", "张三"), ("搜索 王小明", "王小明")):
+        r = route("@_user_1 " + t)
+        assert r.feature == QUERY and r.name == n, t
+    for t in ("查 车队", "查 帮助", "查 菜单", "查 站点"):
+        assert not route("@_user_1 " + t).name, t
+    title, fields, template = MENU_FORMS["query"]
+    assert "姓名" in fields[0][1] and "name" in fields[0][1] and "John Smith" in fields[0][2] and template == "查 {id}"
+    assert "查 <姓名>" in HELP_LINES["query"] and "name" in HELP_EN["query"]
