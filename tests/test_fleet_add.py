@@ -1755,3 +1755,47 @@ def test_organisation_and_number_spelled_in_every_ordinary_way_are_understood(tm
         assert route(f"@_user_1 查 {ph}").phone == "7725550001", ph
     for j in ("GL500726,", "工号GL500726", "500726。", "员工ID500726"):
         assert route(f"@_user_1 添加 {j} LDJ-M88 driver").job in ("GL500726", "500726"), j
+
+
+def _site_groups():
+    from app.core.dms import Group
+    return [Group(14, "DFW01", 3, 0), Group(118, "LDJ01", 3, 0), Group(158, "LDJ-M88", 2, 118), Group(159, "LDJ-LGT", 2, 118),
+            Group(301, "DFW-UNS", 2, 14), Group(302, "DFW-FHL", 2, 14), Group(303, "dfw-aaa", 2, 14)]
+
+
+def test_fleets_of_a_site_are_listed_from_the_parent_link(tmp_path):
+    s, _ = svc(tmp_path, FakeFleetDms())
+    s.dms.list_groups = _site_groups
+    text = s.site_fleets(("DFW01",))
+    assert "站点 DFW01 下共 3 个车队" in text and text.index("dfw-aaa") < text.index("DFW-FHL") < text.index("DFW-UNS") and "LDJ" not in text
+    assert "共 2 个车队" in s.site_fleets(("ldj", "01"))                                   # written with a space
+    t = s.site_fleets(("LDJ-M88",))
+    assert "LDJ-M88 是车队，属于站点 LDJ01" in t and "查站点车队 LDJ01" in t
+    t = s.site_fleets(("DFW1",))
+    assert "没有找到站点" in t and "DFW01" in t                                            # a near miss is suggested
+
+
+def test_fleets_of_a_site_routing_bot_flow_and_menu(tmp_path):
+    from app.router import MENU_FORMS, MENU_ITEMS, QUERY_SITE, route
+    for t in ("查站点车队 DFW01", "DFW01 下的车队", "DFW01 有哪些车队", "list fleets under DFW01", "查询 DFW01 站点下的所有车队"):
+        r = route("@_user_1 " + t)
+        assert r.feature == QUERY_SITE and r.words == ("DFW01",), t
+    assert route("@_user_1 查车队 LDJ-M88").feature != QUERY_SITE and route("@_user_1 换车队 7725550001 LDJ-M88").feature != QUERY_SITE
+    assert route("@_user_1 添加 7725550001 DFW01 driver").feature == "fleet_add"
+    assert "query_site" in MENU_ITEMS and MENU_FORMS["query_site"][2] == "查站点车队 {site}"
+    assert list(MENU_ITEMS).index("query_site") == list(MENU_ITEMS).index("query") + 1          # right under 查询某人 / 车队
+
+    def qbot(allowed=()):
+        cfg = Config(query=FeatureCfg(True, False, ["oc_1"], []), fleet=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=list(allowed))
+        lk = FakeLark()
+        bb = StaffOpsBot(cfg, FakeFleetDms().client(), Audit(str(tmp_path / f"q{len(allowed)}.db")), lk)
+        bb.dms.list_groups = _site_groups
+        return bb, lk
+    b, lark = qbot()
+    b._handle(CTX, "@_user_1 DFW01 有哪些车队")
+    assert "站点 DFW01 下共 3 个车队" in lark.replies[-1]
+    card = b._menu_card(CTX)
+    assert "Fleets of a site" in str(card)
+    b2, lark2 = qbot(["ou_other"])
+    b2._handle(CTX, "@_user_1 DFW01 有哪些车队")
+    assert "没有使用" in lark2.replies[-1]

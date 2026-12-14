@@ -93,6 +93,7 @@ class Group:
     group_id: int
     name: str
     type: int = 0
+    parent_id: int = 0       # a 车队's parent is its 站点 (HAR: getActiveAuthGroupDropBox carries parentId)
 
 
 @dataclass(frozen=True)
@@ -647,7 +648,7 @@ class DmsClient:
     # -- menu permissions (internal temp workers) -----------------------
     def list_groups(self) -> list[Group]:
         body = self._call("GET", "/bas-baseapi/pc/auth-group/getActiveAuthGroupDropBox")
-        return [Group(int(g["groupId"]), str(g["groupName"]).strip(), int(g.get("type") or 0))
+        return [Group(int(g["groupId"]), str(g["groupName"]).strip(), int(g.get("type") or 0), int(g.get("parentId") or 0))
                 for g in body.get("data") or []
                 if g.get("groupId") is not None and g.get("groupName")]
 

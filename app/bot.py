@@ -54,7 +54,7 @@ from .features.driver_first import DriverFirstService, confirm_card as driver_fi
 from .features.internal_posts import InternalPostService, MultiOrgPlan, confirm_card as internal_post_card, confirm_card_multi as internal_multi_card
 from .features.status import confirm_card_batch as status_batch_card
 from .features.status import confirm_card as status_card
-from .router import (MULTI, _squash, MAX_QUERY_TARGETS, CHANGE_PHONE, CREATE, CREATE_EXT, FLEET_SWAP, DRIVER_FIRST, CHANGE_PHONE_CONFIRM, FLEET, FLEET_BATCH, FLEET_MULTI, FLEET_REMOVE, GRANT, HELP_CMD, MENU_CMD, MENU_ITEMS, RECALL_MSG, HELP_LINES, HELP_EN, MENU_FORMS, OPTIONAL_FIELDS, QUERY, QUERY_ORG, RESET, UNDO, STATUS,
+from .router import (MULTI, _squash, MAX_QUERY_TARGETS, CHANGE_PHONE, CREATE, CREATE_EXT, FLEET_SWAP, DRIVER_FIRST, CHANGE_PHONE_CONFIRM, FLEET, FLEET_BATCH, FLEET_MULTI, FLEET_REMOVE, GRANT, HELP_CMD, MENU_CMD, MENU_ITEMS, RECALL_MSG, HELP_LINES, HELP_EN, MENU_FORMS, OPTIONAL_FIELDS, QUERY, QUERY_ORG, QUERY_SITE, RESET, UNDO, STATUS,
                      UNKNOWN, Route, help_text, route)
 
 log = logging.getLogger(__name__)
@@ -62,7 +62,7 @@ log = logging.getLogger(__name__)
 # route.feature / card act -> the feature key used by BOT_OPEN_FEATURES and the help text
 _CUR_TEXT: contextvars.ContextVar[str] = contextvars.ContextVar("cur_text", default="")
 _CUR_WHO: contextvars.ContextVar[tuple] = contextvars.ContextVar("cur_who", default=("", ""))      # (requester open_id, chat_id) of the message being handled
-_KEY = {STATUS: "status", RESET: "reset", GRANT: "grant", FLEET: "fleet", FLEET_BATCH: "fleet", FLEET_REMOVE: "fleet", FLEET_MULTI: "fleet", FLEET_SWAP: "fleet", DRIVER_FIRST: "fleet", MULTI: "fleet", QUERY: "query", QUERY_ORG: "query", UNDO: "fleet",
+_KEY = {STATUS: "status", RESET: "reset", GRANT: "grant", FLEET: "fleet", FLEET_BATCH: "fleet", FLEET_REMOVE: "fleet", FLEET_MULTI: "fleet", FLEET_SWAP: "fleet", DRIVER_FIRST: "fleet", MULTI: "fleet", QUERY: "query", QUERY_ORG: "query", QUERY_SITE: "query", UNDO: "fleet",
         CHANGE_PHONE: "change_phone", CHANGE_PHONE_CONFIRM: "change_phone", CREATE: "create", CREATE_EXT: "create"}
 # a command word with nothing after it ("转车队", "离职", "查") opens the same form card as its menu button
 _BARE_FORM = {(QUERY, False): "query", (FLEET, False): "fleet", (FLEET_REMOVE, False): "fleet", (FLEET_SWAP, False): "fleet_swap",
@@ -179,7 +179,7 @@ class StaffOpsBot:
             return self.cfg.grant
         if feature in (FLEET, FLEET_BATCH, FLEET_REMOVE, FLEET_MULTI, FLEET_SWAP, DRIVER_FIRST, UNDO, MULTI):
             return self.cfg.fleet
-        if feature in (QUERY, QUERY_ORG):
+        if feature in (QUERY, QUERY_ORG, QUERY_SITE):
             return self.cfg.query
         if feature in (CHANGE_PHONE, CHANGE_PHONE_CONFIRM):
             return self.cfg.change_phone
@@ -244,10 +244,12 @@ class StaffOpsBot:
 
     def _features_on(self, open_id: str = "") -> set[str]:
         c = self.cfg
-        on = {k for k, f in (("query", c.query), ("fleet", c.fleet), ("fleet_swap", c.fleet), ("undo", c.fleet), ("grant", c.grant), ("grant_rm", c.grant), ("reset", c.reset),
+        on = {k for k, f in (("query", c.query), ("query_site", c.query), ("fleet", c.fleet), ("fleet_swap", c.fleet), ("undo", c.fleet), ("grant", c.grant), ("grant_rm", c.grant), ("reset", c.reset),
                              ("status", c.status), ("change_phone", c.change_phone), ("create", c.create), ("create_ext", c.create)) if f.enabled}
         if open_id and not self._sender_allowed(open_id):          # everyone else sees only what is open to them
             opened = set(c.open_features) - NEVER_OPEN
+            if "query" in opened:
+                opened |= {"query_site"}
             if "fleet" in opened:                                   # 换车队 and 撤回 are part of 添加/移除岗位 (same access key)
                 opened |= {"fleet_swap", "undo"}
             on &= (opened - IT_ONLY) | (IT_ONLY if self._it_member(open_id) else set())
@@ -708,7 +710,7 @@ class StaffOpsBot:
         self.lark.reply(ctx.message_id, text, track=False)
 
     def _menu_fcfg(self, key: str):
-        return {"query": self.cfg.query, "fleet": self.cfg.fleet, "fleet_swap": self.cfg.fleet, "undo": self.cfg.fleet,
+        return {"query": self.cfg.query, "query_site": self.cfg.query, "fleet": self.cfg.fleet, "fleet_swap": self.cfg.fleet, "undo": self.cfg.fleet,
                 "grant": self.cfg.grant, "grant_rm": self.cfg.grant, "reset": self.cfg.reset, "status": self.cfg.status,
                 "change_phone": self.cfg.change_phone, "create": self.cfg.create, "create_ext": self.cfg.create}[key]
 
@@ -1043,7 +1045,7 @@ class StaffOpsBot:
                 if r.feature != STATUS:
                     PIN.set(pinned)                           # add / remove / swap: use exactly this account, not whoever the phone finds
                 r = dataclasses.replace(r, phone=phone, phones=(phone,), job="")
-            if r.feature not in (GRANT, CHANGE_PHONE_CONFIRM, UNDO, QUERY_ORG) and not r.phone and not r.job and not r.phones and not r.name and not r.batch:   # 查车队 has no number at all
+            if r.feature not in (GRANT, CHANGE_PHONE_CONFIRM, UNDO, QUERY_ORG, QUERY_SITE) and not r.phone and not r.job and not r.phones and not r.name and not r.batch:   # 查车队 has no number at all
                 self.alerts.note(INVALID, r.feature, "没有识别到手机号", _CUR_TEXT.get(), _CUR_WHO.get())
                 return self.lark.reply(ctx.message_id, "没有识别到手机号，请发完整的 10 位号码。" + (
                     "\n查询支持这几种写法：\n· 手机号：查 8132032728 或 谁8132032728\n· 工号：查 GL700509 或 查 700001"
@@ -1072,6 +1074,11 @@ class StaffOpsBot:
                 else:
                     self._deliver(out, ctx, r, what="撤回")
                 return
+            if r.feature == QUERY_SITE:
+                self.lark.react(ctx.message_id)
+                self.audit.log(feature=r.feature, event="ok", requester=ctx.requester, chat_id=ctx.chat_id,
+                               message_id=ctx.message_id, detail=" ".join(r.words)[:80])
+                return self.lark.reply(ctx.message_id, self.fleet.site_fleets(r.words))
             if r.feature == QUERY_ORG:
                 self.lark.react(ctx.message_id)
                 self.audit.log(feature=r.feature, event="ok", requester=ctx.requester, chat_id=ctx.chat_id,

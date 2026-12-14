@@ -148,6 +148,7 @@ def _describe_multi(plan: MultiPlan) -> str:
     return "，并".join(parts)
 
 
+MAX_SITE_FLEETS = 80
 MAX_BATCH = 20
 _STOP = ("DMS 登录已失效", "DMS 提示请求过于频繁", "DMS 调用失败", "机器人内部错误")
 
@@ -242,6 +243,29 @@ class FleetService:
             return None, None, Outcome(NOTFOUND, f"没有找到{what}。{hint}")
         li, wi = pos[0]
         return hit(lists[li][wi]), (li, wi), None
+
+    def site_fleets(self, words: tuple[str, ...]) -> str:
+        """Read-only: every 车队 (DSP) under a 站点 (HAR: a fleet's parentId is its site's groupId)."""
+        groups = self.dms.list_groups()
+        by_name = {_norm(g.name): g for g in groups}
+        words = self._fuse(words)
+        hit = next((by_name[k] for w in words if (k := _norm(w)) in by_name or (k := _org_key(w)) in by_name), None)
+        if hit is None:
+            sites = [g.name for g in groups if g.type == 3]
+            near = [n for w in words for n in sites if len(w) >= 2 and _norm(w) in _norm(n)][:6] + \
+                   [by_name[c].name for w in words for c in difflib.get_close_matches(_norm(w), [_norm(n) for n in sites], n=3, cutoff=0.7)]
+            return f"没有找到站点「{' '.join(words)}」。" + (f"你是不是想查：{'、'.join(dict.fromkeys(near[:6]))}？" if near else "请核对站点名称，如 DFW01。")
+        if hit.type == 2:
+            parent = next((g for g in groups if g.group_id == hit.parent_id), None)
+            return f"{hit.name} 是车队" + (f"，属于站点 {parent.name}。要看这个站点下的所有车队：查站点车队 {parent.name}" if parent else "，不是站点。")
+        if hit.type != 3:
+            return f"{hit.name} 不是站点，没有「站点下的车队」。"
+        fleets = sorted((g for g in groups if g.type == 2 and g.parent_id == hit.group_id), key=lambda g: g.name.casefold())
+        if not fleets:
+            return f"站点 {hit.name} 下没有车队。"
+        shown = fleets[:MAX_SITE_FLEETS]
+        more = f"\n…等共 {len(fleets)} 个，只显示前 {MAX_SITE_FLEETS} 个" if len(fleets) > len(shown) else ""
+        return f"站点 {hit.name} 下共 {len(fleets)} 个车队：\n" + "\n".join(f"· {g.name}" for g in shown) + more
 
     def org_exists(self, words: tuple[str, ...]) -> str:
         """Read-only: is each word an organisation / 车队 / 站点 in DMS? One line per word."""

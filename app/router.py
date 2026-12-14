@@ -15,6 +15,7 @@ MULTI = "multi_delivery"           # switch 多人派送 on / off for a driver (
 FLEET_BATCH = "fleet_batch"        # several lines, each one 添加 / 移除 <手机号> <组织> <岗位>: one confirm card for all of them
 FLEET_MULTI = "fleet_multi"        # one message that adds and removes posts of the same person in the same group
 UNDO = "undo"                      # put an employee back to the state before the bot's last change
+QUERY_SITE = "query_site"        # "which 车队 are under 站点 X?" (read-only, same switch as 查询)
 QUERY_ORG = "query_org"            # "does fleet X exist?" (read-only, same switch as 查询)
 STATUS, RESET, GRANT, FLEET, FLEET_REMOVE, QUERY = ("status", "reset_pwd", "menu_grant", "fleet_add", "fleet_remove",
                                                     "query")
@@ -41,6 +42,16 @@ _GRANT_RM_WORD = re.compile(r"(?:减|删除|删掉|删|移除|取消|收回|去�
 _RECALL_MSG_WORD = re.compile(r"^\s*(?:撤回|撤销|撤掉|删除|删掉|recall|delete)\s*(?:一下|下)?\s*(?:机器人)?(?:刚才的?|刚刚的?|上一条|那条|最近的?)?\s*(?:消息|message|messages|msg)\s*(?:(\d{1,2})\s*条?)?\s*(?:吧|一下|啊|哦|了|谢谢)?\s*$", re.I)
 _UNDO_WORD = re.compile(r"^\s*(?:撤回|撤销|回滚|恢复上一步|(?:undo|rollback|revert)\b)", re.I)
 _ORG_WORD = re.compile(r"车队|组织|站点|\b(?:fleet|org|organi[sz]ation|station)\b", re.I)
+# "查站点车队 DFW01" / "DFW01 下的车队" / "DFW01 有哪些车队" / "list fleets under DFW01": the 车队 of one 站点
+_SITE_FLEET_WORD = re.compile(
+    r"(?:站点|site|station)\s*(?:下面?|里面?|的|旗下)?\s*(?:的\s*)?(?:所有|全部|各个)?\s*(?:车队|dsps?|fleets?)"
+    r"|(?:下面?|里面?|旗下|名下)\s*(?:的\s*)?(?:所有|全部|各个)?\s*(?:车队|dsps?|fleets?)"
+    r"|(?:有哪些|有什么|有几个|都有哪些|所有|全部)\s*(?:的\s*)?(?:车队|dsps?|fleets?)"
+    r"|(?:车队|dsps?|fleets?)\s*(?:清单|列表|有哪些|有几个)"
+    r"|\b(?:fleets?|dsps?)\s+(?:under|of|in|at|for)\b|\b(?:list|show)\s+(?:all\s+)?(?:the\s+)?(?:fleets?|dsps?)\b", re.I)
+_SITE_FLEET_JUNK = re.compile(
+    r"查询?|搜索?|列出?|看看?|看下|看一下|找|站点|车队|下面|里面|旗下|名下|下|里|的|所有|全部|各个|有哪些|都有哪些|有什么|有几个|清单|列表|"
+    r"\b(?:list|show|all|the|under|of|in|at|for|site|station|fleets?|dsps?|which|what|are|is|there)\b|[?？,，、:：]", re.I)
 _EXIST_WORD = re.compile(r"是否存在|存不存在|存在吗|存在不|存在么|有没有|是否有|有吗|有没|\b(?:exists?|existing)\b", re.I)
 # read-only; only when nothing else matched. A lone 查 counts ("查 1121202600", "查1121202600") but not inside a
 # word (检查 / 排查): no CJK character right before or after it.
@@ -188,7 +199,7 @@ class Route:
 
 
 HELP_LINES = {          # the bot lists only the features that are switched on (and, for 加权限, only in a private chat)
-    "query": "· 查询：查 / 查询 / query / select / search / find / lookup <手机号>，看这个人的站点、岗位和权限（也可以写 6 位员工号，如 查 700001；换行写多个号码可一次查多人，最多 10 个）\n· 按姓名查人：查 <姓名>（如 查 John Smith、查 李小红，也可写 查名字 …）；外部员工（司机）要写完整姓名，内部员工写姓名的一部分也行\n"
+    "query": "· 查询：查 / 查询 / query / select / search / find / lookup <手机号>，看这个人的站点、岗位和权限（也可以写 6 位员工号，如 查 700001；换行写多个号码可一次查多人，最多 10 个）\n· 按姓名查人：查 <姓名>（如 查 John Smith、查 李小红，也可写 查名字 …）；外部员工（司机）要写完整姓名，内部员工写姓名的一部分也行\n· 站点下的车队：查站点车队 <站点名>（如 查站点车队 DFW01，也可写 DFW01 有哪些车队）\n"
              "· 查车队：查车队 / check fleet <名称>（也可写 是否存在 / exists），看这个组织/车队在不在 DMS",
     "fleet": "· 添加岗位：添加 / 新增 / 加入 / add / assign / append <手机号> <组织或车队> <岗位>\n"
              "· 移除岗位：移除 / 移出 / 删除 / 去掉 / remove / delete / del / drop / revoke <手机号> <组织或车队> <岗位>\n"
@@ -209,7 +220,7 @@ HELP_LINES = {          # the bot lists only the features that are switched on (
 }
 # English counterpart of HELP_LINES (same keys). Only command words the router really understands are listed.
 HELP_EN = {
-    "query": "· Look up: query / search / find / lookup <phone>, a 6-digit employee ID (e.g. query 700001) or a name (e.g. find John Smith; drivers need the full name, internal staff a part of it); one number per line looks up several people (max 10).\n"
+    "query": "· Look up: query / search / find / lookup <phone>, a 6-digit employee ID (e.g. query 700001) or a name (e.g. find John Smith; drivers need the full name, internal staff a part of it); one number per line looks up several people (max 10). Fleets of a site: fleets under DFW01.\n"
              "· Driver by name: find name <full name> (e.g. find name John Smith; external drivers only, the full name is needed)\n"
              "· Fleet exists?: check fleet <name> / <name> exists",
     "fleet": "· Add a post: add / assign / append <phone> <org or fleet> <post>\n"
@@ -230,6 +241,7 @@ HELP_EN = {
 # 功能菜单: key (same keys as HELP_LINES) -> (button text, what to type). The button only shows the usage; it runs nothing.
 MENU_ITEMS = {
     "query": ("查询某人 / 车队 · Look up a person or fleet", "查 <手机号或6位工号>\n查 <姓名>（如 查 John Smith / 查 李小红）\n这个号码是谁 <手机号>\n谁 <手机号或工号>（也可以写在号码后面）\n查车队 <车队名>"),
+    "query_site": ("查某站点下的所有车队 · Fleets of a site", "查站点车队 <站点名>（如 查站点车队 DFW01）\n<站点名> 下的车队 / DFW01 有哪些车队 / list fleets under DFW01\n只读，列出这个站点下面所有的车队"),
     "fleet": ("添加 / 移除岗位 · Add / remove a post", "添加 <手机号> <组织或车队> <岗位>\n移除 <手机号> <组织或车队> <岗位>\n顺序不限，一条里可以同时加和移除"),
     "fleet_swap": ("换车队（岗位不变）· Change fleet (post stays)", "换车队 <手机号> <新车队>\n原车队自动识别；他挂着多个车队时把要换掉的也写上"),
     "grant": ("菜单权限：加 / 减（仅私聊、仅管理员）· Menu assign: add / remove (DM only, admins only)", "加权限 7725550001 路区集包\n加权限 7725550001 7725550002 站点签入（多人同一个菜单）\n只写菜单名就行：不用写站点、不用写菜单系统（站点PDA 等），机器人翻遍所有菜单系统的整棵树去找；找到多个只列出来让你选，不会乱授予"),
@@ -247,6 +259,7 @@ MENU_ITEMS = {
 MENU_FORMS = {
     "query": ("查询某人 · Look up a person", [("id", "手机号、员工号、姓名或车队名称 · Phone, employee ID, name or fleet name",
               "如 7725550001 / 700001 / John Smith / 李小红 / BPT-KRV；号码可多个，用空格隔开，最多 10 个 · e.g. 7725550001 / 700001 / John Smith / BPT-KRV; several numbers separated by spaces, max 10")], "查 {id}"),
+    "query_site": ("查某站点下的所有车队 · Fleets of a site", [("site", "站点名称 · Site name", "如 DFW01 · e.g. DFW01")], "查站点车队 {site}"),
     "fleet": ("添加 / 移除岗位 · Add / remove a post", [("op", "要做什么 · Action", (("添加 Add", "添加"), ("移除 Remove", "移除"))),
                               ("scope", "员工类型 · Employee type", (("外部员工 External（司机等）", "外部"), ("内部员工 Internal（仅管理员）", "内部"))),
                               ("phone", "手机号或工号 · Phone or employee number", "外部员工：手机号或员工ID；内部员工：手机号或工号（如 GL700509 / 501059）· external: phone or employee ID; internal: phone or GL number"),
@@ -606,6 +619,14 @@ def route_raw(text: str) -> Route | None:
         g = re.match(r"(\d{7,})(?=[a-z_])(.+)", email)
         if g:
             phone, email = g.group(1), g.group(2)
+    tsf = re.sub(r"[查搜看](?=站点|车队)", " 查 ", t)
+    if _SITE_FLEET_WORD.search(tsf) and not (_ADD_WORD.search(tsf) or _REMOVE_WORD.search(tsf) or _SWAP_WORD.search(tsf) or _GRANT_WORD.search(tsf)
+                                              or _CREATE_WORD.search(tsf) or _CREATE_EXT_WORD.search(tsf) or _MULTI_WORD.search(tsf)) \
+            and not extract_phone_digits(tsf):
+        rest_ = _SITE_FLEET_JUNK.sub(" ", tsf)
+        sw = tuple(w for w in rest_.split() if not _is_filler(w))
+        if sw and len(sw) <= 3:
+            return Route(QUERY_SITE, None, words=sw)
     tq = re.sub(r"[查搜看](?=车队|组织|站点)", " 查 ", t)           # "查车队X": no space around the 查
     tq = re.sub(r"这个|那个|一下", " ", tq)
     if phone is None and not email and not (reset or left or active) and (
