@@ -107,6 +107,9 @@ _MULTI_WORD = re.compile(r"多人派送|\bmulti[\s_-]?delivery\b", re.I)
 _MULTI_OFF = re.compile(r"关闭|关掉|停用|禁用|取消|去掉|\b(?:disable|turn\s+off|off|close)\b", re.I)
 _MULTI_ON = re.compile(r"开通|开启|打开|启用|开一下|\b(?:enable|turn\s+on|on|open)\b", re.I)
 _CREATE_EXT_WORD = re.compile(r"(?:创建|新建|开户|录入|建)\s*(?:一个|个)?\s*外部(?:员工|司机|人员|账号|账户)?|\bcreate\s+external\b", re.I)
+# "新增临时工" / "添加临时工账号" / "新增一个临时员工": creating an internal temp-worker account, never a post; "新增司机" / "新增外部员工" on its own: a new driver account
+_TEMP_CREATE = re.compile(r"(?:新增|添加|增加|新建|新开|开)\s*(?:一个|个)?\s*临时(?:工|员工)(?:账号|账户)?")
+_EXT_CREATE_BARE = re.compile(r"^\s*(?:新增|添加|增加|新建|新开)\s*(?:一个|个)?\s*(?:外部员工|外部|司机)(?:账号|账户)?\s*$")
 _CREATE_WORD = re.compile(r"创建|新建|开户|建账号|建账户|建号|开账号|\b(?:create|new\s+accounts?)\b", re.I)
 _CREATE_FILLER = {"账号", "账户", "帐号", "个", "临时工", "account", "accounts", "for", "of"}
 # "<号码> 这个是谁" / "who is <号码>" / "<号码> 是谁的号" / "<号码> 什么情况": asking about a number is a lookup
@@ -476,6 +479,9 @@ def route_raw(text: str) -> Route | None:
     if m:                                   # keep the email's digits out of phone extraction
         text = text[:m.start()] + " " + text[m.end():]
     t = re.sub(r"[把将给为对](?=[+\d(])", " ", _squash(strip_mentions(text)))      # "把7725550001加到…": the 把 glued to a number
+    if _EXT_CREATE_BARE.match(t):
+        return Route(CREATE_EXT, None)
+    t = _TEMP_CREATE.sub(" 创建 ", t)                                                # 新增临时工 = 创建 (an account), not a post
     if _MENU_WORD.match(t):
         return Route(MENU_CMD, None)
     if _HELP_WORD.match(t):

@@ -230,3 +230,18 @@ def test_post_typed_is_resolved_and_a_typo_gets_close_names(tmp_path):
     assert out.kind == CONFIRM and plan.default_post == 113
     out, plan = s.prepare("A", "7725550001", "a@b.com", "LDJ-M88", CTX, post_text="Drivr")
     assert plan is None and out.kind == NOTFOUND and "你是不是想写：Driver" in out.text
+
+
+def test_new_temp_worker_or_driver_wording_opens_the_create_form_and_is_not_an_add_post_error(tmp_path):
+    from app.router import CREATE, CREATE_EXT, route
+    for t in ("新增临时工", "添加临时工账号", "新增一个临时员工", "新建临时工"):
+        assert route("@_user_1 " + t).feature == CREATE, t
+    for t in ("新增司机", "新增外部员工", "添加外部员工账号"):
+        assert route("@_user_1 " + t).feature == CREATE_EXT, t
+    assert route("@_user_1 添加 7725550001 LDJ-M88 driver").feature == "fleet_add"        # a post for a driver is still a post
+    b, lark = _bot(tmp_path, FakeDms())
+    b._handle(CTX, "@_user_1 新增司机")
+    assert len(lark.sent) == 1 and "外部员工" in str(lark.sent[0][1])                          # the form card (the fake's send() returns None)
+    b._handle(Ctx("ou_1", "oc_1", "om_2"), "@_user_1 新增临时工")
+    b._slow_pool.shutdown(wait=True)
+    assert not [r for r in lark.replies if "没有识别到手机号" in r]

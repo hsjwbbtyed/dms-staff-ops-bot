@@ -227,8 +227,9 @@ def test_bot_wide_allowlist_and_multi_phone_and_help(tmp_path):
     b, lark = _bot(tmp_path, fake)
     b._handle(CTX, "@_user_1 添加 7725550001 7725550002 LDJ-M88 driver")
     assert lark.sent and lark.sent[-1][0] == "interactive"            # several numbers + one org/post: one batch card
+    n = len(lark.sent)
     b._handle(Ctx("ou_1", "oc_1", "om_2"), "@_user_1 添加 LDJ-M88 driver")
-    assert "没有识别到手机号" in lark.replies[-1]
+    assert len(lark.sent) == n + 1 and "添加" in str(lark.sent[-1][1])             # no number: the form card, not an error line
 
 
 def test_organisation_word_may_carry_a_label(tmp_path):

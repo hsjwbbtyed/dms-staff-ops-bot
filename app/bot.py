@@ -1046,6 +1046,14 @@ class StaffOpsBot:
                     PIN.set(pinned)                           # add / remove / swap: use exactly this account, not whoever the phone finds
                 r = dataclasses.replace(r, phone=phone, phones=(phone,), job="")
             if r.feature not in (GRANT, CHANGE_PHONE_CONFIRM, UNDO, QUERY_ORG, QUERY_SITE) and not r.phone and not r.job and not r.phones and not r.name and not r.batch:   # 查车队 has no number at all
+                fkey = _BARE_FORM.get((r.feature, bool(r.remove))) or _BARE_FORM.get((r.feature, False))
+                if fkey and r.feature != QUERY and (self._grant_room(ctx.private, ctx.requester) or not fkey.startswith("grant")):
+                    self.lark.react(ctx.message_id)           # the feature is clear but the details are not: its form card, not an error
+                    if fkey == "create":
+                        self._submit(self._slow_pool, self._send_create_form, ctx.chat_id, ctx.message_id, ctx.requester, ctx.private)
+                    else:
+                        self._send_form(ctx.chat_id, ctx.message_id, ctx.requester, fkey, ctx.private)
+                    return
                 self.alerts.note(INVALID, r.feature, "没有识别到手机号", _CUR_TEXT.get(), _CUR_WHO.get())
                 return self.lark.reply(ctx.message_id, "没有识别到手机号，请发完整的 10 位号码。" + (
                     "\n查询支持这几种写法：\n· 手机号：查 8132032728 或 谁8132032728\n· 工号：查 GL700509 或 查 700001"
