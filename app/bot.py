@@ -334,7 +334,7 @@ class StaffOpsBot:
                             "placeholder": {"tag": "plain_text", "content": hint or label}, "max_length": 200})
         els.append({"tag": "button", "name": "submit", "action_type": "form_submit", "type": "primary",
                     "text": {"tag": "plain_text", "content": "提交 Submit"},
-                    "value": {"act": "menu_form", "requester": requester, "key": key, "private": private}})
+                    "value": {"act": "menu_form", "requester": requester, "key": key, "private": private, "qid": card_msg}})
         typed = HELP_LINES.get(key, "").split("\n")[0]
         card = {"config": {"wide_screen_mode": True},
                 "header": {"title": {"tag": "plain_text", "content": title}, "template": "blue"},
@@ -448,7 +448,7 @@ class StaffOpsBot:
                        inp("email", "接收初始密码的邮箱 · Email that receives the initial password", "如 · e.g. name@gmail.com"),
                        {"tag": "button", "name": "submit", "action_type": "form_submit", "type": "primary",
                         "text": {"tag": "plain_text", "content": "提交 Submit"},
-                        "value": {"act": "create_form", "requester": requester, "private": private}}]
+                        "value": {"act": "create_form", "requester": requester, "private": private, "qid": card_msg}}]
                 note = ((hint + "\n") if hint else "") + "提交后机器人先核对，会弹确认卡，你确认后才会真正创建；创建后不能撤回。" \
                     + "\nThe bot checks first and shows a confirm card; nothing is created until you confirm, and it cannot be undone." \
                     + "\n熟悉的话也可以直接发指令 / Or type: 创建 <组织/车队> <岗位> <部门> <手机号…> <邮箱>"
@@ -525,7 +525,7 @@ class StaffOpsBot:
                inp("post", "岗位 · Post", "如 Driver（写一部分也行，写错了会列出相近的）· e.g. Driver (part of the name is fine; close names are suggested)"),
                {"tag": "button", "name": "submit", "action_type": "form_submit", "type": "primary",
                 "text": {"tag": "plain_text", "content": "提交 Submit"},
-                "value": {"act": "ext_form", "requester": requester, "private": private}}]
+                "value": {"act": "ext_form", "requester": requester, "private": private, "qid": card_msg}}]
         note = ((hint + "\n") if hint else "") + "提交后机器人先核对，再弹确认卡；多人派送在确认卡上点选（岗位也可再改），你确认后才会真正创建，创建后不能撤回。\nThe bot checks first, then shows a confirm card where you pick the post and multi-delivery; nothing is created until you confirm, and it cannot be undone."
         card = {"config": {"wide_screen_mode": True},
                 "header": {"title": {"tag": "plain_text", "content": "创建外部员工 · Create external staff"}, "template": "blue"},
@@ -1015,7 +1015,7 @@ class StaffOpsBot:
                 return self.lark.reply(ctx.message_id, "加 / 减菜单权限只能由管理员使用，或在私聊里做，请私聊我。 "
                                                        "Menu assign (add / remove) is for admins, or in a private chat with the bot.")
             if r.feature == CREATE_EXT:                         # the card is the only way in: name / phone / mailbox / fleet typed, post picked
-                self.lark.react(ctx.message_id)
+                self.lark.react(ctx.message_id, self.cfg.ack_emoji)
                 return self._send_ext_form(ctx.chat_id, ctx.message_id, ctx.requester, ctx.private)
             if r.feature == CHANGE_PHONE and (not (r.phone and r.new_phone) or r.phone == r.new_phone):
                 return self.lark.reply(ctx.message_id, "改手机号需要同时写出旧号和新号两个不同的手机号，"
@@ -1024,7 +1024,7 @@ class StaffOpsBot:
             bare = re.sub(r"@_user_\d+|\s", "", text)
             if key and (self._grant_room(ctx.private, ctx.requester) or not key.startswith("grant")) and len(bare) <= 12 and not re.search(r"[\d*]", bare) and not (
                     r.phone or r.job or r.name or r.phones or r.words or r.email or r.targets or r.rest or r.site):
-                self.lark.react(ctx.message_id)               # just the command word, nothing else: open its form card
+                self.lark.react(ctx.message_id, self.cfg.ack_emoji)               # just the command word, nothing else: open its form card
                 if key == "create":
                     self._submit(self._slow_pool, self._send_create_form, ctx.chat_id, ctx.message_id, ctx.requester, ctx.private)
                 else:
@@ -1048,7 +1048,7 @@ class StaffOpsBot:
             if r.feature not in (GRANT, CHANGE_PHONE_CONFIRM, UNDO, QUERY_ORG, QUERY_SITE) and not r.phone and not r.job and not r.phones and not r.name and not r.batch:   # 查车队 has no number at all
                 fkey = _BARE_FORM.get((r.feature, bool(r.remove))) or _BARE_FORM.get((r.feature, False))
                 if fkey and r.feature != QUERY and (self._grant_room(ctx.private, ctx.requester) or not fkey.startswith("grant")):
-                    self.lark.react(ctx.message_id)           # the feature is clear but the details are not: its form card, not an error
+                    self.lark.react(ctx.message_id, self.cfg.ack_emoji)           # the feature is clear but the details are not: its form card, not an error
                     if fkey == "create":
                         self._submit(self._slow_pool, self._send_create_form, ctx.chat_id, ctx.message_id, ctx.requester, ctx.private)
                     else:
@@ -1482,12 +1482,15 @@ class StaffOpsBot:
             return self._on_cancel(value, clicker, chat_id, card_msg, toast)
         if act == "menu_pick":
             return self._on_menu_pick(value, clicker, chat_id, card_msg, toast)
+        # a form carries the id of the message that opened it (`qid`): what the form leads to (confirm card, result) is about THAT
+        # message, so the 完成 emoji lands on it after the real write, not on the form
+        orig = str(value.get("qid") or card_msg) if value.get("key") != "recall_msg" else card_msg
         if act == "menu_form":
-            return self._on_menu_form(value, getattr(ev.action, "form_value", None) or {}, clicker, chat_id, card_msg, toast)
+            return self._on_menu_form(value, getattr(ev.action, "form_value", None) or {}, clicker, chat_id, orig, toast)
         if act == "create_form":
-            return self._on_create_step(act, value, getattr(ev.action, "form_value", None) or {}, clicker, chat_id, card_msg, toast)
+            return self._on_create_step(act, value, getattr(ev.action, "form_value", None) or {}, clicker, chat_id, orig, toast)
         if act == "ext_form":
-            return self._on_ext_step(value, getattr(ev.action, "form_value", None) or {}, clicker, chat_id, card_msg, toast)
+            return self._on_ext_step(value, getattr(ev.action, "form_value", None) or {}, clicker, chat_id, orig, toast)
         if act == "create_ext":                      # the post and the 多人派送 switch come with the click (a form_submit)
             fv = getattr(ev.action, "form_value", None) or {}
             value = {**value, "post": str(fv.get("post") or ""), "multi": str(fv.get("multi") or "0")}

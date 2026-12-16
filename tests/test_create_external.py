@@ -160,7 +160,7 @@ def test_bot_flow_form_then_confirm_card_with_post_dropdown(tmp_path):
     post = next(e for e in form_els if e.get("name") == "post")
     assert [o["text"]["content"] for o in post["options"]] == ["DSP Owner", "Driver"] and post["initial_option"] == "115"
     confirm = form_els[-1]["value"]
-    assert confirm["act"] == "create_ext" and confirm["qid"] == "cardX"          # the 完成 emoji goes on the message that asked
+    assert confirm["act"] == "create_ext" and confirm["qid"] == "om_1"          # the 完成 emoji goes on the ORIGINAL message that asked (the form carries its id), not on the form card
     cancel = card["elements"][2]["actions"][0]["value"]
     assert cancel["of"] == "create_ext" and cancel["kid"] == confirm["nonce"]
     assert b2.on_card(_click(confirm, {"post": "115", "multi": "0"}, who="ou_evil")).toast.content.startswith("只有发起人")
@@ -245,3 +245,13 @@ def test_new_temp_worker_or_driver_wording_opens_the_create_form_and_is_not_an_a
     b._handle(Ctx("ou_1", "oc_1", "om_2"), "@_user_1 新增临时工")
     b._slow_pool.shutdown(wait=True)
     assert not [r for r in lark.replies if "没有识别到手机号" in r]
+
+
+def test_opening_a_form_gets_the_got_it_emoji_and_the_original_message_keeps_the_id_for_done(tmp_path):
+    b, lark = _bot(tmp_path, FakeDms())
+    b._handle(CTX, "@_user_1 创建外部员工")
+    assert lark.reaction_emojis == ["Get"] and lark.reactions == ["om_1"]               # opened a form: 收到, not 完成
+    submit = lark.sent[0][1]["elements"][0]["elements"][-1]["value"]
+    assert submit["qid"] == "om_1"
+    from app.config import Config
+    assert Config().ack_emoji == "Get" and Config().done_emoji == "DONE"

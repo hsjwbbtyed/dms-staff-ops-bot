@@ -129,7 +129,9 @@ class FakeLark:
             return False
         self.recalled.append(message_id)
         return True
-    def react(self, message_id): self.reactions.append(message_id)
+    def react(self, message_id, emoji=""):
+        self.reactions.append(message_id)
+        self.reaction_emojis = getattr(self, "reaction_emojis", []) + [emoji or "DONE"]
     def send(self, receive_id, msg_type, content, id_type="chat_id", reply_to=""):
         if id_type == "open_id":                      # a DM to a person (the owner): kept apart from chat messages
             self.owner.append(json.dumps(content, ensure_ascii=False))

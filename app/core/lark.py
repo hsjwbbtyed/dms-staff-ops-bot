@@ -107,10 +107,11 @@ class Lark:
         else:
             self._note(resp, reply_to=message_id, track=track)
 
-    def react(self, message_id: str) -> None:
+    def react(self, message_id: str, emoji: str = "") -> None:
+        """The 完成 emoji by default; `emoji` for another one (the 收到 "got it" emoji when a form or card was only opened)."""
         req = (CreateMessageReactionRequest.builder().message_id(message_id)
                .request_body(CreateMessageReactionRequestBody.builder()
-                             .reaction_type(Emoji.builder().emoji_type(self.cfg.done_emoji).build())
+                             .reaction_type(Emoji.builder().emoji_type(emoji or self.cfg.done_emoji).build())
                              .build()).build())
         resp = self.client.im.v1.message_reaction.create(req)
         if not resp.success():
