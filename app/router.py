@@ -23,6 +23,7 @@ CHANGE_PHONE, CHANGE_PHONE_CONFIRM = "change_phone", "change_phone_confirm"
 FLEET_SWAP = "fleet_swap"          # move a driver from his current 车队 to another one, posts unchanged
 DRIVER_FIRST = "driver_first"      # put the Driver post first in a driver's post list of one organisation
 CREATE_EXT = "create_external"     # create ONE external staff member (name, phone, mailbox, fleet; post chosen on the confirm card)
+CREATE_EMP = "create_employee"      # create a regular internal employee from an HR employee number (name + mailbox come from HR)
 CREATE = "create_staff"            # create internal temp-worker accounts (org + post + department + phones + mailbox)
 
 # Taken from the raw text BEFORE mentions are stripped (strip_mentions would eat "@domain").
@@ -109,6 +110,7 @@ _MULTI_ON = re.compile(r"开通|开启|打开|启用|开一下|\b(?:enable|turn\
 _CREATE_EXT_WORD = re.compile(r"(?:创建|新建|开户|录入|建)\s*(?:一个|个)?\s*外部(?:员工|司机|人员|账号|账户)?|\bcreate\s+external\b", re.I)
 # "新增临时工" / "添加临时工账号" / "新增一个临时员工": creating an internal temp-worker account, never a post; "新增司机" / "新增外部员工" on its own: a new driver account
 _TEMP_CREATE = re.compile(r"(?:新增|添加|增加|新建|新开|开)\s*(?:一个|个)?\s*临时(?:工|员工)(?:账号|账户)?")
+_EMP_CREATE = re.compile(r"(?:创建|新建|新增|开通)\s*(?:一个|个)?\s*(?:内部正式员工|内部员工|正式员工)(?:账号|账户)?|\bcreate\s+(?:an?\s+)?(?:internal\s+)?employee\b", re.I)
 _EXT_CREATE_BARE = re.compile(r"^\s*(?:新增|添加|增加|新建|新开)\s*(?:一个|个)?\s*(?:外部员工|外部|司机)(?:账号|账户)?\s*$")
 _CREATE_WORD = re.compile(r"创建|新建|开户|建账号|建账户|建号|开账号|\b(?:create|new\s+accounts?)\b", re.I)
 _CREATE_FILLER = {"账号", "账户", "帐号", "个", "临时工", "account", "accounts", "for", "of"}
@@ -249,6 +251,7 @@ MENU_ITEMS = {
     "fleet_swap": ("换车队（岗位不变）· Change fleet (post stays)", "换车队 <手机号> <新车队>\n原车队自动识别；他挂着多个车队时把要换掉的也写上"),
     "grant": ("菜单权限：加 / 减（仅私聊、仅管理员）· Menu assign: add / remove (DM only, admins only)", "加权限 7725550001 路区集包\n加权限 7725550001 7725550002 站点签入（多人同一个菜单）\n只写菜单名就行：不用写站点、不用写菜单系统（站点PDA 等），机器人翻遍所有菜单系统的整棵树去找；找到多个只列出来让你选，不会乱授予"),
     "create": ("创建临时工账号 · Create temp-worker account", "创建 <组织/车队> <岗位> <部门> <手机号…> <邮箱>\n一个手机号一个账号，最多 5 个，初始密码发到该邮箱；创建后不能撤回"),
+    "create_emp": ("创建内部员工（正式员工）· Create internal employee", "创建内部员工 <工号> <手机号> <组织/车队> <岗位> <部门>\n姓名和邮箱从公司人事系统按工号带出（如 GU700043）；创建后不能撤回"),
     "create_ext": ("创建外部员工（司机）· Create external staff (driver)", "创建外部员工\n机器人发一张卡片：填姓名、手机号、邮箱、车队，再点选岗位；初始密码发到该邮箱；创建后不能撤回"),
     "reset": ("重置密码 · Reset password", "重置 <手机号> <邮箱>\n内部员工：重置 内部 <手机号>"),
     "status": ("离职 / 复职 · Resign / reactivate", "离职 <手机号>\n复职 <手机号>"),
@@ -263,6 +266,11 @@ MENU_FORMS = {
     "query": ("查询某人 · Look up a person", [("id", "手机号、员工号、姓名或车队名称 · Phone, employee ID, name or fleet name",
               "如 7725550001 / 700001 / John Smith / 李小红 / BPT-KRV；号码可多个，用空格隔开，最多 10 个 · e.g. 7725550001 / 700001 / John Smith / BPT-KRV; several numbers separated by spaces, max 10")], "查 {id}"),
     "query_site": ("查某站点下的所有车队 · Fleets of a site", [("site", "站点名称 · Site name", "如 DFW01 · e.g. DFW01")], "查站点车队 {site}"),
+    "create_emp": ("创建内部员工 · Create internal employee", [("job", "工号 · Employee number", "如 GU700043 · e.g. GU700043"),
+                   ("phone", "手机号 · Phone", "如 7725550001 · e.g. 7725550001"),
+                   ("org", "组织 / 车队 · Organisation / fleet", "如 DFW01 · e.g. DFW01"),
+                   ("post", "岗位 · Post", "如 站点路区集包（写一部分也行）· e.g. a part of the post name"),
+                   ("dept", "部门 · Department", "如 NE Team · e.g. NE Team")], "创建内部员工 {job} {phone} {org} {post} {dept}"),
     "fleet": ("添加 / 移除岗位 · Add / remove a post", [("op", "要做什么 · Action", (("添加 Add", "添加"), ("移除 Remove", "移除"))),
                               ("scope", "员工类型 · Employee type", (("外部员工 External（司机等）", "外部"), ("内部员工 Internal（仅管理员）", "内部"))),
                               ("phone", "手机号或工号 · Phone or employee number", "外部员工：手机号或员工ID；内部员工：手机号或工号（如 GL700509 / 501059）· external: phone or employee ID; internal: phone or GL number"),
@@ -481,6 +489,15 @@ def route_raw(text: str) -> Route | None:
     t = re.sub(r"[把将给为对](?=[+\d(])", " ", _squash(strip_mentions(text)))      # "把7725550001加到…": the 把 glued to a number
     if _EXT_CREATE_BARE.match(t):
         return Route(CREATE_EXT, None)
+    em = _EMP_CREATE.search(t)
+    if em:                                                       # "创建内部员工 GU700043 7725550001 DFW01 <岗位> <部门>": a regular employee, name + mailbox from HR
+        dry_ = "试运行" in t or bool(re.search(r"\bdry\b", t, re.I))
+        ws = re.sub(r"试运行|\bdry\b", " ", t[:em.start()] + " " + t[em.end():], flags=re.I)
+        ws = re.sub(r"[,，、;；]", " ", ws).split()
+        phones = tuple(dict.fromkeys(d for w in ws if (d := _phone_word(w))))
+        job = next((_unwrap(w).upper() for w in ws if re.fullmatch(r"[A-Za-z]{2}\d{4,9}", _unwrap(w))), "")
+        rest = tuple(w for w in ws if not _phone_word(w) and not re.fullmatch(r"[A-Za-z]{2}\d{4,9}", _unwrap(w)) and not _is_filler(w))
+        return Route(CREATE_EMP, phones[0] if phones else None, dry=dry_, phones=phones, job=job, words=rest)
     t = _TEMP_CREATE.sub(" 创建 ", t)                                                # 新增临时工 = 创建 (an account), not a post
     if _MENU_WORD.match(t):
         return Route(MENU_CMD, None)

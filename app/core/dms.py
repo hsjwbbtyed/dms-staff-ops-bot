@@ -595,6 +595,27 @@ class DmsClient:
             raise DmsError(body.get("code"), f"create returned no userId: {body.get('data')!r}")
         return uid
 
+    def uic_info_by_job(self, job: str) -> dict | None:
+        """The company's HR record behind an employee number (HAR: GET user-info/getUicInfoByJobNumList?jobNum=GU700043 ->
+        {uid, job_number, name, email, freeze_lark}); the 新增 page fills the name and mailbox from it. None = no such employee."""
+        from urllib.parse import quote
+        body = self._call("GET", f"/bas-baseapi/pc/user-info/getUicInfoByJobNumList?jobNum={quote(job, safe='')}")
+        data = body.get("data")
+        return data if isinstance(data, dict) and data.get("job_number") else None
+
+    def add_internal_employee(self, user_no: str, job: str, name: str, email: str, phone: str,
+                              group_dtos: list[dict], dept_ids: list[int]) -> str:
+        """Create a regular internal employee (内部员工 → 新增; HAR: getUserNo -> getUicInfoByJobNumList -> internalStaffUserAdd).
+        userMold "0" (正式员工), userType "00". Returns the encrypted userId."""
+        body = self._call("POST", "/bas-baseapi/pc/user-info/internalStaffUserAdd", retry_limited=1, json={
+            "userNo": user_no, "jobNumber": job, "userName": name, "status": "0", "email": email, "userMold": "0",
+            "openLogin": 0, "userType": "00", "country": "US", "depts": list(dept_ids), "phoneNumber": phone,
+            "baseUserGroupsDTOList": group_dtos})
+        uid = str((body.get("data") or {}).get("userId") or "")
+        if not uid:
+            raise DmsError(body.get("code"), f"create returned no userId: {body.get('data')!r}")
+        return uid
+
     def add_external(self, user_no: str, name: str, phone: str, email: str, group_dtos: list[dict], multi: bool = False,
                      area_code: str = "+1") -> str:
         """Create an external staff member (外部员工管理 → 新增; HAR: getUserNo -> externalStaffUserAdd -> sendUserPwd).
