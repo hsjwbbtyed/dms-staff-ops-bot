@@ -267,7 +267,8 @@ def test_done_message_lists_what_the_person_has_now(tmp_path):
     fake = FakeFleetDms(groups=[{"groupId": 118, "postList": [259]}])
     out = svc(tmp_path, fake)[0].execute("E1", 158, 115, "7725550001", False, CTX)
     assert out.kind == DONE and "该员工目前的组织/岗位：" in out.text
-    assert "· 站点 LDJ01：站点路区集包" in out.text and "· 车队 LDJ-M88：Driver" in out.text      # names, not ids
+    assert "· 站点 LDJ01：站点路区集包" in out.text and "👉 **车队 LDJ-M88：Driver**　← 本次新增" in out.text      # names, not ids; the new row is pointed at
+    assert out.text.count("👉") == 1 and "· 车队 LDJ-M88" not in out.text
 
 
 def test_current_list_survives_unknown_posts_and_a_failed_lookup(tmp_path):

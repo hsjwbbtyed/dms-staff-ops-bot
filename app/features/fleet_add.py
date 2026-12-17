@@ -85,6 +85,10 @@ def _norm(s: str) -> str:
     return norm_key(s)
 
 
+_MARK = {"add_group": lambda p: "本次新增", "add_post": lambda p: f"本次新增岗位 {p}", "transfer": lambda p: "本次新增",
+         "remove_post": lambda p: f"本次移除岗位 {p}"}
+
+
 def _org_key(s: str) -> str:
     """Normalised organisation word without a trailing/leading 站点 / 车队 / 组织 label."""
     return re.sub(r"站点|车队|组织", "", _norm(s))
@@ -977,7 +981,7 @@ class FleetService:
             self.audit.log(event="ok", target_user_no=user_no, detail=what, **base)
             skipped = f"\n（{'；'.join(plan.notes)}）" if plan.notes else ""
             return Outcome(DONE, f"员工ID {user_no}（{plan.staff.name or plan.staff.name_masked}）已在 {group.name} 里{_describe_multi(plan)}。"
-                                 f"{skipped}\n\n该员工目前的组织/岗位：\n{self._current(after)}")
+                                 f"{skipped}\n\n该员工目前的组织/岗位：\n{self._current(after, {group.group_id: "本次修改"})}")
         except DmsAuthError as e:
             return self._auth(e, base)
         except DmsError as e:
@@ -1163,7 +1167,7 @@ class FleetService:
                 return Outcome(ESCALATE, f"员工ID {user_no} 换车队未生效，已转人工处理。", reason)
             self.audit.log(event="ok", target_user_no=user_no, detail=what, **base)
             return Outcome(DONE, f"员工ID {user_no}（{plan.staff.name or plan.staff.name_masked}）已从 {old.name} 换到 {new.name}，"
-                                 f"岗位不变（{'、'.join(n for _, n in plan.posts)}）。\n\n该员工目前的组织/岗位：\n{self._current(after)}")
+                                 f"岗位不变（{'、'.join(n for _, n in plan.posts)}）。\n\n该员工目前的组织/岗位：\n{self._current(after, {new_gid: "本次换入"})}")
         except DmsAuthError as e:
             return self._auth(e, base)
         except DmsError as e:
@@ -1177,8 +1181,9 @@ class FleetService:
                 log.exception("audit also failed")
             return Outcome(ESCALATE, "机器人内部错误，已转人工处理。", repr(e))
 
-    def _current(self, detail: dict) -> str:
-        """What the person belongs to right now: one line per organisation with its post names.
+    def _current(self, detail: dict, marks: dict[int, str] | None = None) -> str:
+        """What the person belongs to right now: one line per organisation with its post names. `marks`: groupId -> a label for
+        the line this change touched, shown as a pointer (👉 ... ← label) so the new row is found at a glance.
         Never raises: the change is already saved, a failed read-back only shortens the message."""
         try:
             list_groups = getattr(self.dms, "list_groups_cached", self.dms.list_groups)
@@ -1202,7 +1207,8 @@ class FleetService:
                 gid = int(g["groupId"])
                 grp, names = by_id.get(gid), all_names.get(gid, {})
                 posts = "、".join(names.get(p, f"岗位#{p}") for p in g.get("postList") or []) or "无岗位"
-                lines.append(f"· {KIND.get(grp.type, '组织') if grp else '组织'} {grp.name if grp else gid}：{posts}")
+                line = f"{KIND.get(grp.type, '组织') if grp else '组织'} {grp.name if grp else gid}：{posts}"
+                lines.append(f"👉 **{line}**　← {marks[gid]}" if marks and gid in marks else f"· {line}")
             return "\n".join(lines) or "（没有组织）"
         except Exception:  # noqa: BLE001
             log.exception("could not render current assignments")
@@ -1259,7 +1265,7 @@ class FleetService:
                 return Outcome(ESCALATE, f"员工ID {user_no} 修改未生效，已转人工处理。", reason)
             self.audit.log(event="ok", target_user_no=user_no, detail=what, **base)
             return Outcome(DONE, f"员工ID {user_no}（{plan.staff.name or plan.staff.name_masked}）已{_describe(plan, done=True)}。\n\n"
-                                 f"该员工目前的组织/岗位：\n{self._current(after)}")
+                                 f"该员工目前的组织/岗位：\n{self._current(after, {group_id: _MARK[plan.kind](post[1])})}")
         except DmsAuthError as e:
             return self._auth(e, base)
         except DmsError as e:
