@@ -25,7 +25,7 @@ from .core.dms import INTERNAL, STATUS_NAME, DmsClient
 from .core.lark import SILENT, Lark
 from .core.sentlog import SentLog
 from .core.outcome import CHOOSE, CONFIRM, DENIED, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, TOKEN_HELP, Ctx, Outcome
-from .core.security import RateLimiter, check_access, mask_phone, strip_mentions, validate_phone
+from .core.security import RateLimiter, check_access, looks_like_phone, mask_phone, strip_mentions, validate_phone
 from .features.change_phone import ChangePhoneService, Plan as ChangePlan, confirm_card as change_phone_card
 from .features.create_staff import CreateService
 from .features.create_staff import confirm_card as create_card
@@ -521,7 +521,7 @@ class StaffOpsBot:
             if keep.get(name):
                 el["default_value"] = str(keep[name])[:100]
             return el
-        els = [inp("name", "姓名 · Name", "司机的姓名，如 John Smith · the driver's name, e.g. John Smith"), inp("phone", "手机号 · Phone", "10 位号码，如 · 10 digits, e.g. 7725550001"),
+        els = [inp("name", "姓名 · Name", "司机的姓名，如 John Smith · the driver's name, e.g. John Smith"), inp("phone", "手机号 · Phone", "手机号 / 账号号码，不限位数，如 · any length, e.g. 7725550001"),
                inp("email", "邮箱（接收初始密码）· Email (receives the initial password)", "任意邮箱，如 · any mailbox, e.g. name@example.com"),
                inp("fleet", "车队 · Fleet", "车队名，如 LDJ-M88（写错了会列出相近的）· e.g. LDJ-M88 (close names are suggested if it is wrong)"),
                inp("post", "岗位 · Post", "如 Driver（写一部分也行，写错了会列出相近的）· e.g. Driver (part of the name is fine; close names are suggested)"),
@@ -1057,7 +1057,7 @@ class StaffOpsBot:
                         self._send_form(ctx.chat_id, ctx.message_id, ctx.requester, fkey, ctx.private)
                     return
                 self.alerts.note(INVALID, r.feature, "没有识别到手机号", _CUR_TEXT.get(), _CUR_WHO.get())
-                return self.lark.reply(ctx.message_id, "没有识别到手机号，请发完整的 10 位号码。" + (
+                return self.lark.reply(ctx.message_id, "没有识别到手机号，请把号码发完整。" + (
                     "\n查询支持这几种写法：\n· 手机号：查 8132032728 或 谁8132032728\n· 工号：查 GL700509 或 查 700001"
                     "\n· 车队：查车队 站点-车队名（如 查车队 ABC-XYZ）" if r.feature == QUERY and self._unknown_query_arg(text) else ""))
             if not self.limiter.allow(ctx.requester):
@@ -1441,8 +1441,8 @@ class StaffOpsBot:
         try:
             if self.grant.names_menu_system(r.rest) or self.grant.menu_found_with_system_hint(r.rest):
                 return r                                           # a system is named
-            one = len(r.phones) == 1 and not re.fullmatch(r"\d{10}", r.phones[0])
-            if not one and not all(re.fullmatch(r"\d{10}", p) for p in r.phones):
+            one = len(r.phones) == 1 and not looks_like_phone(r.phones[0])
+            if not one and not all(looks_like_phone(p) for p in r.phones):
                 return r                                           # several employee numbers: the menu feature
             if one and not self.grant.names_org(r.rest):
                 return r                                           # 加权限 <工号> <菜单名>: stays the menu feature
@@ -1799,7 +1799,7 @@ class StaffOpsBot:
     def _status_batch(self, ctx: Ctx, r: Route) -> None:
         phones, problems, pinned = [], [], {}
         for _ph, x in r.targets:
-            if re.fullmatch(r"\d{10,11}", x):
+            if looks_like_phone(x):
                 phones.append(x)
                 continue
             try:                                          # a driver's employee number (员工ID): his phone is read from DMS

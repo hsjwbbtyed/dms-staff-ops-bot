@@ -10,7 +10,16 @@ from collections import defaultdict, deque
 from ..config import FeatureCfg
 
 _MENTION = re.compile(r"@_user_\d+|@\S+")
-PHONE_RE = re.compile(r"\+?\d[\d\s\-()]{2,18}\d")
+PHONE_RE = re.compile(r"\+?\d[\d\s\-()]{2,}\d")      # a run of digits as typed: no upper length limit
+
+# Not a validity rule: DMS also has 6-digit employee numbers (工号) and the router must tell the two kinds of number apart.
+# A number of this many digits or more is an account / phone number whatever its length (labour workers' accounts are typed
+# by hand and run to 11, 12, 15 digits); a shorter one is read as an employee number. Nothing is ever rejected for its length.
+MIN_PHONE_DIGITS = 10
+
+
+def looks_like_phone(digits: str) -> bool:
+    return len(digits) >= MIN_PHONE_DIGITS
 
 
 _DASHES = {ord(c): "-" for c in "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d\u00ad"}
@@ -44,12 +53,13 @@ def extract_phone_digits(text: str) -> str | None:
 
 
 def validate_phone(digits: str) -> tuple[str | None, str]:
-    """Length check only: 10 digits (a leading 1 on an 11-digit number is dropped)."""
-    if len(digits) == 11 and digits[0] == "1":
-        digits = digits[1:]
-    if len(digits) != 10:
-        return None, f"手机号 {digits} 是 {len(digits)} 位，应为 10 位，请核对后重发。"
-    return digits, ""
+    """No length rule. The account number is whatever digits the person typed (labour workers' accounts are typed by hand
+    and are often longer than 10 digits), and it is searched exactly as written. A US "1" + 10 digits is still found
+    without the 1 (see DmsClient.search_*_by_phone and same_phone); the number itself is never rewritten here."""
+    d = re.sub(r"\D", "", digits or "")
+    if not d:
+        return None, "没有识别到手机号，请把号码发完整。"
+    return d, ""
 
 
 def mask_phone(phone: str) -> str:

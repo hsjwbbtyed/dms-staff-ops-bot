@@ -21,7 +21,8 @@ def test_prepare_find_one_active(tmp_path):
 
 
 def test_prepare_rejections(tmp_path):
-    assert make(tmp_path, FakeDms()).prepare("77255", None, CTX)[0].kind == INVALID
+    assert make(tmp_path, FakeDms()).prepare("abc", None, CTX)[0].kind == INVALID                     # no digits at all
+    assert make(tmp_path, FakeDms(records=0)).prepare("77255", None, CTX)[0].kind == NOTFOUND        # any digits are searched
     assert make(tmp_path, FakeDms(records=0)).prepare("7725550001", None, CTX)[0].kind == NOTFOUND
     assert make(tmp_path, FakeDms(records=2)).prepare("7725550001", None, CTX)[0].kind == CHOOSE        # two active: pick one
     assert make(tmp_path, FakeDms(status="1")).prepare("7725550001", None, CTX)[0].kind == DENIED
@@ -209,3 +210,10 @@ def test_typed_mailbox_may_be_gmail_or_outlook_but_not_other_domains(tmp_path):
     only = ResetService(FakeDms().client(), Audit(str(tmp_path / "b.db")), dry_run=False, internal_enabled=False,
                         email_domains=["gofo.com"], employee_no_of=lambda o: "E1", target_email_domains=[])
     assert only.check_target_email("a@gmail.com", "7725550001", CTX).kind == DENIED
+
+
+def test_a_hand_typed_account_of_any_length_can_be_reset(tmp_path):
+    for n in ("20250000001", "202500000011234"):
+        fake = FakeDms(phone=n)
+        out, staff = make(tmp_path, fake).prepare(n, None, CTX)
+        assert out.kind == CONFIRM and staff.user_id_str == "E0", n

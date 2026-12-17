@@ -87,7 +87,7 @@ def test_prepare_refusals(tmp_path):
     s, _ = svc(tmp_path, FakeDms(existing_phones=["7725550002"]))
     cases = [(("", ("7725550001",), ("DFW01", "Dispatcher", "NE", "Team")), INVALID, "工号"),
              (("GU700043", (), ("DFW01", "Dispatcher", "NE", "Team")), INVALID, "手机号"),
-             (("GU700043", ("12345",), ("DFW01", "Dispatcher", "NE", "Team")), INVALID, "手机号"),
+             (("GU700043", ("abc",), ("DFW01", "Dispatcher", "NE", "Team")), INVALID, "手机号"),
              (("GU700043", ("7725550001",), ()), INVALID, "缺少"),
              (("GU999999", ("7725550001",), ("DFW01", "Dispatcher", "NE", "Team")), NOTFOUND, "人事系统"),
              (("GU700043", ("7725550002",), ("DFW01", "Dispatcher", "NE", "Team")), INVALID, "已经有账号"),

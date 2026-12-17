@@ -37,7 +37,7 @@ def test_noop_and_dry_run_never_write(tmp_path):
 def test_bad_phone_never_hits_dms_and_notfound(tmp_path):
     fake = FakeDms(records=0)
     s, _ = svc(tmp_path, fake)
-    assert s.run("77255500", "1", False, CTX).kind == INVALID and fake.calls == 0
+    assert s.run("abc", "1", False, CTX).kind == INVALID and fake.calls == 0                      # no digits: never hits DMS
     out = s.run("7725550001", "1", False, CTX)
     assert out.kind == NOTFOUND and out.text == "7725550001 不存在，请核对手机号后重发。"
 
@@ -47,3 +47,17 @@ def test_escalations(tmp_path):
     f = FakeDms(phone="9999999999")
     assert svc(tmp_path, f)[0].run("7725550001", "1", False, CTX).kind == ESCALATE and f.updates == []
     assert svc(tmp_path, FakeDms(update_works=False))[0].run("7725550001", "1", False, CTX).kind == ESCALATE
+
+
+def test_a_hand_typed_account_of_any_length_is_searched_and_changed_as_typed(tmp_path):
+    for n in ("20250000001", "202500000011234", "12345678901"):
+        fake = FakeDms(phone=n)
+        s, _ = svc(tmp_path, fake)
+        out = s.run(n, "1", False, CTX)
+        assert out.kind == DONE and fake.detail["status"] == "1", n
+
+
+def test_a_long_number_is_never_taken_for_a_different_account(tmp_path):
+    fake = FakeDms(phone="30250000001")                 # the hit's real number differs only in its first digit
+    out = svc(tmp_path, fake)[0].run("20250000001", "1", False, CTX)
+    assert out.kind == ESCALATE and fake.updates == []

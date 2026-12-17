@@ -408,11 +408,9 @@ class MenuGrantService:
             dg = digits(raw)
             phone = ""
             if not job:
-                phone, _err = validate_phone(raw)
-                if not phone and len(dg) >= 5:                      # not a US number, but a number all the same: any length
-                    phone = dg
+                phone, _err = validate_phone(raw)                   # no length rule: whatever digits were typed are looked up
             if not (job or phone):
-                problems.append(f"{raw}：不是手机号或工号（至少 5 位数字）")
+                problems.append(f"{raw}：没有识别到号码")
                 continue
             tag = raw.upper() if job else phone
             try:

@@ -269,9 +269,22 @@ def digits(s: str) -> str:
 
 
 def same_phone(a: str, b: str) -> bool:
-    """Compare ignoring country code / formatting (last 10 digits)."""
+    """The record's number is the one asked for. Formatting is ignored; digits must be equal. The one tolerance is a country
+    code: when one side is a plain 10-digit number, the other may carry a prefix in front of it (+1 …). Numbers of any other
+    length (labour workers' hand-typed accounts) are compared whole, never by their last 10 digits."""
     da, db = digits(a), digits(b)
-    return bool(da and db) and da[-10:] == db[-10:]
+    if not (da and db):
+        return False
+    if da == db:
+        return True
+    if len(da) == 10 or len(db) == 10:
+        return da[-10:] == db[-10:]
+    return False
+
+
+def _us_variants(phone: str) -> list[str]:
+    """The number as typed first; a "1" + 10 digits is also tried without the 1 (the way DMS stores US numbers)."""
+    return [phone] + ([phone[1:]] if len(phone) == 11 and phone[0] == "1" else [])
 
 
 def build_phone_change_payload(detail: dict, phone: str, captcha: str) -> dict:
@@ -404,10 +417,14 @@ class DmsClient:
                      user_id=int(r.get("userId") or 0), mold=str(r.get("userMold", "")))
 
     def search_external_by_phone(self, phone: str) -> list[Staff]:
-        body = self._call("POST", "/bas-baseapi/pc/user-info/externalStaffUserPage/desensitize",
-                          json={"exactUserName": "", "phoneNumber": phone, "userType": "01",
-                                "pageNum": 1, "pageSize": 10})
-        return [self._staff(r, EXTERNAL) for r in (body.get("data") or {}).get("records") or []]
+        for variant in _us_variants(phone):
+            body = self._call("POST", "/bas-baseapi/pc/user-info/externalStaffUserPage/desensitize",
+                              json={"exactUserName": "", "phoneNumber": variant, "userType": "01",
+                                    "pageNum": 1, "pageSize": 10})
+            found = [self._staff(r, EXTERNAL) for r in (body.get("data") or {}).get("records") or []]
+            if found:
+                return found
+        return []
 
     def search_external_by_name(self, name: str) -> list[Staff]:
         """External staff by full name (the 姓名 box of 外部员工管理: `exactUserName`). The caller must still check each hit's
@@ -441,7 +458,11 @@ class DmsClient:
         return [self._staff(r, INTERNAL) for r in (body.get("data") or {}).get("records") or []]
 
     def search_internal_by_phone(self, phone: str) -> list[Staff]:
-        return self._search_internal(phoneNumber=phone)
+        for variant in _us_variants(phone):
+            found = self._search_internal(phoneNumber=variant)
+            if found:
+                return found
+        return []
 
     def search_internal_by_job_number(self, job: str) -> list[Staff]:
         """内部员工管理 → 员工工号 box (the jobNumber filter; userNo is a fuzzy different field). Exact matches only."""

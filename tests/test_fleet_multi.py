@@ -120,7 +120,7 @@ def test_an_ambiguous_or_unknown_part_stops_the_whole_command(tmp_path):
     assert out.kind == NOTFOUND and "pilot" in out.text
     out, _ = s.prepare_multi(P, ("NOPE-XYZ",), (("add", ("Driver",)), ("remove", ("DSP", "Driver", "Lead"))), CTX)
     assert out.kind == NOTFOUND and "组织/车队" in out.text
-    out, _ = s.prepare_multi("123", ("LDJ-M88",), (("add", ("Driver",)), ("remove", ("Driver", "Sorter"))), CTX)
+    out, _ = s.prepare_multi("abc", ("LDJ-M88",), (("add", ("Driver",)), ("remove", ("Driver", "Sorter"))), CTX)
     assert out.kind == INVALID
     assert s.prepare_multi(P, (), (), CTX)[0].kind == INVALID
     assert fake.updates == []

@@ -8,12 +8,16 @@ from tests.helpers import DETAIL
 
 
 def test_validate_phone():
+    # no length rule: the number is whatever digits were typed, kept exactly as written
     assert validate_phone("7725550001") == ("7725550001", "")
-    assert validate_phone("17725550001") == ("7725550001", "")
-    assert validate_phone("772555001")[0] is None and "9 位" in validate_phone("772555001")[1]
-    assert validate_phone("77255500011")[0] is None
-    assert validate_phone("1121202600") == ("1121202600", "")   # length-only check
+    assert validate_phone("17725550001") == ("17725550001", "")          # not rewritten (a hand-typed account may start with 1)
+    assert validate_phone("772555001") == ("772555001", "")              # 9 digits
+    assert validate_phone("77255500011") == ("77255500011", "")          # 11 digits
+    assert validate_phone("20250000001") == ("20250000001", "")          # a labour worker's hand-typed account
+    assert validate_phone("123456789012345678") == ("123456789012345678", "")
     assert validate_phone("0725550001") == ("0725550001", "")
+    assert validate_phone("(772) 555-0001") == ("7725550001", "")        # formatting is stripped, digits are not touched
+    assert validate_phone("") [0] is None and validate_phone("abc")[0] is None and "手机号" in validate_phone("abc")[1]
 
 
 def test_update_payload_matches_frontend_shape():

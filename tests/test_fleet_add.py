@@ -177,7 +177,8 @@ def test_not_found_cases_and_inactive(tmp_path):
     assert out.kind == NOTFOUND and "Driver" in out.text                                         # lists assignable posts
     assert s.prepare("7725550001", ("LDJ-M88",), CTX)[0].kind == INVALID                          # no post given
     assert s.prepare("7725550001", ("LDJ-M88", "LDJ-LGT"), CTX)[0].kind == INVALID                # two organisations
-    assert s.prepare("123", ("LDJ-M88", "Driver"), CTX)[0].kind == INVALID                        # bad phone
+    assert s.prepare("abc", ("LDJ-M88", "Driver"), CTX)[0].kind == INVALID                        # no digits at all
+    assert s.prepare("123", ("LDJ-M88", "Driver"), CTX)[0].kind == NOTFOUND                       # any digits are searched, as typed
     assert svc(tmp_path, FakeFleetDms(status="1"))[0].prepare("7725550001", ("LDJ-M88", "Driver"), CTX)[0].kind == INVALID
     assert s.prepare("7725550001", (), CTX)[0].kind == INVALID
 

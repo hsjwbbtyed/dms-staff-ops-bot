@@ -67,7 +67,7 @@ class CreateExternalService:
             return Outcome(INVALID, f"姓名要填 1 到 {MAX_NAME} 个字，且不能含特殊符号。"), None
         p, err = validate_phone(re.sub(r"\D", "", phone))
         if not p:
-            return Outcome(INVALID, err or "手机号不对，请填 10 位号码。"), None
+            return Outcome(INVALID, err or "没有识别到手机号，请把号码发完整。"), None
         email = email.strip()
         if not self._email_ok(email):
             self.audit.log(event="email_invalid", email=email, **base)

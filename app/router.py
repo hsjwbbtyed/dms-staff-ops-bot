@@ -6,7 +6,7 @@ import dataclasses
 from dataclasses import dataclass
 
 from .core.dms import ACTIVE, EXTERNAL, INTERNAL, LEFT
-from .core.security import extract_phone_digits, strip_mentions
+from .core.security import MIN_PHONE_DIGITS, extract_phone_digits, strip_mentions
 
 HELP_CMD = "help"
 RECALL_MSG = "recall_msg"          # delete messages the BOT sent (not 撤回 = undo a DMS change)
@@ -68,7 +68,7 @@ _ACT_VERB = re.compile(r"改|变更|变成|设为|设置|置为|调成|调为|�
 _QUESTION = re.compile(r"吗|么|是不是|是否|有没有|还在|还是|现在是|什么状态|[?？]|\b(?:is|are|does|did|still|status)\b", re.I)
 _QUERY_WORD = re.compile(r"查询|查看|查一下|查找|查查|搜索|检索|看看|看下|(?<![\u4e00-\u9fff])[查搜](?![\u4e00-\u9fff])"
                          r"|(?<![a-z])(?:query|select|search|find|lookup)(?![a-z])", re.I)   # "query779-703-4353": a digit may touch it
-# "772 555 0001", "(772) 555-0001", "+1 772-555-0001" -> "7725550001" (11 digits with a leading 1 lose it, as in validate_phone)
+# "772 555 0001", "(772) 555-0001", "+1 772-555-0001" -> "7725550001" (a formatted US number loses its +1 / 1; a plain run of digits is never changed)
 # the separators after a country code are only consumed when there really is a "1" / "+1" (never the space before the number)
 _SPACED_PHONE = re.compile(r"(?<![\d*])(?:\+?1[\s\-.]*)?\(?(\d{3})\)?[\s\-.]*(\d{3})[\s\-.]*(\d{4})(?!\d)")
 _MENU_WORD = re.compile(r"^\W*(?:菜单|功能菜单|功能|功能列表|有哪些功能|有什么功能|能做什么|你能做什么|能干什么|menu|m|features?|what can you do)\W*$", re.I)
@@ -148,33 +148,30 @@ def _pull_job(ws: list, phones: tuple) -> tuple[str, list]:
     return jobs[0], [w for w in ws if not _job_word(w)]
 
 
+def _dedupe(numbers) -> tuple:
+    """In written order, without repeats. "1" + 10 digits next to the same 10 digits is one number written twice."""
+    seen = list(dict.fromkeys(numbers))
+    return tuple(x for x in seen if not (len(x) == 11 and x[0] == "1" and x[1:] in seen))
+
+
 def _phone_word(w: str) -> str | None:
-    """A whitespace-separated word that is a phone number (10 digits, or 11 with a leading 1 which is dropped): its digits."""
+    """A whitespace-separated word that is a phone / account number: its digits, exactly as typed. Any length from
+    MIN_PHONE_DIGITS up (labour workers' hand-typed accounts run past 10 digits); nothing is rewritten, so a leading 1
+    stays (the search retries without it, see DmsClient.search_*_by_phone)."""
     w = _unwrap(w)
-    if not re.fullmatch(r"\+?[\d\-().]{10,16}", w):
+    if not re.fullmatch(r"\+?[\d\-().]{%d,}" % MIN_PHONE_DIGITS, w):
         return None
     d = re.sub(r"\D", "", w)
-    if len(d) == 11 and d[0] == "1":              # US country code, same rule as validate_phone
-        d = d[1:]
-    return d if len(d) == 10 else None
-
-
-def _long_number_word(w: str) -> str | None:
-    """A number of any length from 7 digits (people make up test numbers like 20250000001): its digits, as typed."""
-    w = _unwrap(w)
-    if not re.fullmatch(r"\+?[\d\-().]{7,24}", w):
-        return None
-    d = re.sub(r"\D", "", w)
-    return d if 7 <= len(d) <= 15 else None
+    return d if len(d) >= MIN_PHONE_DIGITS else None
 
 
 def _any_number_word(w: str) -> str | None:
-    """加权限 only: whatever number a person typed, 5-20 digits (phones of labour workers come in every length)."""
+    """加权限 only: whatever number a person typed, 5 digits or more, no upper limit (phones of labour workers come in every length)."""
     w = _unwrap(w)
-    if not re.fullmatch(r"\+?[\d\-().]{5,28}", w):
+    if not re.fullmatch(r"\+?[\d\-().]{5,}", w):
         return None
     d = re.sub(r"\D", "", w)
-    return d if 5 <= len(d) <= 20 else None
+    return d if len(d) >= 5 else None
 
 
 @dataclass(frozen=True)
@@ -305,9 +302,9 @@ def help_text(enabled=None, private: bool = False) -> str:
     keys = [k for k in HELP_LINES if (enabled is None or k in enabled) and (private or k not in ("grant", "grant_rm"))]
     lines = [HELP_LINES[k] for k in keys]
     en = [HELP_EN[k] for k in keys if k in HELP_EN]
-    return "\n".join(["用法（@我 + 指令，中英文都行，手机号写完整 10 位）：", *lines,
+    return "\n".join(["用法（@我 + 指令，中英文都行，手机号 / 账号号码按实际写，不限位数）：", *lines,
                       "· 功能列表：发「功能」/ menu / /m 弹出按钮卡片，点哪个功能就告诉你怎么发\n· 帮助：帮助 / help / /help / /h / ? / 用法", "\n后面加 dry / 试运行 只预览，不修改。",
-                      "\n—— English ——", "Usage (@ me + a command; Chinese or English both work; write the full 10-digit phone):", *en,
+                      "\n—— English ——", "Usage (@ me + a command; Chinese or English both work; write the phone / account number as it is, any length):", *en,
                       "· Menu: type menu / /m to get a card with buttons and forms\n· Help: help / /h / ?", "\nAdd \"dry\" at the end to preview only; nothing is changed."])
 
 
@@ -369,7 +366,7 @@ def _compound(t: str, dry: bool) -> "Route":
         return tuple(_trim_suffix(w) for w in words if not _phone_word(w) and not (job and _job_word(w)) and not _is_filler(w)
                      and w.lower() not in _LINK_WORDS)
 
-    phones = tuple(dict.fromkeys(d for w in toks(text) if (d := _phone_word(w))))
+    phones = _dedupe(d for w in toks(text) if (d := _phone_word(w)))
     job, _rest = _pull_job(toks(text), phones)
     found = sorted((m.start(), m.end(), kind) for kind, rx in (("add", _ADD_WORD), ("remove", _REMOVE_WORD),
                                                                 ("replace", _REPLACE_WORD)) for m in rx.finditer(text))
@@ -412,7 +409,7 @@ _JOB_TOKEN = re.compile(r"(?<![A-Za-z0-9])(gl\d{4,9}|\d{6})(?!\d)", re.I)
 
 def _job_in(t: str) -> str:
     """An employee number in the text: a whitespace-separated word first, else one glued to Chinese words ("查700509",
-    "谁GL700509"). Never a piece of a longer run of digits or letters, so a 10-digit phone is not cut up."""
+    "谁GL700509"). Never a piece of a longer run of digits or letters, so a long phone number is not cut up."""
     w = next((w for w in re.split(r"[\s,，、;；]+", t) if re.fullmatch(r"gl\d{4,9}|\d{6}", w, re.I)), "")
     if w:
         return w.upper()
@@ -424,13 +421,13 @@ MAX_QUERY_TARGETS = 10
 
 
 def _line_target(line: str) -> tuple[str | None, str] | None:
-    """One line of a multi-query: a phone number (any length >= 6), or a 6-digit / GL employee number. None = no number."""
+    """One line of a multi-query: a phone number (any length), or a 6-digit / GL employee number. None = no number."""
     line = _squash(line)
     phone = extract_phone_digits(line)
     if phone is None:
         return None
     job = ""
-    if len(re.sub(r"\D", "", phone)) not in (10, 11):
+    if len(re.sub(r"\D", "", phone)) < MIN_PHONE_DIGITS:
         job = _job_in(line)
     return phone, job
 
@@ -494,7 +491,7 @@ def route_raw(text: str) -> Route | None:
         dry_ = "试运行" in t or bool(re.search(r"\bdry\b", t, re.I))
         ws = re.sub(r"试运行|\bdry\b", " ", t[:em.start()] + " " + t[em.end():], flags=re.I)
         ws = re.sub(r"[,，、;；]", " ", ws).split()
-        phones = tuple(dict.fromkeys(d for w in ws if (d := _phone_word(w))))
+        phones = _dedupe(d for w in ws if (d := _phone_word(w)))
         job = next((_unwrap(w).upper() for w in ws if re.fullmatch(r"[A-Za-z]{2}\d{4,9}", _unwrap(w))), "")
         rest = tuple(w for w in ws if not _phone_word(w) and not re.fullmatch(r"[A-Za-z]{2}\d{4,9}", _unwrap(w)) and not _is_filler(w))
         return Route(CREATE_EMP, phones[0] if phones else None, dry=dry_, phones=phones, job=job, words=rest)
@@ -516,7 +513,7 @@ def route_raw(text: str) -> Route | None:
             _ADD_WORD.search(t) or _REMOVE_WORD.search(t) or _REPLACE_WORD.search(t) or _SWAP_WORD.search(t)
             or _CREATE_WORD.search(t) or _CREATE_EXT_WORD.search(t) or _GRANT_WORD.search(t)):
         ws = re.sub(r"[,，、;；?？]", " ", t).split()               # "what DSP do 7622379191 belong to ?" / "7622379191 属于哪个DSP"
-        phones = tuple(dict.fromkeys(d for w in ws if (d := _phone_word(w))))
+        phones = _dedupe(d for w in ws if (d := _phone_word(w)))
         job, _rest = _pull_job(ws, phones)
         if not phones and not job and (glued := extract_phone_digits(t)):          # "7622379191属于哪个DSP": the number is glued to the words
             phones = (glued,)
@@ -539,14 +536,14 @@ def route_raw(text: str) -> Route | None:
             ph = [d for w in words if (d := _phone_word(w))]
             jobs = [] if ph else list(dict.fromkeys(j for w in words if (j := _job_word(w))))   # a phone wins over an employee number
             # more than one employee number is carried in `phones` too, so the bot's "one number at a time" check refuses it
-            many = tuple(dict.fromkeys(ph)) if ph else (tuple(jobs) if len(jobs) > 1 else ())
+            many = _dedupe(ph) if ph else (tuple(jobs) if len(jobs) > 1 else ())
             return Route(MULTI, ph[0] if ph else None, status=to, phones=many, job=jobs[0] if len(jobs) == 1 else "",
                          dry="试运行" in t or bool(re.search(r"\bdry\b", t, re.I)))
     if _GRANT_RM_WORD.search(t):            # "减权限 <号码…> <菜单名>" / "remove menu …": before 撤销…, which would be the DMS undo
         words = re.sub(r"试运行|\bdry\b", " ", _GRANT_RM_WORD.sub(" ", t, count=1), flags=re.I)
         words = re.sub(r"[,，、;；]", " ", words).split()
         who = lambda w: _phone_word(w) or _job_word(w) or _any_number_word(w)   # noqa: E731
-        phones = tuple(dict.fromkeys(d for w in words if (d := who(w))))
+        phones = _dedupe(d for w in words if (d := who(w)))
         plain = tuple(w for w in words if not who(w) and w not in _FILLER)
         return Route(GRANT, None, dry="试运行" in t or bool(re.search(r"\bdry\b", t, re.I)), rest=" ".join(plain), phones=phones, words=plain, remove=True)
     u = _UNDO_WORD.match(t)
@@ -560,7 +557,7 @@ def route_raw(text: str) -> Route | None:
     if df:                                        # "driver置顶 7725550001 LDJ-M88"
         ws = re.sub(r"试运行|\bdry\b", " ", t[:df.start()] + " " + t[df.end():], flags=re.I)
         ws = re.sub(r"[,，、;；]", " ", ws).split()
-        phones = tuple(dict.fromkeys(d for w in ws if (d := _phone_word(w))))
+        phones = _dedupe(d for w in ws if (d := _phone_word(w)))
         job, ws = _pull_job(ws, phones)
         return Route(DRIVER_FIRST, phones[0] if phones else None, dry=dry, phones=phones, job=job,
                      words=tuple(_trim_suffix(w) for w in ws if not _phone_word(w) and not _is_filler(w)
@@ -571,7 +568,7 @@ def route_raw(text: str) -> Route | None:
     if sw and not _CREATE_WORD.search(t):         # "换车队 <手机号> LDJ-M88": the new 车队; the old one is looked up
         ws = re.sub(r"试运行|\bdry\b", " ", t[:sw.start()] + " " + t[sw.end():], flags=re.I)
         ws = re.sub(r"[,，、;；]", " ", ws).split()
-        phones = tuple(dict.fromkeys(d for w in ws if (d := _phone_word(w))))
+        phones = _dedupe(d for w in ws if (d := _phone_word(w)))
         job, ws = _pull_job(ws, phones)
         return Route(FLEET_SWAP, phones[0] if phones else None, dry=dry, phones=phones, job=job,
                      words=tuple(_trim_suffix(w) for w in ws if not _phone_word(w) and not _is_filler(w)
@@ -582,7 +579,7 @@ def route_raw(text: str) -> Route | None:
     if c:                                     # "创建 TAL-AMG Station Sorter NE Team 7725550001 a@gmail.com", any order
         ws = re.sub(r"试运行|\bdry\b", " ", t[:c.start()] + " " + t[c.end():], flags=re.I)
         ws = re.sub(r"[,，、;；]", " ", ws).split()
-        phones = tuple(dict.fromkeys(d for w in ws if (d := _phone_word(w))))
+        phones = _dedupe(d for w in ws if (d := _phone_word(w)))
         return Route(CREATE, phones[0] if phones else None, dry=dry, phones=phones, email=email,
                      words=tuple(w for w in ws if not _phone_word(w) and w not in _FILLER and w.casefold() not in _CREATE_FILLER))
     g = _GRANT_WORD.search(t)
@@ -590,7 +587,7 @@ def route_raw(text: str) -> Route | None:
         words = re.sub(r"试运行|\bdry\b", " ", t[:g.start()] + " " + t[g.end():], flags=re.I).split()
         words = [w for w in re.sub(r"[,，、;；]", " ", " ".join(words)).split()]
         who = lambda w: _phone_word(w) or _job_word(w) or _any_number_word(w)   # noqa: E731  (phone / employee number / any other number)
-        phones = tuple(dict.fromkeys(d for w in words if (d := who(w))))
+        phones = _dedupe(d for w in words if (d := who(w)))
         plain = tuple(w for w in words if not who(w))      # site / system / menu words, any order (the service sorts them out)
         if phones:                                # "加权限 站点PDA 站点签入 7725550001 7725550002"
             return Route(GRANT, None, dry=dry, rest=" ".join(plain), phones=phones, words=plain,
@@ -613,7 +610,7 @@ def route_raw(text: str) -> Route | None:
     if rm:                                        # "移出 <手机号> LDJ-M88 [driver]", any order
         ws = re.sub(r"试运行|\bdry\b", " ", t[:rm.start()] + " " + t[rm.end():], flags=re.I)
         ws = re.sub(r"[,，、;；]", " ", ws).split()
-        phones = tuple(dict.fromkeys(d for w in ws if (d := _phone_word(w))))
+        phones = _dedupe(d for w in ws if (d := _phone_word(w)))
         job, ws = _pull_job(ws, phones)
         return Route(FLEET_REMOVE, phones[0] if phones else None, dry=dry, phones=phones, job=job,
                      words=tuple(_trim_suffix(w) for w in ws if not _phone_word(w) and not _is_filler(w)))
@@ -621,7 +618,7 @@ def route_raw(text: str) -> Route | None:
     if a:                                         # "添加 <手机号> LDJ-M88 Driver", any order
         ws = re.sub(r"试运行|\bdry\b", " ", t[:a.start()] + " " + t[a.end():], flags=re.I)
         ws = re.sub(r"[,，、;；]", " ", ws).split()
-        phones = tuple(dict.fromkeys(d for w in ws if (d := _phone_word(w))))
+        phones = _dedupe(d for w in ws if (d := _phone_word(w)))
         job, ws = _pull_job(ws, phones)
         return Route(FLEET, phones[0] if phones else None, dry=dry, phones=phones, job=job,
                      words=tuple(_trim_suffix(w) for w in ws if not _phone_word(w) and not _is_filler(w)))
@@ -659,7 +656,7 @@ def route_raw(text: str) -> Route | None:
                       if w.casefold() not in ("is", "there", "a", "the", "check"))
         if words:
             return Route(QUERY_ORG, None, words=words)
-    if reset and not (left or active) and not email and (phone is None or len(re.sub(r"\D", "", phone)) not in (10, 11)):
+    if reset and not (left or active) and not email and (phone is None or len(re.sub(r"\D", "", phone)) < MIN_PHONE_DIGITS):
         job = next((w for w in re.split(r"[\s,，、;；]+", t) if re.fullmatch(r"(?:gl\d{4,9}|\d{6,9})", w, re.I)), "")
         if job:                                                      # "reset 512951" / "重置 工号 GL700509"
             return Route(RESET, None, dry=dry, kind_hint=INTERNAL, job=job.upper())
@@ -671,11 +668,11 @@ def route_raw(text: str) -> Route | None:
         return Route(QUERY, phone)                  # "他现在是在职吗" / "is he still active?" asks, it does not change anything
     if not reset and left != active:
         toks = [w for w in re.split(r"[\s,，、;；]+", strip_mentions(text)) if w]
-        many = tuple(dict.fromkeys(x for w in toks if (x := _phone_word(w) or _job_word(w))))
+        many = _dedupe(x for w in toks if (x := _phone_word(w) or _job_word(w)))
         if len(many) > 1:                           # "开除 7725550001, 7725550002" / one per line: several people, one card
             return Route(STATUS, many[0], status=LEFT if left else ACTIVE, dry=dry, targets=tuple((None, x) for x in many))
         job = ""
-        if phone is None or len(re.sub(r"\D", "", phone)) not in (10, 11):    # "离职 502423": a driver's employee number (员工ID) instead of the phone
+        if phone is None or len(re.sub(r"\D", "", phone)) < MIN_PHONE_DIGITS:    # "离职 502423": a driver's employee number (员工ID) instead of the phone
             job, _rest = _pull_job(re.split(r"[\s,，、;；]+", t), ())
             if job:
                 phone = None
@@ -687,7 +684,7 @@ def route_raw(text: str) -> Route | None:
         if len(many) > 1:                                            # "查\n<号码>\n<号码>": one lookup per line
             return Route(QUERY, many[0][0], job=many[0][1], targets=many)
         job = ""
-        if phone is None or len(re.sub(r"\D", "", phone)) not in (10, 11):
+        if phone is None or len(re.sub(r"\D", "", phone)) < MIN_PHONE_DIGITS:
             job = _job_in(t)
         if phone is None and not job and not email:
             code = re.search(r"(?<![\w-])[A-Za-z]{2,5}-[A-Za-z0-9]{2,}(?![\w-])", t)
@@ -698,7 +695,7 @@ def route_raw(text: str) -> Route | None:
             _WHO_WORD.search(t) or (not re.search(r"[\r\n]", text) and len(t.split()) == 1
                                     and re.fullmatch(r"[+\-().,，]*\d[\d+\-().]{5,}", t.strip()))):
         job = ""                                   # asking about a number ("这个是谁", "who is …") or sending just a number
-        if phone is None or len(re.sub(r"\D", "", phone)) not in (10, 11):
+        if phone is None or len(re.sub(r"\D", "", phone)) < MIN_PHONE_DIGITS:
             job = _job_in(t)
         if phone or job:
             return Route(QUERY, phone, job=job)

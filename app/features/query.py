@@ -13,7 +13,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from ..core.audit import Audit
-from ..core.dms import STATUS_NAME, DmsAuthError, DmsClient, DmsError, Staff, digits
+from ..core.dms import STATUS_NAME, DmsAuthError, DmsClient, DmsError, Staff, digits, same_phone
 from ..core.outcome import DONE, ESCALATE, INVALID, NOTFOUND, TOKEN_HELP, Ctx, Outcome
 from ..core.security import mask_phone
 from .fleet_add import KIND, FleetService
@@ -126,10 +126,8 @@ class QueryService:
 
     @staticmethod
     def _same(found: str, asked: str) -> bool:
-        """The record's number is the one asked for: all digits equal, or (both 10+ digits) the same last 10, which
-        covers a leading country code."""
-        a, b = digits(found), digits(asked)
-        return bool(a and b) and (a == b or (len(a) >= 10 and len(b) >= 10 and a[-10:] == b[-10:]))
+        """The record's number is the one asked for (same rule as everywhere else: dms.same_phone)."""
+        return same_phone(found, asked)
 
     @staticmethod
     def _variants(phone: str) -> list[str]:

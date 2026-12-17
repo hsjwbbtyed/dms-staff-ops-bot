@@ -20,8 +20,8 @@ def test_start_sends_captcha_and_stores_pending(tmp_path):
 
 
 def test_start_rejections(tmp_path):
-    assert make(tmp_path, FakeDms()).start("77255", "3015237486", CTX)[0].kind == INVALID
-    assert make(tmp_path, FakeDms()).start("7725550001", "77255", CTX)[0].kind == INVALID
+    assert make(tmp_path, FakeDms()).start("abc", "3015237486", CTX)[0].kind == INVALID        # no digits at all
+    assert make(tmp_path, FakeDms()).start("7725550001", "", CTX)[0].kind == INVALID
     assert make(tmp_path, FakeDms()).start("7725550001", "7725550001", CTX)[0].kind == INVALID
     assert make(tmp_path, FakeDms(records=0)).start("7725550001", "3015237486", CTX)[0].kind == NOTFOUND
     assert make(tmp_path, FakeDms(records=2)).start("7725550001", "3015237486", CTX)[0].kind == ESCALATE

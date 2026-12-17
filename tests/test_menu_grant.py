@@ -289,7 +289,7 @@ def test_phone_mode_classifies_every_number(tmp_path):
     assert [w.mold for w in plan.single] == ["0", "1"]
     text = " | ".join(plan.problems)
     for needle in ("7725550003：已离职", "7725550004：详情里的手机号与查询不一致", "7725550005：匹配到 2 个员工",
-                   "7725550009：内部员工里查不到", "123：不是手机号或工号"):
+                   "7725550009：内部员工里查不到", "123：内部员工里查不到"):
         assert needle in text, needle
 
 
@@ -531,7 +531,7 @@ def test_numbers_of_any_length_are_read_and_looked_up_by_phone_then_employee_num
     assert out.kind == CONFIRM
     assert [w.user_id_str for w in plan.single] == ["P8", "P9"]
     assert any("5559999999" in p and "手机号、员工工号都试过" in p for p in plan.problems)
-    assert any(p.startswith("12：") and "至少 5 位" in p for p in plan.problems)
+    assert any(p.startswith("12：") and "查不到" in p for p in plan.problems)          # too short to be a phone: still looked up as typed
     assert fake.binds == []
 
 
@@ -839,3 +839,19 @@ def test_nothing_changed_is_not_reported_as_removed_zero(tmp_path):
     out = lark.sent[-1][1]
     text = str(out)
     assert "已移除 0 人" not in text and "本来就没有 1 人" in text and "没有需要移除的" in out["header"]["title"]["content"]
+
+
+def test_a_hand_typed_account_of_any_length_gets_the_menu_permission_card_not_a_digit_count_error(tmp_path):
+    """群里有人要给 20250000001 开上下架权限：以前回「是 11 位，应为 10 位」，现在按写的号码检索。"""
+    fake = FakeMenuDms()
+    fake.people += [{"idstr": "L1", "no": "9001", "phone": "20250000001", "groups": "IFP01", "status": "0", "mold": "1"},
+                    {"idstr": "L2", "no": "9002", "phone": "202500000011234", "groups": "IFP01", "status": "0", "mold": "1"}]
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 加权限 20250000001 202500000011234 站点PDA 站点签入")
+    (_t, card), = lark.sent
+    text = card["elements"][0]["text"]["content"]
+    assert "位，应为" not in text and "不是手机号" not in text
+    assert "9001" in text and "9002" in text and fake.binds == []              # both found; nothing written before the click
+    value = card["elements"][1]["actions"][0]["value"]
+    b._do_grant("oc_1", "card1", "ou_1", value)
+    assert sorted(x["userIdStr"] for x in fake.binds) == ["L1", "L2"]
