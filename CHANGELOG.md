@@ -10,6 +10,11 @@ cd ~/dms-staff-ops-bot && git pull origin merge-staff-ops && sudo systemctl rest
 > 只记录「用户能看到 / 运维要知道」的变化。使用说明见 `README.md` 和 `docs/`；配置项见 `docs/CONFIG.md`。
 > 不要在这里写任何密钥、手机号、邮箱。
 
+## 2026-12-17
+
+### 新功能
+- **学习中心（`apps/learning-center/`，前后端分离的独立网站，和机器人无关）**（2026-12-17）：DSP 线上培训用。学员页面：知识库（分类 tab、标签、待学习/学习中/已完成筛选、仅必学、搜索、整体/必学进度）、课程详情（视频 HLS 分片播放、PDF 逐页阅读、外部链接）、学习记录（可重新学习）、中英西三语切换。学习状态按视频真实播放覆盖率（≥90%）、PDF 看过的页数自动判定，外部链接由学员点「我已学完」。下载只在后台留痕。入口：`apps/learning-center/run.sh` → `http://127.0.0.1:8001`。权限：**没有登录和管理员鉴权**（开发期用 X-User 头），上线前要接 DSP 登录。新增环境变量（仅学习中心）：`LC_DB`、`LC_STORAGE`、`LC_MEDIA_DIR`、`LC_S3_BUCKET`、`LC_S3_REGION`、`LC_S3_PREFIX`、`LC_SIGN_TTL_S`、`LC_CORS_ORIGINS`、`LC_FRONTEND_DIST`、`LC_VIDEO_DONE_RATIO`、`LC_SEED_DEMO`。状态：后端单测 15 条通过，浏览器端到端跑通；S3 模式只用模拟 S3 测过，未连真实桶；管理员页面未做。
+
 ## 2026-12-12
 
 ### 修复
