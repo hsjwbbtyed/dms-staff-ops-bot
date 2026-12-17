@@ -1,0 +1,6 @@
+fastapi>=0.110
+uvicorn[standard]>=0.29
+boto3>=1.34        # 仅 LC_STORAGE=s3 时需要
+reportlab>=4.0     # 仅生成演示 PDF 时需要
+pytest>=8
+httpx>=0.27

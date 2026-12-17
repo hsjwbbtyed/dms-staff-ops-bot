@@ -3,3 +3,15 @@ audit.db
 __pycache__/
 .pytest_cache/
 *.har
+.env.*
+!.env.example
+.venv/
+*.db*
+*.sqlite*
+*.egg-info/
+build/
+.DS_Store
+*.pyc
+*.mp4
+*.pem
+*.key

@@ -4,9 +4,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 
-
-def _csv(name: str) -> list[str]:
-    return [x.strip() for x in os.getenv(name, "").split(",") if x.strip()]
+from dms_config import csv_env
 
 
 @dataclass(frozen=True)
@@ -46,9 +44,9 @@ class Config:
             dms_token=os.getenv("DMS_TOKEN", ""),
             dms_username=os.getenv("DMS_USERNAME", ""),
             dms_password=os.getenv("DMS_PASSWORD", ""),
-            allowed_chat_ids=_csv("ALLOWED_CHAT_IDS"),
-            allowed_open_ids=_csv("ALLOWED_OPEN_IDS"),
-            allowed_email_domains=[d.lower() for d in _csv("ALLOWED_EMAIL_DOMAINS")],
+            allowed_chat_ids=csv_env("ALLOWED_CHAT_IDS"),
+            allowed_open_ids=csv_env("ALLOWED_OPEN_IDS"),
+            allowed_email_domains=[d.lower() for d in csv_env("ALLOWED_EMAIL_DOMAINS")],
             rate_limit_count=int(os.getenv("RATE_LIMIT_COUNT", "5")),
             rate_limit_window_s=int(os.getenv("RATE_LIMIT_WINDOW_S", "3600")),
             audit_db_path=os.getenv("AUDIT_DB_PATH", "audit.db"),
