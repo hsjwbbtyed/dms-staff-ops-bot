@@ -6,15 +6,36 @@ import json
 
 from .db import DB
 
+# 培训体系草案：大类 → 子类（来自 2026-12-17 讨论的模块，命名和归属后续可在后台调整）
+# (code, 上级code, 中文, 英文, 西语)
 CATEGORIES = [
-    ("onboarding", "新手入门", "Getting started", "Primeros pasos"),
-    ("manual", "操作手册", "Manuals", "Manuales"),
-    ("delivery", "配送秘籍", "Delivery tips", "Consejos de entrega"),
-    ("focus", "近期重点", "Current focus", "Prioridades actuales"),
-    ("rules", "平台规则", "Platform rules", "Reglas de la plataforma"),
-    ("legal", "法律法规", "Laws & regulations", "Leyes y normativas"),
-    ("rewards", "权益奖励", "Rewards", "Recompensas"),
+    ("policy", None, "公司政策", "Company policy", "Políticas de la empresa"),
+    ("policy-rules", "policy", "管理办法", "Management rules", "Normas de gestión"),
+    ("policy-legal", "policy", "法律合规", "Legal & compliance", "Cumplimiento legal"),
+    ("policy-insurance", "policy", "保险", "Insurance", "Seguros"),
+    ("dsp", None, "DSP 入驻与系统", "DSP onboarding & system", "Alta de DSP y sistema"),
+    ("dsp-onboarding", "dsp", "DSP 入驻", "DSP onboarding", "Alta de DSP"),
+    ("dsp-system", "dsp", "DSP 系统使用指南", "DSP system guide", "Guía del sistema DSP"),
+    ("dsp-drivers", "dsp", "司机引入", "Driver recruitment", "Incorporación de conductores"),
+    ("ops", None, "作业标准", "Delivery standards", "Estándares de entrega"),
+    ("ops-pod", "ops", "POD 拍摄标准", "POD photo standard", "Estándar de foto POD"),
+    ("ops-sla", "ops", "配送时效与考核", "SLA & assessment", "Plazos y evaluación"),
+    ("ops-tips", "ops", "配送技巧", "Delivery tips", "Consejos de entrega"),
+    ("ops-app", "ops", "司机端 App", "Driver app", "App del conductor"),
+    ("rewards", None, "激励与星级", "Rewards & ratings", "Incentivos y calificación"),
+    ("rewards-points", "rewards", "积分星级", "Points & ratings", "Puntos y calificación"),
+    ("rewards-campaign", "rewards", "活动激励", "Incentive campaigns", "Campañas de incentivos"),
 ]
+# 课程 → (子类, 受众)。受众：dsp = 车队管理者，driver = 司机，all = 都要学
+PLACEMENT = {
+    "dsp-signup": ("dsp-onboarding", "dsp"), "driver-onboarding-sop": ("dsp-drivers", "all"),
+    "app-manual-dsp": ("dsp-system", "dsp"), "app-manual-driver": ("ops-app", "driver"),
+    "route-optimization": ("ops-tips", "driver"), "peak-strategy": ("ops-tips", "dsp"),
+    "pod-four-steps": ("ops-pod", "all"), "sla-kpi": ("ops-sla", "dsp"),
+    "1099-compliance": ("policy-legal", "dsp"), "driver-rating-payout": ("rewards-points", "all"),
+    "platform-terms": ("policy-rules", "all"), "peak-staffing": ("dsp-drivers", "dsp"),
+    "vehicle-insurance": ("policy-insurance", "all"), "data-cockpit-tour": ("dsp-system", "dsp"),
+}
 TAGS = [("account", "开户", "Account", "Cuenta"), ("onboard", "入职", "Onboarding", "Incorporación"),
         ("ops", "操作", "Operations", "Operaciones"), ("efficiency", "效率", "Efficiency", "Eficiencia"),
         ("pod", "POD", "POD", "POD"), ("compliance", "合规", "Compliance", "Cumplimiento"),
@@ -74,15 +95,19 @@ def seed_if_empty(db: DB, user: str = "demo-dsp") -> bool:
     if db.one("SELECT 1 FROM courses"):
         return False
     j = lambda zh, en, es: json.dumps({"zh": zh, "en": en, "es": es}, ensure_ascii=False)
-    for i, (code, zh, en, es) in enumerate(CATEGORIES):
-        db.x("INSERT INTO categories(code,name_json,sort) VALUES(?,?,?)", (code, j(zh, en, es), i))
+    for i, (code, parent, zh, en, es) in enumerate(CATEGORIES):
+        pid = db.one("SELECT id FROM categories WHERE code=?", (parent,))["id"] if parent else None
+        db.x("INSERT INTO categories(code,name_json,sort,parent_id) VALUES(?,?,?,?)", (code, j(zh, en, es), i, pid))
     for i, (code, zh, en, es) in enumerate(TAGS):
         db.x("INSERT INTO tags(code,name_json,sort) VALUES(?,?,?)", (code, j(zh, en, es), i))
     cat = {r["code"]: r["id"] for r in db.q("SELECT id, code FROM categories")}
     tag = {r["code"]: r["id"] for r in db.q("SELECT id, code FROM tags")}
     for i, (code, c, kind, ver, req, new, mins, tags, t_zh, t_en, t_es, sm, src, url, pages) in enumerate(COURSES):
-        cid = db.x("""INSERT INTO courses(code,category_id,kind,required,is_new,version,published_at,est_minutes,sort)
-                      VALUES(?,?,?,?,?,?,?,?,?)""", (code, cat[c], kind, req, new, ver, "2026-08-20", mins, i))
+        sub, audience = PLACEMENT[code]
+        cid = db.x("""INSERT INTO courses(code,category_id,kind,required,is_new,version,published_at,est_minutes,sort,
+                      audience,published,downloadable,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,1,?,?,?)""",
+                   (code, cat[sub], kind, req, new, ver, "2026-08-20", mins, i, audience, int(kind == "pdf"),
+                    "2026-08-20T15:00:00Z", "2026-08-20T15:00:00Z"))
         for lang, title, mt in (("zh", t_zh, 0), ("en", t_en, 0), ("es", t_es, 1)):
             asset = (DEMO_VIDEO_KEY if kind == "video" else f"pdf/{code}/{lang}.pdf" if kind == "pdf" else None)
             db.x("""INSERT INTO course_i18n(course_id,lang,title,summary,source,asset_key,external_url,duration_s,pages,machine_translated)

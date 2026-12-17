@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import os
 import posixpath
 from typing import Callable, Protocol
 
@@ -15,6 +16,8 @@ from ..config import Settings
 class Storage(Protocol):
     def url(self, key: str) -> str: ...
     def read_text(self, key: str) -> str: ...
+    def put_target(self, key: str, content_type: str) -> dict: ...   # 浏览器直传的目标 {method, url, headers}
+    def exists(self, key: str) -> bool: ...
     signs_segments: bool          # True = 需要后端改写 m3u8（私有桶）
 
 
@@ -46,8 +49,20 @@ class LocalStorage:
         return "/media/" + key.lstrip("/")
 
     def read_text(self, key: str) -> str:
-        with open(posixpath.join(self.media_dir, key), encoding="utf-8") as f:
+        with open(self.path(key), encoding="utf-8") as f:
             return f.read()
+
+    def path(self, key: str) -> str:
+        p = os.path.realpath(os.path.join(self.media_dir, key))
+        if not p.startswith(os.path.realpath(self.media_dir) + os.sep):
+            raise ValueError("非法路径")
+        return p
+
+    def put_target(self, key: str, content_type: str) -> dict:
+        return {"method": "PUT", "url": "/api/v1/admin/uploads/local/" + key, "headers": {"Content-Type": content_type}}
+
+    def exists(self, key: str) -> bool:
+        return os.path.isfile(self.path(key))
 
 
 class S3Storage:
@@ -68,6 +83,19 @@ class S3Storage:
 
     def read_text(self, key: str) -> str:
         return self.s3.get_object(Bucket=self.bucket, Key=self._k(key))["Body"].read().decode("utf-8")
+
+    def put_target(self, key: str, content_type: str) -> dict:
+        """浏览器直传 S3（单次 PUT 最大 5 GB），大文件不经过我们的服务器。桶需配 CORS 允许前端域名 PUT。"""
+        url = self.s3.generate_presigned_url("put_object", ExpiresIn=self.ttl,
+                                             Params={"Bucket": self.bucket, "Key": self._k(key), "ContentType": content_type})
+        return {"method": "PUT", "url": url, "headers": {"Content-Type": content_type}}
+
+    def exists(self, key: str) -> bool:
+        try:
+            self.s3.head_object(Bucket=self.bucket, Key=self._k(key))
+            return True
+        except Exception:
+            return False
 
 
 def make_storage(s: Settings) -> Storage:

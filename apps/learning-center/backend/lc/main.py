@@ -13,6 +13,7 @@ from .api import admin, user
 from .config import Settings
 from .db import DB
 from .services.catalog import Catalog
+from .services.media import MediaService
 from .services.progress import ProgressService
 from .storage import LocalStorage, Storage, make_storage
 
@@ -24,6 +25,7 @@ class Ctx:
     storage: Storage
     progress: ProgressService
     catalog: Catalog
+    media: MediaService
 
 
 def create_app(settings: Settings | None = None, storage: Storage | None = None) -> FastAPI:
@@ -31,7 +33,7 @@ def create_app(settings: Settings | None = None, storage: Storage | None = None)
     db = DB(s.db_path)
     st = storage or make_storage(s)
     prog = ProgressService(db, s)
-    ctx = Ctx(s, db, st, prog, Catalog(db, st, prog))
+    ctx = Ctx(s, db, st, prog, Catalog(db, st, prog), MediaService(db, st))
     if s.seed_demo:
         from .seed import seed_if_empty
         seed_if_empty(db)

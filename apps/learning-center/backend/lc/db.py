@@ -9,7 +9,7 @@ from pathlib import Path
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS categories (
   id INTEGER PRIMARY KEY, code TEXT UNIQUE NOT NULL, name_json TEXT NOT NULL,
-  sort INTEGER DEFAULT 0, active INTEGER DEFAULT 1);
+  sort INTEGER DEFAULT 0, active INTEGER DEFAULT 1, parent_id INTEGER REFERENCES categories(id));
 CREATE TABLE IF NOT EXISTS tags (
   id INTEGER PRIMARY KEY, code TEXT UNIQUE NOT NULL, name_json TEXT NOT NULL,
   sort INTEGER DEFAULT 0, active INTEGER DEFAULT 1);
@@ -18,12 +18,16 @@ CREATE TABLE IF NOT EXISTS courses (
   kind TEXT NOT NULL CHECK (kind IN ('video','pdf','link')),
   required INTEGER DEFAULT 0, is_new INTEGER DEFAULT 0, version TEXT DEFAULT 'v1',
   published_at TEXT, cover_key TEXT, est_minutes INTEGER DEFAULT 0,
-  audience TEXT DEFAULT 'all', sort INTEGER DEFAULT 0, active INTEGER DEFAULT 1);
+  audience TEXT DEFAULT 'all', sort INTEGER DEFAULT 0, active INTEGER DEFAULT 1,
+  published INTEGER DEFAULT 0, downloadable INTEGER DEFAULT 0, created_at TEXT, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS course_i18n (
   course_id INTEGER REFERENCES courses(id) ON DELETE CASCADE, lang TEXT NOT NULL,
   title TEXT NOT NULL, summary TEXT DEFAULT '', source TEXT DEFAULT '',
   asset_key TEXT, external_url TEXT, duration_s INTEGER, pages INTEGER,
-  machine_translated INTEGER DEFAULT 0, PRIMARY KEY (course_id, lang));
+  machine_translated INTEGER DEFAULT 0, processing TEXT DEFAULT '', PRIMARY KEY (course_id, lang));
+CREATE TABLE IF NOT EXISTS media_jobs (
+  src_key TEXT PRIMARY KEY, kind TEXT, status TEXT, result_key TEXT, duration_s INTEGER, pages INTEGER,
+  error TEXT, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS course_tags (
   course_id INTEGER REFERENCES courses(id) ON DELETE CASCADE,
   tag_id INTEGER REFERENCES tags(id) ON DELETE CASCADE, PRIMARY KEY (course_id, tag_id));
@@ -51,6 +55,20 @@ class DB:
         self.lock = threading.RLock()
         with self.lock:
             self.conn.executescript(SCHEMA)
+            self._migrate()
+
+    def _migrate(self):
+        """给旧库补新列（SQLite 只支持 ADD COLUMN）。"""
+        want = {"categories": [("parent_id", "INTEGER")],
+                "courses": [("published", "INTEGER DEFAULT 0"), ("downloadable", "INTEGER DEFAULT 0"),
+                            ("created_at", "TEXT"), ("updated_at", "TEXT")],
+                "course_i18n": [("processing", "TEXT DEFAULT ''")]}
+        for table, cols in want.items():
+            have = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+            for name, typ in cols:
+                if name not in have:
+                    self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {typ}")
+        self.conn.commit()
 
     def q(self, sql: str, args=()) -> list[sqlite3.Row]:
         with self.lock:

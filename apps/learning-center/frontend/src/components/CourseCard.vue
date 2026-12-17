@@ -14,7 +14,7 @@ const pad = (n) => String(n).padStart(2, "0");
       <span class="num">{{ pad(item.number) }}</span>
     </div>
     <div class="body">
-      <div v-if="!compact" class="src muted">{{ item.source || item.category?.name }}</div>
+      <div v-if="!compact" class="src muted">{{ item.source || [item.category?.parent?.name, item.category?.name].filter(Boolean).join(" · ") }}</div>
       <div class="title">{{ item.title }}</div>
       <div v-if="!compact && item.summary" class="sum muted">{{ item.summary }}</div>
       <div class="meta muted" v-if="compact">{{ item.category?.name }} · {{ item.minutes ? t("total", item.minutes, item.est_minutes) : t("about", item.est_minutes) }}</div>

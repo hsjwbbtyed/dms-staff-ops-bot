@@ -13,6 +13,8 @@ const meta = ref(null), items = ref([]), summary = ref(null), loading = ref(true
 const f = reactive({ category: route.query.category || "", tag: route.query.tag || "", status: route.query.status || "",
                      q: route.query.q || "", required_only: route.query.required_only === "1" });
 const qDraft = ref(f.q);
+// 选中大类时显示它的子类，可再细分
+const activeTop = computed(() => (meta.value?.categories || []).find((c) => c.code === f.category || c.children.some((x) => x.code === f.category)));
 const selected = computed(() => (route.params.id ? Number(route.params.id) : null));
 
 async function load() {
@@ -42,13 +44,19 @@ onMounted(async () => { meta.value = await api.meta().catch((e) => { err.value =
     <div class="head">
       <div class="cats" role="tablist">
         <button class="cat" :class="{ on: !f.category }" @click="setF('category', '')">{{ t("all") }}</button>
-        <button v-for="c in meta?.categories || []" :key="c.id" class="cat" :class="{ on: f.category === c.code }"
+        <button v-for="c in meta?.categories || []" :key="c.id" class="cat" :class="{ on: activeTop?.code === c.code }"
                 @click="setF('category', c.code)">{{ c.name }}</button>
       </div>
       <ProgressCards :summary="summary" />
     </div>
 
     <div class="filters card">
+      <div v-if="activeTop?.children.length" class="row">
+        <div class="chips">
+          <button class="chip" :class="{ on: f.category === activeTop.code }" @click="setF('category', activeTop.code)">{{ t("all") }}{{ activeTop.name }}</button>
+          <button v-for="c in activeTop.children" :key="c.id" class="chip" :class="{ on: f.category === c.code }" @click="setF('category', c.code)">{{ c.name }}</button>
+        </div>
+      </div>
       <div class="row">
         <div class="chips">
           <button class="chip" :class="{ on: !f.tag }" @click="setF('tag', '')">{{ t("allTags") }}</button>
