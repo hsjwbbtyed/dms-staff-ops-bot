@@ -216,7 +216,7 @@ def test_create_is_only_for_the_owner_and_the_it_group_not_everyone_in_the_bot_w
         lark.sent.clear(); lark.replies.clear()
         b._handle(Ctx(who, "oc_any", "om_" + who), "@_user_1 菜单")
         menu = str(lark.sent[-1][1])
-        assert ("创建临时工账号" in menu and "创建外部员工" in menu) == ok, who             # the buttons are shown only to them, in any chat
+        assert ("创建账号 · Create account" in menu and "创建外部员工" not in menu) == ok, who             # the buttons are shown only to them, in any chat
         lark.sent.clear()
         b._handle(Ctx(who, "oc_any", "om_c" + who), cmd)
         assert bool(lark.sent) == ok and (ok or lark.replies == ["这个功能需要管理员权限。"]), (who, lark.replies)

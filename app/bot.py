@@ -70,10 +70,10 @@ _BARE_FORM = {(CREATE_EMP, False): "create_emp", (QUERY, False): "query", (FLEET
               (STATUS, False): "status", (RESET, False): "reset", (CHANGE_PHONE, False): "change_phone",
               (GRANT, False): "grant", (GRANT, True): "grant_rm", (CREATE, False): "create"}
 _ACT_KEY = {"change_phone": "change_phone", "staff_pick": "fleet", "grant_pick": "grant", "grant_multi": "grant", "grant_rm": "grant", "undo": "fleet", "reset": "reset", "grant": "grant", "fleet": "fleet", "fleet_batch": "fleet", "internal_post": "fleet", "status_batch": "status", "fleet_rm": "fleet", "fleet_multi": "fleet", "fleet_swap": "fleet", "driver_first": "fleet", "multi": "fleet", "multi_batch": "fleet",
-            "status": "status", "create": "create", "create_ext": "create", "create_emp": "create"}
+            "status": "status", "create": "create", "create_ext": "create", "create_emp": "create", "create_hub": "create", "create_kind": "create"}
 ADMIN_ONLY = "这个功能需要管理员权限。"
 NEVER_OPEN = frozenset({"grant", "grant_rm"})            # 菜单权限 (加/减): only BOT_ALLOWED_OPEN_IDS / the owner, even if BOT_OPEN_FEATURES lists it
-IT_ONLY = frozenset({"reset", "status", "create", "create_ext", "create_emp"})      # only the owner and the IT group (RESET_IT_*), whatever BOT_OPEN_FEATURES says
+IT_ONLY = frozenset({"reset", "status", "create", "create_ext", "create_emp", "create_hub"})      # only the owner and the IT group (RESET_IT_*), whatever BOT_OPEN_FEATURES says
 
 
 class _BoundedSet:
@@ -247,7 +247,7 @@ class StaffOpsBot:
     def _features_on(self, open_id: str = "") -> set[str]:
         c = self.cfg
         on = {k for k, f in (("query", c.query), ("query_site", c.query), ("fleet", c.fleet), ("fleet_swap", c.fleet), ("undo", c.fleet), ("grant", c.grant), ("grant_rm", c.grant), ("reset", c.reset),
-                             ("status", c.status), ("change_phone", c.change_phone), ("create", c.create), ("create_ext", c.create), ("create_emp", c.create)) if f.enabled}
+                             ("status", c.status), ("change_phone", c.change_phone), ("create", c.create), ("create_ext", c.create), ("create_emp", c.create), ("create_hub", c.create)) if f.enabled}
         if open_id and not self._sender_allowed(open_id):          # everyone else sees only what is open to them
             opened = set(c.open_features) - NEVER_OPEN
             if "query" in opened:
@@ -274,6 +274,8 @@ class StaffOpsBot:
         on = self._menu_features(ctx.requester)
         els = [{"tag": "div", "text": {"tag": "plain_text", "content": "请选择要办的事 · Pick what you need (a button shows how to send the command):"}}]
         for k, (label, _usage) in MENU_ITEMS.items():
+            if k in self.CREATE_SUB:                      # the three create buttons are one: 创建账号, then pick the type
+                continue
             if k in on and (self._grant_room(ctx.private, ctx.requester) or k not in ("grant", "grant_rm")):
                 els.append({"tag": "action", "actions": [{
                     "tag": "button", "type": "primary" if k == "query" else "default",
@@ -309,6 +311,9 @@ class StaffOpsBot:
         if not self.limiter.allow(clicker):
             return toast("error", "操作过于频繁，请稍后再试。")
         label, usage = MENU_ITEMS[key]
+        if key == "create_hub":
+            self._submit(self._pool, self._send_create_hub, chat_id, card_msg, clicker, bool(value.get("private")))
+            return toast("info", "请在下面的卡片里选类别。 Please pick a type in the card below.")
         if key == "create_ext":
             self._submit(self._pool, self._send_ext_form, chat_id, card_msg, clicker, bool(value.get("private")))
             return toast("info", "请在下面的卡片里填写。 Please fill in the card below.")
@@ -468,6 +473,57 @@ class StaffOpsBot:
         except Exception:  # noqa: BLE001
             log.exception("create form failed")
             self._safe_reply(card_msg, "没能生成填写卡片，可以直接发指令：创建 <组织/车队> <岗位> <部门> <手机号…> <邮箱>")
+
+    CREATE_KINDS = (("temp", "🧑‍🔧 临时工 · Temp worker"), ("emp", "🏢 内部员工（正式）· Internal employee"), ("ext", "🚚 外部员工（司机）· External driver"))
+
+    def _send_create_hub(self, chat_id: str, card_msg: str, requester: str, private: bool) -> None:
+        """创建账号: one place to start. A drop-down picks the type; the choice opens that type's own form."""
+        info = ("**🧑‍🔧 临时工**　内部临时工账号\n　　需要：组织/车队、岗位、部门、手机号（可多个）、收密码的邮箱\n"
+                "**🏢 内部员工（正式）**　公司正式员工\n　　需要：工号（姓名和邮箱从人事系统自动带出）、手机号、组织、岗位、部门\n"
+                "**🚚 外部员工（司机）**　司机等外部人员\n　　需要：姓名、手机号、邮箱、车队，再点选岗位")
+        card = {"config": {"wide_screen_mode": True},
+                "header": {"title": {"tag": "plain_text", "content": "创建账号 · Create account"}, "template": "blue"},
+                "elements": [
+                    {"tag": "div", "text": {"tag": "lark_md", "content": "**要创建哪一类账号？** Which kind of account?"}},
+                    {"tag": "hr"},
+                    {"tag": "div", "text": {"tag": "lark_md", "content": info}},
+                    {"tag": "hr"},
+                    {"tag": "action", "actions": [{
+                        "tag": "select_static", "placeholder": {"tag": "plain_text", "content": "▼ 点这里选类别 · Choose a type"},
+                        "options": [{"text": {"tag": "plain_text", "content": label}, "value": k} for k, label in self.CREATE_KINDS],
+                        "value": {"act": "create_kind", "requester": requester, "private": private, "qid": card_msg, "ts": int(time.time())}}]},
+                    {"tag": "note", "elements": [{"tag": "plain_text", "content":
+                     "选完会弹出对应的填写卡片；提交后机器人先核对，再弹确认卡，点确认才会真正创建，创建后不能撤回。\n"
+                     "After you pick, a form opens; the bot checks it and shows a confirm card, nothing is created until you confirm (it cannot be undone)."}]}]}
+        try:
+            if not self.lark.send(chat_id, "interactive", card):
+                self._safe_reply(card_msg, "卡片没能发出来（飞书拒绝了），可以直接发：新增临时工 / 创建内部员工 / 创建外部员工")
+        except Exception:  # noqa: BLE001
+            log.exception("create hub failed")
+            self._safe_reply(card_msg, "没能生成选择卡片，可以直接发：新增临时工 / 创建内部员工 / 创建外部员工")
+
+    def _on_create_kind(self, value: dict, option: str, clicker: str, chat_id: str, card_msg: str, toast) -> P2CardActionTriggerResponse:
+        if clicker != value.get("requester"):
+            return toast("error", "只有发起人本人可以选择。")
+        fcfg = self._menu_fcfg("create")
+        denied = self._access(fcfg, chat_id, clicker, "create")
+        if denied or not fcfg.enabled or "create" not in self._features_on(clicker):
+            return toast("error", denied or "该功能暂未开通，或你没有使用权限。")
+        if option not in {k for k, _l in self.CREATE_KINDS}:
+            return toast("error", "未知类别")
+        issued = float(value.get("ts") or 0)
+        if self.cfg.card_ttl_s > 0 and time.time() - issued > self.cfg.card_ttl_s:
+            return toast("error", "这张卡片已过期，请重新发「创建账号」。")
+        if not self.limiter.allow(clicker):
+            return toast("error", "操作过于频繁，请稍后再试。")
+        orig, private = str(value.get("qid") or card_msg), bool(value.get("private"))
+        if option == "temp":
+            self._submit(self._slow_pool, self._send_create_form, chat_id, orig, clicker, private)
+        elif option == "emp":
+            self._submit(self._pool, self._send_form, chat_id, orig, clicker, "create_emp", private)
+        else:
+            self._submit(self._pool, self._send_ext_form, chat_id, orig, clicker, private)
+        return toast("info", "请在下面的卡片里填写。 Please fill in the card below.")
 
     def _on_create_step(self, act: str, value: dict, form: dict, clicker: str, chat_id: str, card_msg: str, toast) -> P2CardActionTriggerResponse:
         if clicker != value.get("requester"):
@@ -714,7 +770,7 @@ class StaffOpsBot:
     def _menu_fcfg(self, key: str):
         return {"query": self.cfg.query, "query_site": self.cfg.query, "fleet": self.cfg.fleet, "fleet_swap": self.cfg.fleet, "undo": self.cfg.fleet,
                 "grant": self.cfg.grant, "grant_rm": self.cfg.grant, "reset": self.cfg.reset, "status": self.cfg.status,
-                "change_phone": self.cfg.change_phone, "create": self.cfg.create, "create_ext": self.cfg.create, "create_emp": self.cfg.create}[key]
+                "change_phone": self.cfg.change_phone, "create": self.cfg.create, "create_ext": self.cfg.create, "create_emp": self.cfg.create, "create_hub": self.cfg.create}[key]
 
     def _safe_reply(self, message_id: str, text: str) -> None:
         try:
@@ -813,7 +869,8 @@ class StaffOpsBot:
         GRANT_ALLOWED_OPEN_IDS, GRANT_ADMIN_CHAT_IDS members). Everybody else never sees it in a group."""
         return bool(private) or self._grant_admin(requester)
 
-    CREATE_KEYS = frozenset({"create", "create_ext", "create_emp"})
+    CREATE_KEYS = frozenset({"create", "create_ext", "create_emp", "create_hub"})
+    CREATE_SUB = frozenset({"create", "create_ext", "create_emp"})
 
     def _create_admin(self, open_id: str) -> bool:
         """创建临时工账号 / 创建外部员工: the owner or someone in the IT group (RESET_IT_* or GRANT_ADMIN_CHAT_IDS). Being in
@@ -1027,7 +1084,9 @@ class StaffOpsBot:
             if key and (self._grant_room(ctx.private, ctx.requester) or not key.startswith("grant")) and len(bare) <= 12 and not re.search(r"[\d*]", bare) and not (
                     r.phone or r.job or r.name or r.phones or r.words or r.email or r.targets or r.rest or r.site):
                 self.lark.react(ctx.message_id, self.cfg.ack_emoji)               # just the command word, nothing else: open its form card
-                if key == "create":
+                if key == "create" and "临时" not in bare:                  # 创建账号 / 开户: which kind? 新增临时工 is clear
+                    self._send_create_hub(ctx.chat_id, ctx.message_id, ctx.requester, ctx.private)
+                elif key == "create":
                     self._submit(self._slow_pool, self._send_create_form, ctx.chat_id, ctx.message_id, ctx.requester, ctx.private)
                 else:
                     self._send_form(ctx.chat_id, ctx.message_id, ctx.requester, key, ctx.private)
@@ -1491,6 +1550,8 @@ class StaffOpsBot:
             return self._on_cancel(value, clicker, chat_id, card_msg, toast)
         if act == "menu_pick":
             return self._on_menu_pick(value, clicker, chat_id, card_msg, toast)
+        if act == "create_kind":                     # the drop-down of 创建账号: its choice arrives as action.option
+            return self._on_create_kind(value, str(getattr(ev.action, "option", "") or value.get("option") or ""), clicker, chat_id, card_msg, toast)
         # a form carries the id of the message that opened it (`qid`): what the form leads to (confirm card, result) is about THAT
         # message, so the 完成 emoji lands on it after the real write, not on the form
         orig = str(value.get("qid") or card_msg) if value.get("key") != "recall_msg" else card_msg

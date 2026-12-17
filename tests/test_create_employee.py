@@ -161,3 +161,26 @@ def test_bot_only_admins_and_the_bare_command_opens_the_form(tmp_path):
     assert lark.sent == [] and fake.created == []
     b._handle(Ctx("ou_1", "oc_1", "om_3"), "@_user_1 创建内部员工")
     assert len(lark.sent) == 1 and "创建内部员工" in str(lark.sent[0][1])        # the form card
+
+
+def test_create_hub_dropdown_opens_the_employee_and_temp_forms_and_bare_words_open_the_hub(tmp_path):
+    import time
+    b, lark = _bot(tmp_path, FakeDms())
+
+    def wait(n):
+        end = time.time() + 3
+        while len(lark.sent) < n and time.time() < end:
+            time.sleep(0.02)
+    b._handle(CTX, "@_user_1 创建账号")                                      # which kind? the hub, not a temp-worker form
+    assert "创建账号 · Create account" in str(lark.sent[-1][1]) and lark.sent[-1][1]["header"]["title"]["content"].startswith("创建账号")
+    pick = next(e["actions"][0] for e in lark.sent[-1][1]["elements"] if e["tag"] == "action")
+    for opt, marker in (("emp", "create_emp"), ("temp", "create_form")):
+        n = len(lark.sent)
+        ev = _click(pick["value"])
+        ev.event.action.option = opt
+        assert "卡片里填写" in b.on_card(ev).toast.content
+        wait(n + 1)
+        assert marker in str(lark.sent[n][1]) and "qid" in str(lark.sent[n][1])
+    b._handle(Ctx("ou_1", "oc_1", "om_9"), "@_user_1 新增临时工")            # clearly a temp worker: straight to that form
+    wait(len(lark.sent) + 1)
+    assert "create_form" in str(lark.sent[-1][1])
