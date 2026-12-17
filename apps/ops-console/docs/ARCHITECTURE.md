@@ -32,7 +32,5 @@
 3. 核心流程：以自有库为准，DMS 退化为同步对象，最终下线。
 
 ## 加一个新功能
-1. `ops_console/adapters/base.py` 加接口 → `mock.py` 加模拟 → `dms.py` 用 `EpssClient`（继承机器人的 `DmsClient`）加接口方法。
-2. `ops_console/services.py` 加业务规则和审计。
-3. `ops_console/main.py` 加路由。
-4. `frontend/app.js` 的 `MODULES` 里加一项 + render 函数。
+见 `apps/ops-console/README.md` 的「加一个功能模块」：每个功能是 `ops_console/features/<id>/` + `frontend/modules/<id>.js`，
+在 `features/__init__.py` 登记一行，导航会按 `FEATURE.nav` 里写的 DMS 层级自动出现。

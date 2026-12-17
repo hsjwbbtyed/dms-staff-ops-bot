@@ -69,3 +69,28 @@ label.radio{display:flex;align-items:center;gap:6px;cursor:pointer}
 label.radio input{accent-color:var(--brand);width:16px;height:16px;margin:0}
 .subbox{background:color-mix(in srgb,var(--brand) 7%,transparent);border-radius:8px;padding:12px 14px;margin:-4px 0 14px;display:flex;flex-direction:column;gap:8px}
 .subbox[hidden]{display:none}
+/* ---- 侧边导航（DMS 层级） ---- */
+.layout{display:flex;min-height:calc(100vh - 48px)}
+.sidenav{width:230px;flex:none;background:var(--panel);border-right:1px solid var(--line);padding:10px 8px;overflow-y:auto;position:sticky;top:48px;height:calc(100vh - 48px)}
+.layout main{flex:1;min-width:0;max-width:none;margin:0}
+.nav-group>summary{cursor:pointer;padding:6px 8px;border-radius:6px;color:var(--muted);font-size:13px;list-style:none;user-select:none}
+.nav-group>summary::-webkit-details-marker{display:none}
+.nav-group>summary::before{content:"▸";display:inline-block;width:14px;transition:transform .15s}
+.nav-group[open]>summary::before{transform:rotate(90deg)}
+.nav-group>summary:hover{background:var(--bg)}
+.nav-group.d0>summary{color:var(--text);font-weight:600}
+.nav-group .nav-group,.nav-group .nav-leaf{margin-left:12px}
+.nav-leaf{display:block;padding:6px 10px;border-radius:6px;color:var(--text);text-decoration:none;font-size:13px}
+.nav-leaf:hover{background:var(--bg)}
+.nav-leaf.active{background:color-mix(in srgb,var(--brand) 12%,transparent);color:var(--brand);font-weight:600}
+.nav-leaf.soon{color:var(--muted)}
+.nav-leaf.soon::after{content:"待接入";font-size:10px;margin-left:6px;padding:1px 4px;border-radius:3px;background:var(--line)}
+.crumb{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-bottom:12px;color:var(--muted);font-size:13px}
+.crumb>span:first-child{color:var(--text);font-weight:600}
+.crumb .route{margin-left:auto}
+.crumb code{font-size:12px;background:var(--line);padding:1px 6px;border-radius:4px}
+.tag{font-size:11px;padding:1px 6px;border-radius:4px;background:#fef3c7;color:var(--warn)}
+.notice{background:#fffbeb;border:1px solid #fde68a;color:#92400e;border-radius:8px;padding:10px 12px;margin-bottom:14px;font-size:13px}
+@media (prefers-color-scheme:dark){.notice{background:#2a2410;border-color:#5c4a12;color:#fcd34d}.tag{background:#3a2f10}}
+.warn{color:var(--warn);cursor:help}
+@media (max-width:760px){.layout{flex-direction:column}.sidenav{width:auto;height:auto;position:static;border-right:0;border-bottom:1px solid var(--line)}.crumb .route{margin-left:0}}

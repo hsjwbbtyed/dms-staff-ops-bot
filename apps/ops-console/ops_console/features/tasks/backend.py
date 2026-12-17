@@ -1,9 +1,13 @@
-"""内存模拟适配器：没有 DMS 凭证时用它跑通整套界面和流程。数据按截图里的字段造。"""
-import copy
-from typing import Dict, List, Optional
+"""数据来源：演示数据（Mock）或真实 DMS（Dms）。
 
-from ..models import ProblemItem, Task
-from .base import DmsAdapter
+真实 DMS：机器人的 DmsClient.driver_tasks() 已有只读接口
+  POST /task-service/admin/b3/apple/hubAssignTask/pageList（按预分快递员查），列表页的完整查询条件和
+编辑 / 合并 / 确认 / 推送 / 撤回的写接口还没抓包，所以 Dms 版暂不可用。
+"""
+import copy
+from typing import Dict, List
+
+from .models import Task
 
 _TRANSITIONS = {            # action: (允许的当前状态, 目标状态)
     "confirm": ({"待确认", "已撤回"}, "已确认"),
@@ -37,98 +41,10 @@ def _seed() -> List[Task]:
     return out
 
 
-_DEMO_REASONS = [
- {
-  "key": "err-register",
-  "label": "错误登记",
-  "code": "demo-err-register",
-  "children": [
-   {
-    "key": "insufficient-evidence",
-    "label": "证据不足/无证据",
-    "code": "demo-insufficient-evidence"
-   },
-   {
-    "key": "wrong-type",
-    "label": "问题件类型错误",
-    "code": "demo-wrong-type"
-   },
-   {
-    "key": "wrong-report",
-    "label": "异常件上报错误",
-    "code": "demo-wrong-report"
-   }
-  ]
- },
- {
-  "key": "route-plan",
-  "label": "路线规划错误",
-  "code": "demo-route-plan",
-  "children": [
-   {
-    "key": "parse-error",
-    "label": "解析错误",
-    "code": "demo-parse-error"
-   },
-   {
-    "key": "pin-error",
-    "label": "打点错误",
-    "code": "demo-pin-error"
-   }
-  ]
- },
- {
-  "key": "not-fake-sign",
-  "label": "非虚假签收",
-  "code": "demo-not-fake-sign",
-  "children": [
-   {
-    "key": "pod-ok",
-    "label": "POD合规",
-    "code": "demo-pod-ok"
-   },
-   {
-    "key": "redeliver-ok",
-    "label": "重派有效",
-    "code": "demo-redeliver-ok"
-   },
-   {
-    "key": "customer-confirmed",
-    "label": "客户确认收件",
-    "code": "demo-customer-confirmed"
-   }
-  ]
- },
- {
-  "key": "unresolvable",
-  "label": "问题无法解决",
-  "code": "demo-unresolvable",
-  "children": []
- },
- {
-  "key": "other",
-  "label": "其他",
-  "code": "demo-other",
-  "children": []
- }
-]   # 选项来自截图；code 为演示值
 
-
-def _seed_problems() -> List[ProblemItem]:
-    rows = [("破损件", "包装严重破损", "处理中"), ("破损件", "内物破损/少件", "处理中"), ("疑似丢失", None, "处理中"),
-            ("拦截件", "地址异常", "处理中"), ("多面单件", None, "处理中"), ("重单件", None, "已完结"),
-            ("错分件", None, "处理中"), ("已取消订单件", None, "处理中")]
-    return [ProblemItem(id=90000 + i, waybill_no=f"GFUS0100000000{i:04d}", type_name=t, sub_type_name=s,
-                        status_name=st, command_name="请给指令" if st == "处理中" else None,
-                        create_date=f"12/10/2026 09:{10 + i}:00") for i, (t, s, st) in enumerate(rows)]
-
-
-class MockAdapter(DmsAdapter):
-    name = "mock"
-
+class MockTasks:
     def __init__(self):
         self._tasks: Dict[str, Task] = {t.code: t for t in _seed()}
-        self._problems: Dict[int, ProblemItem] = {p.id: p for p in _seed_problems()}
 
     def list_tasks(self, station=None, status=None, dispatcher=None, keyword=None):
         res = []
@@ -185,27 +101,18 @@ class MockAdapter(DmsAdapter):
                 result[c] = f"未实现：{action}（待接入）"
         return result
 
-    # ---- 问题件工作台 ----
-    def list_problems(self, waybill_nos=None, status_name=None):
-        res = []
-        for p in self._problems.values():
-            if waybill_nos and p.waybill_no not in waybill_nos: continue
-            if status_name and p.status_name != status_name: continue
-            res.append(copy.deepcopy(p))
-        return sorted(res, key=lambda p: p.id, reverse=True)
 
-    def list_close_reasons(self):
-        return copy.deepcopy(_DEMO_REASONS)
 
-    def close_problems(self, ids, reason, sub_reason, remark):
-        out: Dict[str, str] = {}
-        for i in ids:
-            p = self._problems.get(i)
-            if not p:
-                out[str(i)] = "失败：问题件不存在"
-            elif p.status_name == "已完结":
-                out[str(i)] = "失败：已是完结状态"
-            else:
-                p.status_name = "已完结"; p.command_name = None
-                out[str(i)] = "成功"
-        return out
+class DmsTasks:
+    def __init__(self, gw):
+        self.gw = gw
+
+    def _todo(self, what):
+        raise NotImplementedError(f"派送任务列表尚未接入真实 DMS：{what}（需抓包）")
+
+    def list_tasks(self, **_): self._todo("查询")
+    def get_task(self, code): self._todo("查询单个任务")
+    def list_dispatchers(self, station=None): self._todo("派送方列表")
+    def list_couriers(self, station=None): self._todo("快递员列表")
+    def update_task(self, code, new_dispatcher, pre_courier): self._todo("编辑")
+    def run_action(self, action, codes): self._todo(action)

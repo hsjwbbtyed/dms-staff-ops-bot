@@ -1,15 +1,12 @@
 """控制台 API（演示数据）：派送任务、问题件关单、审计。"""
-import importlib
-
 import pytest
 from fastapi.testclient import TestClient
 
 
 @pytest.fixture()
 def client():
-    import ops_console.main as m
-    importlib.reload(m)                    # 每个用例拿一份新的演示数据
-    return TestClient(m.app)
+    from ops_console.main import create_app
+    return TestClient(create_app("mock"))  # 每个用例一份新的演示数据
 
 
 def test_task_edit_and_actions(client):
@@ -50,3 +47,20 @@ def test_close_ok_and_audited(client):
     last = client.get("/api/audit").json()[0]
     assert last["action"] == "close_problem" and last["operator"] == "it-1"
     assert last["detail"] == {"reason": "route-plan", "sub_reason": "pin-error", "remark": "1"}
+
+
+def test_nav_follows_dms_hierarchy(client):
+    nav = client.get("/api/nav").json()
+    ops = next(n for n in nav if n["code"] == "gofo-ops")
+    leaf = ops["children"][0]["children"][0]["children"][0]
+    assert leaf["feature"] == "redelivery" and leaf["implemented"]
+    assert leaf["dms_route"] == "/gofo-ops/StationScanning/centerReturn/ReturnSiteManage"
+    site = next(n for n in nav if n["code"] == "gofo-site")
+    leaves = {}
+
+    def walk(ns):
+        for n in ns:
+            walk(n["children"]) if "children" in n else leaves.setdefault(n["feature"], n)
+    walk(site["children"])
+    assert leaves["site-dashboard"]["implemented"] is False      # 占位
+    assert leaves["tasks"]["dms_route"] == ""                    # 路由未确认的不假装

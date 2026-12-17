@@ -9,12 +9,20 @@
 <body>
 <header class="topbar">
   <div class="brand">站点运营台</div>
-  <nav id="tabs" class="tabs"></nav>
-  <div class="who"><span id="adapterBadge" class="badge"></span></div>
+  <span style="flex:1"></span>
+  <span id="adapterBadge" class="badge"></span>
 </header>
-<main id="view"></main>
+<div class="layout">
+  <nav id="nav" class="sidenav" aria-label="按 DMS 菜单层级"></nav>
+  <main id="view"></main>
+</div>
 <div id="modalRoot"></div>
 <div id="toast" class="toast"></div>
-<script src="/static/app.js"></script>
+<script src="/static/core.js"></script>
+<!-- 功能模块：每个文件注册一个页面 -->
+<script src="/static/modules/redelivery.js"></script>
+<script src="/static/modules/problems.js"></script>
+<script src="/static/modules/tasks.js"></script>
+<script src="/static/modules/audit.js"></script>
 </body>
 </html>

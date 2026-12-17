@@ -1,21 +1,22 @@
-"""真实 DMS 适配器：请求形状与 HAR 一致，且复用机器人的 DmsClient（鉴权头、401 续期、限流）。"""
+"""问题件关单的真实 DMS 后端：请求形状与 HAR 一致，且复用机器人的 DmsClient（鉴权头、401 续期、限流）。"""
 import json
 
 import httpx
 import pytest
 
 from app.core.dms import DmsAuthError, StaticTokenProvider
-from ops_console.adapters.dms import DmsConsoleAdapter, EpssClient
+from ops_console.core.dms import ConsoleDmsClient, DmsGateway
+from ops_console.features.problems.backend import DmsProblems
 
 
 def make(handler, reasons=None, tmp_path=None):
-    client = EpssClient("https://x/prod-api", "tag", StaticTokenProvider("tok"), transport=httpx.MockTransport(handler),
+    client = ConsoleDmsClient("https://x/prod-api", "tag", StaticTokenProvider("tok"), transport=httpx.MockTransport(handler),
                         rate_limit_wait_s=0, sleep=lambda s: None)
     f = None
     if reasons is not None:
         f = tmp_path / "r.json"
         f.write_text(json.dumps({"reasons": reasons}), encoding="utf-8")
-    return DmsConsoleAdapter(client, True, str(f) if f else None)
+    return DmsProblems(DmsGateway(client, True), str(f) if f else None)
 
 
 def test_list_problems_maps_fields_and_sends_har_body():
@@ -67,15 +68,16 @@ def test_expired_token_raises_auth_error():
 def test_no_credentials_refuses_before_calling_dms():
     calls = []
     a = make(lambda r: calls.append(r) or httpx.Response(200, json={"code": 200}))
-    a.has_auth = False
+    a.gw.has_auth = False
     with pytest.raises(DmsAuthError):
         a.close_problems([1], "X", None, "r")
     assert calls == []
 
 
 def test_service_blocks_reasons_without_dms_code(tmp_path):
-    from ops_console.models import CloseIn
-    from ops_console.services import BusinessError, ProblemService
+    from ops_console.core.errors import BusinessError
+    from ops_console.features.problems.models import CloseIn
+    from ops_console.features.problems.service import ProblemService
     calls = []
     a = make(lambda r: calls.append(r) or httpx.Response(200, json={"code": 200}),
              reasons=[{"key": "other", "label": "其他", "code": None, "children": []}], tmp_path=tmp_path)
