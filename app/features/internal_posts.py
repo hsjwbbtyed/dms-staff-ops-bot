@@ -18,7 +18,7 @@ from ..core.card import with_cancel
 from ..core.dms import per_user, ACTIVE, STATUS_NAME, DmsAuthError, DmsClient, DmsError, Group, Staff, same_phone
 from ..core.outcome import CONFIRM, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, Ctx, Outcome
 from ..core.security import validate_phone
-from .fleet_add import KIND, FleetService, Plan, _describe, _dtos
+from .fleet_add import FleetSuggest, KIND, FleetService, Plan, _describe, _dtos
 
 log = logging.getLogger(__name__)
 FEATURE = "fleet_add"
@@ -171,7 +171,16 @@ class InternalPostService:
         items, dtos, problems = self._apply(detail, staff, [(g, post_text) for g in orgs], phone, remove)
         if not items:
             self.audit.log(event="noop", target_user_no=staff.user_no, detail="multi-org: nothing to do", **base)
-            return Outcome(INVALID, "没有可以修改的组织：\n" + "\n".join(f"· {x}" for x in problems)), None
+            text = "没有可以修改的组织：\n" + "\n".join(f"· {x}" for x in problems)
+            if not remove and isinstance(post_text, str):
+                try:
+                    near = self.fleet.shared_similar_posts(list(orgs), post_text)
+                except Exception:  # noqa: BLE001 - only a convenience
+                    near = []
+                if near:                                    # nowhere is this post: offer the similar ones every organisation has
+                    return FleetSuggest(INVALID, text, options=tuple(near), word=post_text, label="岗位",
+                                        headline=f"**这些组织里都没有岗位「{post_text}」。你是不是想加：**\n"), None
+            return Outcome(INVALID, text), None
         plan = MultiOrgPlan(staff, tuple(items), tuple(dtos), phone, remove, tuple(problems))
         self.audit.log(event="prepared", target_user_no=staff.user_no,
                        detail="multi-org " + ", ".join(f"{g.name}/{n}" for g, _p, n, _k in items), **base)

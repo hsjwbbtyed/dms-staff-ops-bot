@@ -1473,8 +1473,8 @@ class StaffOpsBot:
         (act staff_pick); the confirm card still follows, nothing changes on the tap."""
         base = _CUR_TEXT.get()
         els = [{"tag": "div", "text": {"tag": "lark_md", "content":
-                (f"**没有找到车队「{out.word}」。你是不是想选：**\n" if out.label == "车队" else
-                 f"**岗位「{out.word}」匹配到多个，请选一个：**\n") + "点选后会接着做你刚才的指令（还会弹确认卡）："}}]
+                (out.headline or (f"**没有找到车队「{out.word}」。你是不是想选：**\n" if out.label == "车队" else
+                                  f"**岗位「{out.word}」匹配到多个，请选一个：**\n")) + "点选后会接着做你刚才的指令（还会弹确认卡）："}}]
         buttons = []
         for name in out.options:
             nonce = uuid.uuid4().hex

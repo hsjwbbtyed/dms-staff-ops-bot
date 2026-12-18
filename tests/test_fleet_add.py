@@ -1834,3 +1834,23 @@ def test_the_exact_sentence_from_the_group_is_read_as_one_person_a_post_and_four
     assert r.feature == "fleet_add" and r.job == "GL700215"
     assert {"Station", "Operations", "Specialist", "GAD-NEL", "GAD-CNS", "GAD-SSG"} <= set(r.words) and "for" not in r.words and "and" not in r.words
     assert "GAD-" in r.words and "MVN" in r.words                      # the service glues "GAD-" + "MVN" back into the organisation GAD-MVN
+
+
+def test_a_post_that_exists_in_none_of_the_organisations_offers_the_similar_ones_every_organisation_has(tmp_path):
+    fake = _internal_fake()
+    _no_external(fake)
+    b, lark = _internal_bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 add GL508901 Station Driver Specialist for LDJ-M88 and TEST-DSP")
+    assert lark.sent and not lark.replies, lark.replies                               # buttons, not a wall of text
+    card = lark.sent[-1][1]
+    text = str(card)
+    assert "这些组织里都没有岗位「Station Driver Specialist」" in text
+    buttons = [btn for el in card["elements"] if el.get("tag") == "action" for btn in el["actions"]]
+    names = [x["text"]["content"] for x in buttons]
+    assert names and all("river" in n for n in names) and "Driver" in names
+    pick = next(x for x in buttons if x["text"]["content"] == "Driver")
+    b.on_card(_click(pick["value"]))
+    b._pool.shutdown(wait=True)
+    last = lark.sent[-1][1]
+    assert "共 2 个组织" in str(last) and "internal_post" in str(last)                # the normal confirm card for the chosen post; nothing written yet
+    assert getattr(fake, "internal_updates", []) == []

@@ -63,6 +63,7 @@ class FleetSuggest(Outcome):
     options: tuple = ()
     word: str = ""
     label: str = "车队"          # what is being chosen: "车队" or "岗位"
+    headline: str = ""           # the card's own first line, when the default wording does not fit
 
 
 @dataclass(frozen=True)
@@ -360,6 +361,18 @@ class FleetService:
             return None, FleetSuggest(NOTFOUND, f"在 {group.name} 下找不到你可分配的岗位「{text}」。你是不是想写：{'、'.join(near)}？可选：{names}",
                                       options=tuple(near), word=text, label="岗位")
         return None, Outcome(NOTFOUND, f"在 {group.name} 下找不到你可分配的岗位「{text}」。可选：{names}")
+
+    def shared_similar_posts(self, groups: list[Group], text: str) -> list[str]:
+        """The typed post exists nowhere, but these posts exist in EVERY one of the organisations and share a real word with it
+        ("Station Operations Specialist" -> "DSP Customer Support Specialist"): to offer as buttons, never picked for the person."""
+        words = {w for w in re.split(r"[^\w]+", text.casefold()) if len(w) >= 4}
+        if not words or not groups:
+            return []
+        common: dict[str, int] | None = None
+        for g in groups:
+            names = {n for _p, n, _c in self.dms.group_posts(g.group_id)}
+            common = {n: 1 for n in names} if common is None else {n: 1 for n in common if n in names}
+        return [n for n in sorted(common or {}) if words & {w for w in re.split(r"[^\w]+", n.casefold()) if len(w) >= 4}][:MAX_SUGGEST]
 
     @staticmethod
     def _near_posts(text: str, names: list[str]) -> list[str]:
