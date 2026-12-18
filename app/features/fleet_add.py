@@ -710,13 +710,15 @@ class FleetService:
             return Outcome(INVALID, "没有可以执行的行：\n" + "\n".join(f"· {x}" for x in problems)), None
         return Outcome(CONFIRM, ""), BatchPlan(tuple(plans), tuple(problems))
 
-    def execute_batch(self, items, dry: bool, ctx: Ctx, allow_internal: bool = False) -> Outcome:
+    def execute_batch(self, items, dry: bool, ctx: Ctx, allow_internal: bool = False, progress=None) -> Outcome:
         """`items`: (user_id_str, group_id, post_id, phone, remove) from the confirm card. Each one goes through `execute`
         (re-read, re-check, snapshot, write, verify). One failing does not stop the others; DMS trouble does."""
         items = list(items)[:MAX_BATCH]
         done, same, failed, skipped, notes = [], [], [], [], []
         stop = False
+        tick = progress or (lambda *_a: None)
         for item in items:
+            tick(len(done) + len(same), len(failed) + len(skipped), len(items), "·")        # the progress bar: who is done so far
             uid, gid, pid, phone, rm = item[:5]
             internal = len(item) > 5 and bool(item[5])                  # a line that names an internal employee
             if stop:
@@ -737,6 +739,7 @@ class FleetService:
                     notes.append(out.owner_note)
                 if out.kind == ESCALATE and out.text.startswith(_STOP):
                     stop = True
+        tick(len(done) + len(same), len(failed) + len(skipped), len(items), "")
         head = (f"批量添加 / 移除岗位：成功 {len(done)} 条" + (f"，无需修改 {len(same)} 条" if same else "")
                 + (f"，失败 {len(failed)} 条" if failed else "") + (f"，未处理 {len(skipped)} 条" if skipped else "") + "。")
         lines = [head] + [f"✅ {x}" for x in done] + [f"➖ {x}" for x in same] + [f"⚠️ {x}" for x in failed] + \

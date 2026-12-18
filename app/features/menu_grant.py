@@ -630,7 +630,7 @@ class MenuGrantService:
     # ------------------------------------------------------------------ step 2
     def execute(self, group_id: int | None, system_type: int, menu_id: int, dry: bool, ctx: Ctx,
                 phones: tuple[str, ...] = (), remove: bool = False, only: dict | None = None,
-                expect: int | None = None) -> Outcome:
+                expect: int | None = None, progress=None) -> Outcome:
         """only (撤回 of a 加权限): user_id_str -> the menu ids that add really created for that person; with it, remove
         takes away exactly those (never a sub-menu the person had before)."""
         dry = dry or self.dry_run
@@ -664,7 +664,9 @@ class MenuGrantService:
         done, had, would, failed, abort = [], [], [], [], ""
         added_by: dict[str, list[int]] = {}
         streak = 0
+        tick = progress or (lambda *_a: None)
         for w in plan.single:
+            tick(len(done) + len(had) + len(would), len(failed), len(plan.single), "·")        # the progress bar: who is done so far
             wb = dict(base, target_user_no=w.user_no, phone=w.phone)
             try:
                 have = self.dms.user_menu_ids(w.user_id_str)
@@ -720,6 +722,7 @@ class MenuGrantService:
                 failed.append((w, repr(e)))
                 abort = f"内部错误：{e!r}"
                 break
+        tick(len(done) + len(had) + len(would), len(failed) + (len(plan.single) - len(done) - len(had) - len(would) - len(failed) if abort else 0), len(plan.single), "")
         if done and not dry and ctx.message_id:
             self.run_info[ctx.message_id] = {"remove": remove, "st": t.system_type, "mid": t.menu_id,
                                              "who": [w.user_no if len(digits(w.user_no)) >= 5 else (w.phone or w.user_no) for w in done],

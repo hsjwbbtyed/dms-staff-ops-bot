@@ -29,6 +29,7 @@ from .core.security import RateLimiter, check_access, mask_phone, strip_mentions
 from .features.change_phone import ChangePhoneService, Plan as ChangePlan, confirm_card as change_phone_card
 from .features.create_staff import CreateService
 from .features.create_staff import confirm_card as create_card
+from .core.progress import Progress
 from .features.bulk_resign import BulkResignService, confirm_card as bulk_resign_card
 from .features.create_employee import CreateEmployeeService, confirm_card as create_emp_card
 from .features.create_external import CreateExternalService, confirm_card as create_ext_card
@@ -1880,8 +1881,10 @@ class StaffOpsBot:
         ctx = Ctx(requester, chat_id, card_msg)
         if not self._create_admin(requester):
             return self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> {ADMIN_ONLY}'})
+        progress = Progress(self.lark, chat_id, "批量离职", bool(value.get("dry")))
         try:
-            out = self.bulk_resign.execute(int(value["gid"]), str(value.get("prefix", "")), int(value.get("n", -1)), bool(value.get("dry")), ctx, str(value.get("kind", "")), str(value.get("scope", "group")))
+            out = self.bulk_resign.execute(int(value["gid"]), str(value.get("prefix", "")), int(value.get("n", -1)), bool(value.get("dry")), ctx,
+                                           str(value.get("kind", "")), str(value.get("scope", "group")), progress=progress)
         except Exception:  # noqa: BLE001
             log.exception("bulk resign failed")
             out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "bulk_resign execute raised, see log")
@@ -1981,7 +1984,8 @@ class StaffOpsBot:
         ctx = Ctx(requester, chat_id, card_msg)
         try:
             items = [tuple(i) for i in value.get("items") or [] if isinstance(i, (list, tuple)) and len(i) == 2]
-            out = self.status.execute_batch(items, str(value.get("to", "")), bool(value.get("dry")), ctx)
+            out = self.status.execute_batch(items, str(value.get("to", "")), bool(value.get("dry")), ctx,
+                                            progress=Progress(self.lark, chat_id, "批量改在职状态", bool(value.get("dry"))))
         except Exception:  # noqa: BLE001
             log.exception("batch status change failed")
             out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "status batch raised, see log")
@@ -2029,7 +2033,8 @@ class StaffOpsBot:
         ctx = Ctx(requester, chat_id, card_msg)
         try:
             items = [tuple(i) for i in value.get("items") or [] if isinstance(i, (list, tuple)) and len(i) in (5, 6)]
-            out = self.fleet.execute_batch(items, bool(value.get("dry")), ctx, allow_internal=self._grant_admin(requester))
+            out = self.fleet.execute_batch(items, bool(value.get("dry")), ctx, allow_internal=self._grant_admin(requester),
+                                           progress=Progress(self.lark, chat_id, "批量添加 / 移除岗位", bool(value.get("dry"))))
         except Exception:  # noqa: BLE001
             log.exception("batch fleet change failed")
             out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "fleet batch raised, see log")
@@ -2042,7 +2047,8 @@ class StaffOpsBot:
         ctx = Ctx(requester, chat_id, card_msg)
         try:
             items = [(str(i[0]), str(i[1])) for i in value.get("items") or [] if isinstance(i, (list, tuple)) and len(i) == 2]
-            out = self.multi.execute_batch(items, value["to"], bool(value.get("dry")), ctx)
+            out = self.multi.execute_batch(items, value["to"], bool(value.get("dry")), ctx,
+                                           progress=Progress(self.lark, chat_id, "批量多人派送", bool(value.get("dry"))))
         except Exception:  # noqa: BLE001
             log.exception("batch multi delivery change failed")
             out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "multi batch raised, see log")
@@ -2114,8 +2120,11 @@ class StaffOpsBot:
         ctx = Ctx(requester, chat_id, card_msg)
         phones = tuple(value.get("phones") or ())
         lines, last_kind = [], DONE
+        menus = list(value.get("menus") or ())
+        bar = Progress(self.lark, chat_id, "批量减菜单权限" if value.get("rm") else "批量加菜单权限（多个菜单）", bool(value.get("dry")))
         with self.grant.people_cache():                    # the same people for every menu: looked up once
-            for st, mid in value.get("menus") or ():
+            for n_done, (st, mid) in enumerate(menus):
+                bar(n_done, 0, len(menus), "·")
                 try:
                     out = self.grant.execute(None, int(st), int(mid), bool(value.get("dry")), ctx, phones, remove=bool(value.get("rm")),
                                              expect=int(value["n"]) if value.get("n") is not None else None)
@@ -2132,6 +2141,7 @@ class StaffOpsBot:
                     last_kind = out.kind
                 if out.kind == ESCALATE:
                     break
+        bar(len(lines) if last_kind == DONE else max(0, len(lines) - 1), 0 if last_kind == DONE else 1, len(menus), "")
         self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> {'减菜单权限' if value.get('rm') else '批量加菜单权限'}（{len(lines)} 个菜单）：\n\n' + "\n\n".join(lines)})
         self._ack(Outcome(last_kind, ""), value)
 
@@ -2148,7 +2158,8 @@ class StaffOpsBot:
             out = self.grant.execute(int(value["gid"]) if value.get("gid") is not None else None, int(value["st"]),
                                     int(value["mid"]), bool(value.get("dry")), ctx, tuple(value.get("phones") or ()),
                                     remove=bool(value.get("rm")), only=only,
-                                    expect=int(value["n"]) if value.get("n") is not None else None)
+                                    expect=int(value["n"]) if value.get("n") is not None else None,
+                                    progress=Progress(self.lark, chat_id, "批量减菜单权限" if value.get("rm") else "批量加菜单权限", bool(value.get("dry"))))
         except Exception:  # noqa: BLE001
             log.exception("grant failed")
             out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "grant execute raised, see log")

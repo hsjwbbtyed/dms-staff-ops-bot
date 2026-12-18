@@ -148,13 +148,16 @@ class StatusService:
             return Outcome(INVALID, "没有可以执行的人：\n" + "\n".join(f"· {x}" for x in problems)), None
         return Outcome(CONFIRM, ""), BatchPlan(tuple(plans), tuple(problems))
 
-    def execute_batch(self, items, status: str, force_dry: bool, ctx: Ctx) -> Outcome:
+    def execute_batch(self, items, status: str, force_dry: bool, ctx: Ctx, progress=None) -> Outcome:
         """`items`: (user_id_str, phone) from the card; each goes through `execute` (re-read, task backup, snapshot, verify)."""
         if status not in STATUS_NAME:
             return Outcome(INVALID, "请求内容不合法，没有修改。")
         done, same, failed, skipped, notes, stop = [], [], [], [], [], False
         target = STATUS_NAME[status]
-        for uid, phone in list(items)[:MAX_BATCH]:
+        items = list(items)[:MAX_BATCH]
+        tick = progress or (lambda *_a: None)
+        for uid, phone in items:
+            tick(len(done) + len(same), len(failed) + len(skipped), len(items), "·")
             if stop:
                 skipped.append(str(phone))
                 continue
@@ -170,6 +173,7 @@ class StatusService:
                     notes.append(out.owner_note)
                 if out.kind in (ESCALATE, DENIED) and out.text.startswith(_STOP):
                     stop = True
+        tick(len(done) + len(same), len(failed) + len(skipped), len(items), "")
         head = (f"批量改为「{target}」：成功 {len(done)} 人" + (f"，无需修改 {len(same)} 人" if same else "")
                 + (f"，失败 {len(failed)} 人" if failed else "") + (f"，未处理 {len(skipped)} 人" if skipped else "") + "。")
         lines = [head] + [f"✅ {x}" for x in done] + [f"➖ {x}" for x in same] + [f"⚠️ {x}" for x in failed] + \

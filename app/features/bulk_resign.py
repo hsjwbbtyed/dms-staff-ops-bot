@@ -126,7 +126,8 @@ class BulkResignService:
         self.audit.log(event="prepared", detail=f"{plan.group_name}/{prefix} n={len(plan.people)} others={len(plan.others)}", **base)
         return Outcome(CONFIRM, f"{plan.group_name} · {prefix}* · {len(plan.people)} 人"), plan
 
-    def execute(self, group_id: int, prefix: str, expect: int, dry: bool, ctx: Ctx, kind: str = "临时工", scope: str = "group") -> Outcome:
+    def execute(self, group_id: int, prefix: str, expect: int, dry: bool, ctx: Ctx, kind: str = "临时工", scope: str = "group",
+                progress=None) -> Outcome:
         dry = dry or self.dry_run
         base = self._base(ctx, dry)
         done, failed, abort = [], [], ""
@@ -149,6 +150,9 @@ class BulkResignService:
                 self.audit.log(event="dry_run", detail=f"{what} n={len(plan.people)}", **base)
                 return Outcome(DRY, f"[试运行] 将把 {len(plan.people)} 人设为离职（{what}），未写入 DMS。")
             streak = 0
+            tick = progress or (lambda done_n, failed_n, total, name: None)
+            total = len(plan.people)
+            tick(0, 0, total, "")
             for w in plan.people:
                 wb = dict(base, target_user_no=w.user_no)
                 try:
@@ -163,11 +167,13 @@ class BulkResignService:
                     self.audit.log(event="ok", detail=what, **wb)
                     done.append(w)
                     streak = 0
+                    tick(len(done), len(failed), total, w.name)
                 except DmsAuthError:
                     raise
                 except (DmsError, DmsRateLimited) as e:
                     self.audit.log(event="dms_error", detail=str(e), **wb)
                     failed.append((w, str(e)[:80]))
+                    tick(len(done), len(failed), total, w.name)
                     streak += 1
                     if streak >= MAX_CONSECUTIVE_FAILS:
                         abort = f"连续 {streak} 人失败，已中止：{e}"
@@ -178,6 +184,7 @@ class BulkResignService:
         except Exception as e:  # noqa: BLE001 - must reach the owner
             log.exception("unhandled error")
             return Outcome(ESCALATE, "机器人内部错误，已转人工处理。" + (f"已设为离职 {len(done)} 人。" if done else ""), repr(e))
+        tick(len(done), len(failed), len(plan.people), "")
         left = len(plan.people) - len(done) - len(failed)
         lines = [f"批量离职（{what}）：已设为离职 {len(done)} 人" + (f"，失败 {len(failed)} 人" if failed else "") + "。"]
         if failed:
@@ -209,3 +216,4 @@ def confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
                     "value": {"act": "bulk_resign", "requester": ctx.requester, "gid": plan.group_id, "prefix": plan.prefix, "kind": plan.kind, "scope": plan.scope,
                               "n": n, "dry": dry, "nonce": nonce}}]}]}
     return with_cancel(card, ctx.requester, "bulk_resign", nonce)
+

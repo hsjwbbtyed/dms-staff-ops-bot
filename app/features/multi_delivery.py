@@ -138,13 +138,15 @@ class MultiDeliveryService:
             return Outcome(INVALID, "没有可以修改的人：\n" + "\n".join(f"· {x}" for x in problems)), None
         return Outcome(CONFIRM, ""), BatchPlan(tuple(plans), tuple(problems), to)
 
-    def execute_batch(self, items, to: str, force_dry: bool, ctx: Ctx) -> Outcome:
+    def execute_batch(self, items, to: str, force_dry: bool, ctx: Ctx, progress=None) -> Outcome:
         """`items`: (user_id_str, phone) pairs from the confirm card. Each person goes through `execute` (re-read, phone
         re-check, snapshot, write, verify). A failure of one person does not stop the others; DMS trouble does."""
         items = list(items)[:MAX_BATCH]
         done, same, failed, skipped, notes = [], [], [], [], []
         stop = False
+        tick = progress or (lambda *_a: None)
         for uid, phone in items:
+            tick(len(done) + len(same), len(failed) + len(skipped), len(items), "·")
             if stop:
                 skipped.append(f"{phone or uid}")
                 continue
@@ -160,6 +162,7 @@ class MultiDeliveryService:
                     notes.append(out.owner_note)
                 if out.kind in (ESCALATE, DENIED) and out.text.startswith(_STOP):
                     stop = True
+        tick(len(done) + len(same), len(failed) + len(skipped), len(items), "")
         head = f"批量{NAME[to]}多人派送：成功 {len(done)} 人" + (f"，无需修改 {len(same)} 人" if same else "") + \
                (f"，失败 {len(failed)} 人" if failed else "") + (f"，未处理 {len(skipped)} 人" if skipped else "") + "。"
         lines = [head] + [f"✅ {x}" for x in done] + [f"➖ {x}" for x in same] + [f"⚠️ {x}" for x in failed] + \

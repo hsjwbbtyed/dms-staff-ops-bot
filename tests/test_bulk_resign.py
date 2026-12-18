@@ -193,3 +193,20 @@ def test_the_name_is_looked_up_as_an_organisation_first_then_as_a_department(tmp
     assert s._find_scope("Nowhere") is None
     s.dms.departments = lambda: [(1, "Twin", "x"), (2, "Twin", "y")]
     assert s._find_scope("twin") == ("many", 2, "twin")                                  # two departments with one name: never guessed
+
+
+def test_bulk_resign_shows_a_progress_bar_that_ends_at_100_percent(tmp_path):
+    import time
+    fake = FakeDms()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 批量离职 类型=临时工 组织=EWR Sorting Management 姓名开头=EWR")
+    end = time.time() + 5
+    while not lark.sent and time.time() < end:
+        time.sleep(0.02)
+    value = lark.sent[-1][1]["elements"][1]["actions"][0]["value"]
+    b.on_card(_click(value))
+    b._pool.shutdown(wait=True)
+    bars = [c for _t, c in lark.sent if "update_multi" in str(c.get("config"))]
+    assert len(bars) == 1 and "0 / 3" in str(bars[0]) and "░░░░░░░░░░░░░░░░░░░░" in str(bars[0])        # sent once, at 0 %
+    last = lark.updates[-1][1]
+    assert "100%" in str(last) and "已处理 **3 / 3**" in str(last) and "已完成" in str(last["header"]) and len(fake.writes) == 3

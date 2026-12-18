@@ -132,6 +132,15 @@ class FakeLark:
     def react(self, message_id, emoji=""):
         self.reactions.append(message_id)
         self.reaction_emojis = getattr(self, "reaction_emojis", []) + [emoji or "DONE"]
+    def send_card_id(self, chat_id, card):
+        self.sent.append(("interactive", card))
+        self.card_ids = getattr(self, "card_ids", []) + [f"pm_{len(self.sent)}"]
+        return self.card_ids[-1]
+
+    def update_card(self, message_id, card):
+        self.updates = getattr(self, "updates", []) + [(message_id, card)]
+        return True
+
     def send(self, receive_id, msg_type, content, id_type="chat_id", reply_to=""):
         if id_type == "open_id":                      # a DM to a person (the owner): kept apart from chat messages
             self.owner.append(json.dumps(content, ensure_ascii=False))
