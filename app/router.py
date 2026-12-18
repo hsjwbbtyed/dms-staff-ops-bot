@@ -298,7 +298,7 @@ MENU_FORMS = {
     "recall_msg": ("撤回机器人发的消息 · Delete the bot's messages", [("n", "撤回几条（填数字，1 到 10）· How many to delete (1 to 10)",
                    "如 3：撤回机器人在本群最近发的 3 条消息 · e.g. 3: deletes the bot's last 3 messages in this chat")], "撤回消息 {n}"),
 }
-OPTIONAL_FIELDS = {"undo": {"phone"}}
+OPTIONAL_FIELDS = {"undo": {"phone"}, "create_emp": {"dept"}}       # create_emp: 部门 is a drop-down OR a typed box (checked in the bot)
 UNKNOWN = "没看懂这条指令。发「帮助」查看用法。"
 
 

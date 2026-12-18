@@ -326,6 +326,16 @@ class StaffOpsBot:
         self._submit(self._pool, self._safe_reply, card_msg, f"【{label}】\n{HELP_LINES.get(key, '')}\n{HELP_EN.get(key, '')}\n\n发给我：@我 + 上面任一写法（< > 里换成真实内容）。常用写法 / Send me: @me + any form above (replace < > with real values). Examples:\n{usage}")
         return toast("info", "用法已发到对话里。 Usage sent to the chat.")
 
+    def _dept_options(self) -> list[tuple[str, str]]:
+        """The department drop-down: only the big groups (down to a region such as NE Team): Lark shows a limited number of
+        options, and anything deeper (station, "… Sorting Management") is typed in the second box. [(label, deptId)]"""
+        depts: list[tuple[str, str]] = []
+        for did, _n, path in self.create.dms.dept_paths_cached():
+            segs = [x.strip() for x in path.split(" / ") if x.strip()]
+            if 0 < len(segs) <= self._DEPT_DEPTH:
+                depts.append((" / ".join(segs[1:] if len(segs) > 1 else segs)[:100], str(did)))
+        return depts[:self._DEPT_MAX]
+
     def _send_form(self, chat_id: str, card_msg: str, requester: str, key: str, private: bool) -> None:
         title, fields, _tpl = MENU_FORMS[key]
         opt = OPTIONAL_FIELDS.get(key, set())
@@ -339,6 +349,21 @@ class StaffOpsBot:
             else:
                 els.append({"tag": "input", "name": name, "required": name not in opt, "label": lab, "label_position": "top",
                             "placeholder": {"tag": "plain_text", "content": hint or label}, "max_length": 200})
+        if key == "create_emp":                                # 部门: a drop-down of the big groups + an optional typed box for deeper ones
+            try:
+                opts = self._dept_options()
+            except Exception:  # noqa: BLE001 - the drop-down is a convenience; typing the name still works
+                log.exception("department list failed; the card will take a typed department")
+                opts = []
+            if opts:
+                i = next(n for n, e in enumerate(els) if e.get("name") == "dept")
+                els[i] = {"tag": "select_static", "name": "dept", "required": False,
+                          "placeholder": {"tag": "plain_text", "content": "部门（点开选大类，如 NE Team）· Department (pick a group, e.g. NE Team)"},
+                          "options": [{"text": {"tag": "plain_text", "content": t}, "value": v} for t, v in opts]}
+                els.insert(i + 1, {"tag": "input", "name": "dept_text", "required": False,
+                                   "label": {"tag": "plain_text", "content": "更具体的部门（可选）· A more specific department (optional)"},
+                                   "label_position": "top", "max_length": 200,
+                                   "placeholder": {"tag": "plain_text", "content": "要更具体就手写，如 JFK；不写就用上面选的 · type it for a deeper one, e.g. JFK"}})
         els.append({"tag": "button", "name": "submit", "action_type": "form_submit", "type": "primary",
                     "text": {"tag": "plain_text", "content": "提交 Submit"},
                     "value": {"act": "menu_form", "requester": requester, "key": key, "private": private, "qid": card_msg}})
@@ -382,6 +407,13 @@ class StaffOpsBot:
         vals: dict[str, str] = {}
         for name, label, hint in fields:
             raw = str((form or {}).get(name) or "").strip()[:500]      # the input box limits length only in the client
+            if key == "create_emp" and name == "dept":          # drop-down id OR the typed box (typed wins); one of them is needed
+                typed = " ".join(str((form or {}).get("dept_text") or "").split())[:300]
+                if raw.isdigit() and not typed:
+                    raw = next((n for did, n, _p in self.create.dms.dept_paths_cached() if str(did) == raw), "")
+                raw = typed or raw
+                if not raw:
+                    return toast("error", "请选部门，或在「更具体的部门」里手写。")
             if isinstance(hint, tuple) and raw not in [v for _t, v in hint]:
                 return toast("error", f"请选择「{label}」。")
             if not raw and name not in opt:
@@ -425,14 +457,7 @@ class StaffOpsBot:
         keep = keep or {}
         try:
             try:
-                # the drop-down holds the big groups only (a region such as NE Team): Lark shows a limited number of options, and the
-                # deeper levels (station, "… Sorting Management") are typed in the second box
-                depts = []
-                for did, _n, path in self.create.dms.dept_paths_cached():
-                    segs = [x.strip() for x in path.split(" / ") if x.strip()]
-                    if 0 < len(segs) <= self._DEPT_DEPTH:
-                        depts.append((" / ".join(segs[1:] if len(segs) > 1 else segs)[:100], str(did)))
-                depts = depts[:self._DEPT_MAX]
+                depts = self._dept_options()
             except Exception:  # noqa: BLE001 - the dropdown is a convenience; typing the name still works
                 log.exception("department list failed; the card will take a typed department")
                 depts = []

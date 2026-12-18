@@ -184,3 +184,27 @@ def test_create_hub_dropdown_opens_the_employee_and_temp_forms_and_bare_words_op
     b._handle(Ctx("ou_1", "oc_1", "om_9"), "@_user_1 新增临时工")            # clearly a temp worker: straight to that form
     wait(len(lark.sent) + 1)
     assert "create_form" in str(lark.sent[-1][1])
+
+
+def test_the_employee_form_has_the_department_dropdown_and_a_typed_override(tmp_path):
+    import time
+    b, lark = _bot(tmp_path, FakeDms())
+    b._send_form("oc_1", "om_1", "ou_1", "create_emp", True)
+    els = lark.sent[-1][1]["elements"][0]["elements"]
+    names = [e.get("name") for e in els]
+    assert names == ["job", "phone", "org", "post", "dept", "dept_text", "submit"]
+    pick = next(e for e in els if e.get("name") == "dept")
+    assert pick["tag"] == "select_static" and pick["required"] is False and [o["value"] for o in pick["options"]] == ["88"]
+    assert next(e for e in els if e.get("name") == "dept_text")["required"] is False
+    submit = els[-1]["value"]
+    seen = []
+    b._pool.submit = lambda fn, ctx, text: seen.append(text)
+    base = {"job": "GU700043", "phone": "7725550001", "org": "DFW01", "post": "Dispatcher"}
+
+    def go(form):
+        ev = _click(submit)
+        ev.event.action.form_value = form
+        return b.on_card(ev).toast.content
+    assert "部门" in go({**base, "dept": "", "dept_text": ""})                               # neither: asked for
+    assert "已提交" in go({**base, "dept": "88", "dept_text": ""}) and seen[-1].endswith("Dispatcher NE Team")
+    assert "已提交" in go({**base, "dept": "88", "dept_text": "JFK"}) and seen[-1].endswith("Dispatcher JFK")      # typed wins
