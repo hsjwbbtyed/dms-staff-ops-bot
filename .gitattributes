@@ -1,0 +1,7 @@
+# Docs are append-only: when two branches both change one of these files, git keeps BOTH sides' lines
+# (union merge) instead of stopping on a conflict where someone might pick one side and drop the other.
+README.md              merge=union
+docs/PROGRESS.md       merge=union
+docs/CONFIG.md         merge=union
+docs/PITFALLS.md       merge=union
+docs/GET_DMS_TOKEN.md  merge=union

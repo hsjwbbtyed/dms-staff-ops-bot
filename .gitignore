@@ -1,5 +1,7 @@
 .env
-audit.db
+*.db
+*.har
+*.log
 __pycache__/
 .pytest_cache/
-*.har
+.venv/
