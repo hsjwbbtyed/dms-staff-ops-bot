@@ -425,7 +425,14 @@ class StaffOpsBot:
         keep = keep or {}
         try:
             try:
-                depts = [(path[:100], str(did)) for did, _n, path in self.create.dms.dept_paths_cached() if path.strip()]
+                # the drop-down holds the big groups only (a region such as NE Team): Lark shows a limited number of options, and the
+                # deeper levels (station, "… Sorting Management") are typed in the second box
+                depts = []
+                for did, _n, path in self.create.dms.dept_paths_cached():
+                    segs = [x.strip() for x in path.split(" / ") if x.strip()]
+                    if 0 < len(segs) <= self._DEPT_DEPTH:
+                        depts.append((" / ".join(segs[1:] if len(segs) > 1 else segs)[:100], str(did)))
+                depts = depts[:self._DEPT_MAX]
             except Exception:  # noqa: BLE001 - the dropdown is a convenience; typing the name still works
                 log.exception("department list failed; the card will take a typed department")
                 depts = []
@@ -437,20 +444,28 @@ class StaffOpsBot:
                     el["default_value"] = str(keep[name])[:200]
                 return el
 
+            def opt_inp(name: str, label: str, hint_: str) -> dict:
+                el = inp(name, label, hint_)
+                el["required"] = False
+                return el
+
             def dept_el(dropdown: bool) -> dict:
                 if dropdown and depts:
-                    el = {"tag": "select_static", "name": "dept", "required": True,
-                          "placeholder": {"tag": "plain_text", "content": "部门（点开选择，可输入关键字搜索）· Department (open to pick, type to search)"},
+                    el = {"tag": "select_static", "name": "dept", "required": False,
+                          "placeholder": {"tag": "plain_text", "content": "部门（点开选大类，如 NE Team）· Department (pick a group, e.g. NE Team)"},
                           "options": [{"text": {"tag": "plain_text", "content": t}, "value": v} for t, v in depts]}
                     if keep.get("dept") in {v for _t, v in depts}:
                         el["initial_option"] = keep["dept"]
                     return el
-                return inp("dept", "部门 · Department", "DMS 里的部门名，如 NE Team · department name in DMS, e.g. NE Team")
+                el = inp("dept", "部门 · Department", "DMS 里的部门名，如 NE Team · department name in DMS, e.g. NE Team")
+                return el
 
             def build(dropdown: bool) -> dict:
                 els = [inp("org", "组织 / 车队 · Organisation / fleet", "车队或站点的名字，如 TAL-AMG（不分大小写）· fleet or site name, e.g. TAL-AMG (case-insensitive)"),
                        inp("post", "岗位 · Post", "如 DSP Sorter（写一部分也行）· e.g. DSP Sorter (part of the name is fine)"),
                        dept_el(dropdown),
+                       opt_inp("dept_text", "更具体的部门（可选）· A more specific department (optional)",
+                               "要更具体就手写，如 JFK；不写就用上面选的 · type it if you need one deeper, e.g. JFK; empty = the pick above"),
                        inp("phones", "手机号（多个用空格、逗号隔开，最多 5 个）· Phones (space/comma separated, max 5)", "如 · e.g. 7725550001 7725550002"),
                        inp("email", "接收初始密码的邮箱 · Email that receives the initial password", "如 · e.g. name@gmail.com"),
                        {"tag": "button", "name": "submit", "action_type": "form_submit", "type": "primary",
@@ -532,8 +547,10 @@ class StaffOpsBot:
         denied = self._access(fcfg, chat_id, clicker, _ACT_KEY.get("create", "create"))
         if denied or not fcfg.enabled or "create" not in self._features_on(clicker):
             return toast("error", denied or "该功能暂未开通，或你没有使用权限。")
-        vals = {k: " ".join(str((form or {}).get(k) or "").split())[:300] for k in ("org", "post", "dept", "phones", "email")}
-        for k, label in (("org", "组织 / 车队"), ("post", "岗位"), ("dept", "部门"), ("phones", "手机号"), ("email", "邮箱")):
+        vals = {k: " ".join(str((form or {}).get(k) or "").split())[:300] for k in ("org", "post", "dept", "dept_text", "phones", "email")}
+        if vals["dept_text"]:                                # a typed, more specific department wins over the drop-down's region
+            vals["dept"] = vals["dept_text"]
+        for k, label in (("org", "组织 / 车队"), ("post", "岗位"), ("dept", "部门（选一个，或在下面手写更具体的）"), ("phones", "手机号"), ("email", "邮箱")):
             if not vals[k]:
                 return toast("error", f"请填写「{label}」。")
         if not self.limiter.allow(clicker):
@@ -870,6 +887,7 @@ class StaffOpsBot:
         return bool(private) or self._grant_admin(requester)
 
     CREATE_KEYS = frozenset({"create", "create_ext", "create_emp", "create_hub"})
+    _DEPT_DEPTH, _DEPT_MAX = 3, 90          # drop-down: the groups down to the region (root / 大区), at most this many
     CREATE_SUB = frozenset({"create", "create_ext", "create_emp"})
 
     def _create_admin(self, open_id: str) -> bool:

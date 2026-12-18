@@ -580,24 +580,51 @@ def test_a_name_that_does_not_match_sends_the_card_back_with_the_other_fields_ke
     b._create_from_form("oc_1", "m", "ou_1", True, {"org": "TAL-XX", "post": "sorter", "dept": "86", "phones": "7725550001", "email": "a@gmail.com"})
     assert seen == []                                                          # nothing was handed on
     els = lark.sent[-1][1]["elements"][0]["elements"]
-    kept = {e["name"]: e.get("default_value") or e.get("initial_option") for e in els if "name" in e and e["name"] != "submit"}
+    kept = {e["name"]: e.get("default_value") or e.get("initial_option") for e in els if "name" in e and e["name"] not in ("submit", "dept_text")}
     assert kept == {"org": "TAL-XX", "post": "sorter", "dept": "86", "phones": "7725550001", "email": "a@gmail.com"}
     assert "你是不是想写：TAL-AMG" in lark.sent[-1][1]["elements"][1]["elements"][0]["content"]
 
 
-def test_a_huge_department_tree_becomes_a_typed_box_and_a_refused_send_is_reported(tmp_path):
+def test_the_department_dropdown_holds_only_the_big_groups_and_a_typed_box_takes_anything_deeper(tmp_path):
     cfg = Config(create=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=["ou_1"])
     lark = FakeLark()
     c = FakeMenuDms().client()
-    c.dept_paths_cached = lambda: [(i, f"部门{i}", "总部 / 华东大区 / 上海分拣中心 / " + f"第{i}号分拣管理部" * 3) for i in range(1, 400)]
+    rows = [(1, "Gofo-Express-Dept", "Gofo-Express-Dept"), (2, "US Operations Management", "Gofo-Express-Dept / US Operations Management")]
+    for r, region in enumerate(("NE Team", "WE Team", "MS Team", "GL Team", "TX Team", "FL Team", "PR Team")):
+        rows.append((10 + r, region, f"Gofo-Express-Dept / US Operations Management / {region}"))
+        for i in range(60):                                                    # stations and their "… Sorting Management" departments
+            rows.append((1000 + r * 1000 + i * 2, f"S{i}", f"Gofo-Express-Dept / US Operations Management / {region} / S{i}"))
+            rows.append((1001 + r * 1000 + i * 2, f"S{i} Sorting Management", f"Gofo-Express-Dept / US Operations Management / {region} / S{i} / S{i} Sorting Management"))
+    c.dept_paths_cached = lambda: rows
     b = StaffOpsBot(cfg, c, Audit(str(tmp_path / "d.db")), lark)
     b._send_create_form("oc_1", "m", "ou_1", True)
     els = lark.sent[-1][1]["elements"][0]["elements"]
-    assert els[2]["tag"] == "input" and "太多" in str(lark.sent[-1][1]["elements"][1])
-    assert len(__import__("json").dumps(lark.sent[-1][1], ensure_ascii=False).encode()) < 26000
+    pick = next(e for e in els if e.get("name") == "dept")
+    labels = [o["text"]["content"] for o in pick["options"]]
+    assert pick["tag"] == "select_static" and pick["required"] is False and len(labels) == 9           # root, 大区 group, 7 regions: no station, no "Sorting Management"
+    assert {"NE Team", "WE Team", "MS Team", "GL Team", "TX Team", "FL Team", "PR Team"} <= {x.split(" / ")[-1] for x in labels}
+    assert not any("Sorting" in x for x in labels)
+    typed = next(e for e in els if e.get("name") == "dept_text")
+    assert typed["tag"] == "input" and typed["required"] is False
     lark.send = lambda *a, **k: False
     b._send_create_form("oc_1", "m", "ou_1", True)
     assert "卡片没能发出来" in lark.replies[-1]
+
+
+def test_a_typed_department_wins_over_the_dropdown_and_one_of_them_is_required(tmp_path):
+    cfg = Config(create=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=["ou_1"], reset_it_open_ids=["ou_1"], reset_email_domains=["gofo.com"])
+    b = StaffOpsBot(cfg, FakeMenuDms().client(), Audit(str(tmp_path / "e.db")), FakeLark())
+    from types import SimpleNamespace as NS
+    val = {"act": "create_form", "requester": "ou_1", "private": True, "qid": "m"}
+    got = []
+    b._submit = lambda pool, fn, *a: got.append(a[-1])
+    ev = lambda form: NS(event=NS(action=NS(value=val, form_value=form), operator=NS(open_id="ou_1"), context=NS(open_chat_id="oc_1", open_message_id="c")))
+    base = {"org": "TAL-AMG", "post": "sorter", "phones": "7725550001", "email": "a@gofo.com"}
+    assert "部门" in b.on_card(ev({**base, "dept": "", "dept_text": ""})).toast.content            # neither: refused
+    b.on_card(ev({**base, "dept": "12", "dept_text": "JFK"}))
+    assert got[-1]["dept"] == "JFK"                                                                # the typed one
+    b.on_card(ev({**base, "dept": "12", "dept_text": ""}))
+    assert got[-1]["dept"] == "12"
 
 
 def test_result_menus_are_grouped_by_parent_for_the_card():
