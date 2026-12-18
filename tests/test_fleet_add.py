@@ -1801,3 +1801,36 @@ def test_fleets_of_a_site_routing_bot_flow_and_menu(tmp_path):
     b2, lark2 = qbot(["ou_other"])
     b2._handle(CTX, "@_user_1 DFW01 有哪些车队")
     assert "没有使用" in lark2.replies[-1]
+
+
+def test_english_sentence_with_commas_for_and_a_space_after_the_dash_adds_every_organisation(tmp_path):
+    fake = _internal_fake()
+    _no_external(fake)
+    b, lark = _internal_bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 add 7725550001 driver for LDJ- M88, and TEST-DSP")
+    assert lark.sent, lark.replies
+    (msg_type, card), = lark.sent
+    body = card["elements"][0]["text"]["content"]
+    assert "共 2 个组织" in body and "LDJ-M88" in body and "TEST-DSP" in body
+    value = card["elements"][1]["actions"][0]["value"]
+    assert sorted(p[0] for p in value["pairs"]) == [2, 158]
+
+
+def test_the_same_sentence_with_an_employee_number_and_the_post_first(tmp_path):
+    fake = _internal_fake()
+    _no_external(fake)
+    b, lark = _internal_bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 add GL508901 driver for LDJ-M88, TEST- DSP, and LDJ-LGT")
+    assert lark.sent, lark.replies
+    body = lark.sent[-1][1]["elements"][0]["text"]["content"]
+    assert "共 3 个组织" in body and "LDJ-M88" in body and "TEST-DSP" in body and "LDJ-LGT" in body
+    value = lark.sent[-1][1]["elements"][1]["actions"][0]["value"]
+    assert value["act"] == "internal_post" and len(value["pairs"]) == 3
+
+
+def test_the_exact_sentence_from_the_group_is_read_as_one_person_a_post_and_four_organisations():
+    from app.router import route
+    r = route("@_user_1 add GL700215 Station Operations Specialist for GAD-NEL, GAD- MVN, GAD-CNS, and GAD-SSG")
+    assert r.feature == "fleet_add" and r.job == "GL700215"
+    assert {"Station", "Operations", "Specialist", "GAD-NEL", "GAD-CNS", "GAD-SSG"} <= set(r.words) and "for" not in r.words and "and" not in r.words
+    assert "GAD-" in r.words and "MVN" in r.words                      # the service glues "GAD-" + "MVN" back into the organisation GAD-MVN
