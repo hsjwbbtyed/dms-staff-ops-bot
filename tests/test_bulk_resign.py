@@ -1,0 +1,147 @@
+"""批量离职: internal temp workers of one organisation whose name starts with a prefix."""
+import json
+from types import SimpleNamespace as NS
+
+import httpx
+
+from app.bot import StaffOpsBot
+from app.config import Config, FeatureCfg
+from app.core.audit import Audit
+from app.core.dms import DmsClient, StaticTokenProvider
+from app.core.outcome import CONFIRM, DONE, DRY, ESCALATE, INVALID, NOTFOUND, Ctx
+from app.features.bulk_resign import BulkResignService
+from app.router import BULK_RESIGN, route
+from tests.helpers import FakeLark
+
+CTX = Ctx("ou_1", "oc_1", "om_1")
+GROUPS = [{"groupId": 50, "groupName": "EWR Sorting Management", "type": 8}, {"groupId": 51, "groupName": "DFW01", "type": 3}]
+# id, real name, status, mold, organisations
+PEOPLE = [("E1", "EWR Alice", "0", "1", ["EWR Sorting Management"]), ("E2", "EWR Bob", "0", "1", ["EWR Sorting Management"]),
+          ("E3", "ewr carol", "0", "1", ["EWR Sorting Management"]),                      # case does not matter
+          ("E4", "John EWR", "0", "1", ["EWR Sorting Management"]),                       # does not START with it
+          ("E5", "EWR Dave", "1", "1", ["EWR Sorting Management"]),                       # already 离职
+          ("E6", "EWR Erin", "0", "1", ["EWR Sorting Management", "DFW01"]),              # also in another organisation
+          ("E7", "EWR Frank", "0", "0", ["EWR Sorting Management"])]                      # 正式员工, not a temp worker
+
+
+class FakeDms:
+    def __init__(self, fail_for=()):
+        self.status = {p[0]: p[2] for p in PEOPLE}
+        self.writes, self.fail_for = [], set(fail_for)
+
+    def handler(self, req: httpx.Request):
+        path, ok = req.url.path, (lambda d: httpx.Response(200, json={"code": 200, "data": d}))  # noqa: E731
+        body = json.loads(req.content) if req.content else {}
+        if path.endswith("/getActiveAuthGroupDropBox"):
+            return ok(GROUPS)
+        if path.endswith("/internalStaffUserPage/desensitize"):
+            assert body["groupId"] == 50 and body["userMold"] == "1"
+            recs = [{"userIdStr": i, "userId": n, "userNo": f"90{n}", "userName": "E***", "groupNames": ",".join(g), "status": self.status[i],
+                     "userMold": m} for n, (i, _name, _s, m, g) in enumerate(PEOPLE, 1) if m == "1" and "EWR Sorting Management" in g]
+            return ok({"records": recs, "total": len(recs), "size": 50, "current": 1, "pages": 1})
+        if path.endswith("/getUserDetail"):
+            n, (i, name, _s, m, g) = next((n, p) for n, p in enumerate(PEOPLE, 1) if p[0] == body["userIdStr"])
+            return ok({"userId": n, "userNo": f"90{n}", "userName": name, "status": self.status[i], "userMold": m, "phoneNumber": "7725550001",
+                       "baseUserGroupsInfoVOS": [], "depts": [88]})
+        if path.endswith("/internalStaffUserUpdate"):
+            uid = body["userId"]
+            i = PEOPLE[uid - 1][0]
+            if i in self.fail_for:
+                return httpx.Response(200, json={"code": 500, "msg": "boom", "data": None})
+            self.writes.append(body)
+            self.status[i] = body["status"]
+            return ok(True)
+        return httpx.Response(404)
+
+    def client(self):
+        return DmsClient("https://x/prod-api", "tag", StaticTokenProvider("t"), transport=httpx.MockTransport(self.handler))
+
+
+def svc(tmp_path, fake, dry=False):
+    return BulkResignService(fake.client(), Audit(str(tmp_path / "a.db")), dry)
+
+
+def test_router_reads_the_three_filters():
+    for t in ("批量离职 组织=EWR Sorting Management 姓名开头=EWR", "批量离职 所属组织为EWR Sorting Management，姓名开头为EWR",
+              "批量设为离职 组织:EWR Sorting Management 姓名以EWR开头"):
+        r = route("@_user_1 " + t)
+        assert r.feature == BULK_RESIGN and r.site == "EWR Sorting Management" and r.rest == "EWR", t
+    assert route("@_user_1 离职 7725550001").feature == "status"
+
+
+def test_prepare_applies_exactly_the_three_filters_and_writes_nothing(tmp_path):
+    fake = FakeDms()
+    out, plan = svc(tmp_path, fake).prepare("ewr sorting management", "EWR", CTX)
+    assert out.kind == CONFIRM and [w.name for w in plan.people] == ["EWR Alice", "EWR Bob", "ewr carol"]      # not John EWR, Dave (left), Frank (正式)
+    assert len(plan.others) == 1 and "EWR Erin" in plan.others[0] and fake.writes == []                       # Erin is also in DFW01: listed, never touched
+
+
+def test_prepare_refusals(tmp_path):
+    s = svc(tmp_path, FakeDms())
+    assert s.prepare("", "EWR", CTX)[0].kind == INVALID and s.prepare("EWR Sorting Management", "", CTX)[0].kind == INVALID
+    assert s.prepare("EWR Sorting Management", "E", CTX)[0].kind == INVALID                  # a one-letter prefix is far too wide
+    out, _ = s.prepare("No Such Org", "EWR", CTX)
+    assert out.kind == NOTFOUND and "找不到所属组织" in out.text
+    out, _ = s.prepare("EWR Sorting Management", "ZZZ", CTX)
+    assert out.kind == NOTFOUND and "没有符合条件" in out.text
+
+
+def test_execute_sets_each_person_to_left_verifies_and_audits_before_and_after(tmp_path):
+    import sqlite3
+    fake = FakeDms()
+    s = svc(tmp_path, fake)
+    out = s.execute(50, "EWR", 3, False, CTX)
+    assert out.kind == DONE and "已设为离职 3 人" in out.text
+    assert sorted(w["userName"] for w in fake.writes) == ["EWR Alice", "EWR Bob", "ewr carol"] and all(w["status"] == "1" and w["userType"] == "00" for w in fake.writes)
+    assert fake.status["E4"] == "0" and fake.status["E6"] == "0" and fake.status["E7"] == "0"             # nobody else moved
+    ev = [r[0] for r in sqlite3.connect(tmp_path / "a.db").execute("select event from audit order by rowid")]
+    assert ev.count("attempt") == 3 and ev.count("ok") == 3
+
+
+def test_execute_refuses_when_the_list_changed_dry_run_and_repeated_failures(tmp_path):
+    fake = FakeDms()
+    assert svc(tmp_path, fake).execute(50, "EWR", 2, False, CTX).kind == INVALID and fake.writes == []     # the card said 2, it is 3 now
+    assert svc(tmp_path, fake).execute(50, "EWR", 3, True, CTX).kind == DRY and fake.writes == []
+    bad = FakeDms(fail_for=["E1", "E2", "E3"])
+    out = svc(tmp_path, bad).execute(50, "EWR", 3, False, CTX)
+    assert out.kind == ESCALATE and "连续 3 人失败" in out.text and bad.writes == []
+
+
+def _bot(tmp_path, fake, allowed=("ou_1",)):
+    cfg = Config(status=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=list(allowed), reset_it_open_ids=["ou_1"])
+    lark = FakeLark()
+    return StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "b.db")), lark), lark
+
+
+def _click(value, who="ou_1", chat="oc_1", card="cardB"):
+    return NS(event=NS(action=NS(value=value, form_value=None), operator=NS(open_id=who),
+                       context=NS(open_chat_id=chat, open_message_id=card)))
+
+
+def test_bot_flow_card_click_once_and_access(tmp_path):
+    import time
+    fake = FakeDms()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 批量离职 组织=EWR Sorting Management 姓名开头=EWR")
+    end = time.time() + 5
+    while not lark.sent and time.time() < end:
+        time.sleep(0.02)
+    (_t, card), = lark.sent
+    text = str(card)
+    assert "将把 3 人设为【离职】" in text and "EWR Alice" in text and "John EWR" not in text and fake.writes == []
+    value = card["elements"][1]["actions"][0]["value"]
+    assert value["act"] == "bulk_resign" and value["n"] == 3
+    assert b.on_card(_click(value, who="ou_evil")).toast.content.startswith("只有发起人")
+    assert "处理中" in b.on_card(_click(value)).toast.content
+    b._pool.shutdown(wait=True)
+    assert len(fake.writes) == 3
+    assert "已处理过" in b.on_card(_click(value)).toast.content and len(fake.writes) == 3
+
+
+def test_bot_only_the_it_group_or_owner_may_start_it(tmp_path):
+    fake = FakeDms()
+    b, lark = _bot(tmp_path, fake, allowed=["ou_1", "ou_2"])
+    b._handle(Ctx("ou_2", "oc_1", "om_2"), "@_user_1 批量离职 组织=EWR Sorting Management 姓名开头=EWR")      # in the bot list, not IT / owner
+    import time
+    time.sleep(0.3)
+    assert lark.sent == [] and fake.writes == []

@@ -542,6 +542,15 @@ class DmsClient:
         if body.get("data") is not True:
             raise DmsError(body.get("code"), f"update returned data={body.get('data')!r}")
 
+    def update_internal_status(self, detail: dict, status: str) -> None:
+        """Save an INTERNAL employee with this status (在职 "0" / 离职 "1"), organisations and posts unchanged. Same body as the
+        修改 dialog (HAR-verified for the organisation/post save), userType "00"."""
+        payload = build_update_payload(detail, status, None)
+        payload["userType"] = "00"
+        body = self._call("POST", "/bas-baseapi/pc/user-info/internalStaffUserUpdate", json=payload, retry_limited=1)
+        if body.get("data") is not True:
+            raise DmsError(body.get("code"), f"update returned data={body.get('data')!r}")
+
     def reset_external_and_send(self, user_id_str: str, email: str) -> None:
         self._call("GET", f"/bas-baseapi/pc/user-info/resetPwd/{user_id_str}", retry_limited=1)
         self._call("POST", "/bas-baseapi/pc/user-info/sendUserPwd",

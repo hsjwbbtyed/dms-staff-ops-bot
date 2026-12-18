@@ -15,6 +15,7 @@ MULTI = "multi_delivery"           # switch 多人派送 on / off for a driver (
 FLEET_BATCH = "fleet_batch"        # several lines, each one 添加 / 移除 <手机号> <组织> <岗位>: one confirm card for all of them
 FLEET_MULTI = "fleet_multi"        # one message that adds and removes posts of the same person in the same group
 UNDO = "undo"                      # put an employee back to the state before the bot's last change
+BULK_RESIGN = "bulk_resign"        # set many internal temp workers to 离职 by filters (organisation + name prefix); admin, STATUS switch
 QUERY_SITE = "query_site"        # "which 车队 are under 站点 X?" (read-only, same switch as 查询)
 QUERY_ORG = "query_org"            # "does fleet X exist?" (read-only, same switch as 查询)
 STATUS, RESET, GRANT, FLEET, FLEET_REMOVE, QUERY = ("status", "reset_pwd", "menu_grant", "fleet_add", "fleet_remove",
@@ -111,6 +112,9 @@ _CREATE_EXT_WORD = re.compile(r"(?:创建|新建|开户|录入|建)\s*(?:一个|
 # "新增临时工" / "添加临时工账号" / "新增一个临时员工": creating an internal temp-worker account, never a post; "新增司机" / "新增外部员工" on its own: a new driver account
 _TEMP_CREATE = re.compile(r"(?:新增|添加|增加|新建|新开|开)\s*(?:一个|个)?\s*临时(?:工|员工)(?:账号|账户)?")
 _EMP_CREATE = re.compile(r"(?:创建|新建|新增|开通)\s*(?:一个|个)?\s*(?:内部正式员工|内部员工|正式员工)(?:账号|账户)?|\bcreate\s+(?:an?\s+)?(?:internal\s+)?employee\b", re.I)
+_BULK_RESIGN = re.compile(r"批量\s*(?:设[置为成]?|改[为成]?|办|做)?\s*离职|\bbulk\s+(?:resign|deactivate)\b", re.I)
+_BULK_ORG = re.compile(r"(?:所属)?组织\s*(?:字段)?\s*(?:为|是|=|:|：)\s*(.+?)\s*(?=$|[,，。；;]|姓名|名字|\bname\b)", re.I)
+_BULK_PREFIX = re.compile(r"(?:姓名|名字|name)\s*(?:开头为|开头是|开头\s*[=:：]?|以|starts?\s*with|[=:：])\s*([^\s,，。；;=:：]+?)\s*(?:开头)?(?=\s|$|[,，。；;])", re.I)
 _EXT_CREATE_BARE = re.compile(r"^\s*(?:新增|添加|增加|新建|新开)\s*(?:一个|个)?\s*(?:外部员工|外部|司机)(?:账号|账户)?\s*$")
 _CREATE_WORD = re.compile(r"创建|新建|开户|建账号|建账户|建号|开账号|\b(?:create|new\s+accounts?)\b", re.I)
 _CREATE_FILLER = {"账号", "账户", "帐号", "个", "临时工", "account", "accounts", "for", "of"}
@@ -488,6 +492,10 @@ def route_raw(text: str) -> Route | None:
     if m:                                   # keep the email's digits out of phone extraction
         text = text[:m.start()] + " " + text[m.end():]
     t = re.sub(r"[把将给为对](?=[+\d(])", " ", _squash(strip_mentions(text)))      # "把7725550001加到…": the 把 glued to a number
+    if _BULK_RESIGN.search(t):                                   # "批量离职 组织=EWR Sorting Management 姓名开头=EWR"
+        org, pre = _BULK_ORG.search(t), _BULK_PREFIX.search(t)
+        return Route(BULK_RESIGN, None, dry="试运行" in t or bool(re.search(r"\bdry\b", t, re.I)),
+                     site=org.group(1).strip() if org else "", rest=pre.group(1).strip() if pre else "")
     if _EXT_CREATE_BARE.match(t):
         return Route(CREATE_EXT, None)
     em = _EMP_CREATE.search(t)
