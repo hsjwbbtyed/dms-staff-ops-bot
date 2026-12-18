@@ -159,3 +159,23 @@ def test_the_type_filter_is_real_regular_employees_are_selected_only_when_asked_
     assert out.kind == CONFIRM and [w.name for w in plan.people] == ["EWR Frank"] and plan.kind == "正式员工"      # only when asked for
     out = s.execute(50, "EWR", 3, False, CTX, kind="临时工")
     assert out.kind == DONE and fake.status["E7"] == "0"                                    # the 正式员工 E7 was never touched
+
+
+def test_menu_button_and_form_need_no_phone_and_only_admins_see_them(tmp_path):
+    import time
+    from app.router import MENU_FORMS
+    title, fields, tpl = MENU_FORMS["bulk_resign"]
+    assert [f[0] for f in fields] == ["kind", "org", "prefix"] and "手机" not in str(fields) and tpl.startswith("批量离职 类型={kind}")
+    fake = FakeDms()
+    b, lark = _bot(tmp_path, fake, allowed=["ou_1", "ou_2"])
+    b._handle(CTX, "@_user_1 菜单")
+    assert "批量离职" in str(lark.sent[-1][1])
+    b._handle(Ctx("ou_2", "oc_1", "om_2"), "@_user_1 菜单")                                  # in the bot list, not an admin
+    assert "批量离职" not in str(lark.sent[-1][1])
+    n = len(lark.sent)
+    b._handle(Ctx("ou_1", "oc_1", "om_3"), "@_user_1 批量离职")                               # bare words: the form, not an error
+    assert len(lark.sent) == n + 1 and "kind" in str(lark.sent[-1][1]) and "org" in str(lark.sent[-1][1])
+    b._handle(Ctx("ou_1", "oc_1", "om_4"), "@_user_1 批量离职 组织=EWR Sorting Management")      # a filter missing: also the form
+    assert len(lark.sent) == n + 2
+    b._handle(Ctx("ou_2", "oc_1", "om_5"), "@_user_1 批量离职")
+    assert lark.replies[-1] == "这个功能需要管理员权限。"
