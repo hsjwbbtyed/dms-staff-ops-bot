@@ -14,35 +14,40 @@ from app.router import BULK_RESIGN, route
 from tests.helpers import FakeLark
 
 CTX = Ctx("ou_1", "oc_1", "om_1")
-GROUPS = [{"groupId": 50, "groupName": "EWR Sorting Management", "type": 8}, {"groupId": 51, "groupName": "DFW01", "type": 3}]
-# id, real name, status, mold, organisations
-PEOPLE = [("E1", "EWR Alice", "0", "1", ["EWR Sorting Management"]), ("E2", "EWR Bob", "0", "1", ["EWR Sorting Management"]),
-          ("E3", "ewr carol", "0", "1", ["EWR Sorting Management"]),                      # case does not matter
-          ("E4", "John EWR", "0", "1", ["EWR Sorting Management"]),                       # does not START with it
-          ("E5", "EWR Dave", "1", "1", ["EWR Sorting Management"]),                       # already 离职
-          ("E6", "EWR Erin", "0", "1", ["EWR Sorting Management", "DFW01"]),              # also in another organisation
-          ("E7", "EWR Frank", "0", "0", ["EWR Sorting Management"])]                      # 正式员工, not a temp worker
+ORG = "EWR Sorting Management"
+GROUPS = [{"groupId": 51, "groupName": "DFW01", "type": 3}]                    # as in the live DMS: it is NOT an organisation, it is a department
+DEPTS = [{"deptId": 77, "deptName": ORG, "children": []}, {"deptId": 78, "deptName": "DFW Sorting Management", "children": []}]
+# id, real name, status, mold, departments (the list's deptNames)
+PEOPLE = [("E1", "EWR Alice", "0", "1", [ORG]), ("E2", "EWR Bob", "0", "1", [ORG]),
+          ("E3", "ewr carol", "0", "1", [ORG]),                                  # case does not matter
+          ("E4", "John EWR", "0", "1", [ORG]),                                   # does not START with it
+          ("E5", "EWR Dave", "1", "1", [ORG]),                                   # already 离职
+          ("E6", "EWR Erin", "0", "1", [ORG, "DFW Sorting Management"]),         # also in another department
+          ("E7", "EWR Frank", "0", "0", [ORG])]                                  # 正式员工, not a temp worker
 
 
 class FakeDms:
     def __init__(self, fail_for=()):
         self.status = {p[0]: p[2] for p in PEOPLE}
-        self.writes, self.fail_for = [], set(fail_for)
+        self.writes, self.fail_for, self.list_calls = [], set(fail_for), []
 
     def handler(self, req: httpx.Request):
         path, ok = req.url.path, (lambda d: httpx.Response(200, json={"code": 200, "data": d}))  # noqa: E731
         body = json.loads(req.content) if req.content else {}
         if path.endswith("/getActiveAuthGroupDropBox"):
             return ok(GROUPS)
+        if path.endswith("/treeListV2"):
+            return ok(DEPTS)
         if path.endswith("/internalStaffUserPage/desensitize"):
-            assert body["groupId"] == 50
-            recs = [{"userIdStr": i, "userId": n, "userNo": f"90{n}", "userName": "E***", "groupNames": ",".join(g), "status": self.status[i],
-                     "userMold": m} for n, (i, _name, _s, m, g) in enumerate(PEOPLE, 1) if m == body["userMold"] and "EWR Sorting Management" in g]
+            self.list_calls.append(body)
+            assert body["deptId"] == 77 and body["groupId"] == ""                     # filtered by the department, not by an organisation
+            recs = [{"userIdStr": i, "userId": n, "userNo": f"90{n}", "userName": "E***", "groupNames": "EWR01", "deptNames": ",".join(d),
+                     "status": self.status[i], "userMold": m} for n, (i, _name, _s, m, d) in enumerate(PEOPLE, 1) if m == body["userMold"] and ORG in d]
             return ok({"records": recs, "total": len(recs), "size": 50, "current": 1, "pages": 1})
         if path.endswith("/getUserDetail"):
-            n, (i, name, _s, m, g) = next((n, p) for n, p in enumerate(PEOPLE, 1) if p[0] == body["userIdStr"])
+            n, (i, name, _s, m, d) = next((n, p) for n, p in enumerate(PEOPLE, 1) if p[0] == body["userIdStr"])
             return ok({"userId": n, "userNo": f"90{n}", "userName": name, "status": self.status[i], "userMold": m, "phoneNumber": "7725550001",
-                       "baseUserGroupsInfoVOS": [], "depts": [88]})
+                       "baseUserGroupsInfoVOS": [], "depts": [77]})
         if path.endswith("/internalStaffUserUpdate"):
             uid = body["userId"]
             i = PEOPLE[uid - 1][0]
@@ -86,16 +91,16 @@ def test_prepare_refusals(tmp_path):
     assert out.kind == INVALID and "没有写员工类型" in out.text                               # the type is one of the three filters: it must be written
     assert P("EWR Sorting Management", "E")[0].kind == INVALID                              # a one-letter prefix is far too wide
     out, _ = P("No Such Org", "EWR")
-    assert out.kind == NOTFOUND and "找不到所属组织" in out.text
+    assert out.kind == NOTFOUND and "找不到所属组织或部门" in out.text
     out, _ = P("EWR Sorting Management", "ZZZ")
-    assert out.kind == NOTFOUND and "没有符合条件" in out.text
+    assert out.kind == NOTFOUND and "没有符合条件" in out.text and "所属部门" in out.text
 
 
 def test_execute_sets_each_person_to_left_verifies_and_audits_before_and_after(tmp_path):
     import sqlite3
     fake = FakeDms()
     s = svc(tmp_path, fake)
-    out = s.execute(50, "EWR", 3, False, CTX)
+    out = s.execute(77, "EWR", 3, False, CTX, scope="dept")
     assert out.kind == DONE and "已设为离职 3 人" in out.text
     assert sorted(w["userName"] for w in fake.writes) == ["EWR Alice", "EWR Bob", "ewr carol"] and all(w["status"] == "1" and w["userType"] == "00" for w in fake.writes)
     assert fake.status["E4"] == "0" and fake.status["E6"] == "0" and fake.status["E7"] == "0"             # nobody else moved
@@ -105,10 +110,10 @@ def test_execute_sets_each_person_to_left_verifies_and_audits_before_and_after(t
 
 def test_execute_refuses_when_the_list_changed_dry_run_and_repeated_failures(tmp_path):
     fake = FakeDms()
-    assert svc(tmp_path, fake).execute(50, "EWR", 2, False, CTX).kind == INVALID and fake.writes == []     # the card said 2, it is 3 now
-    assert svc(tmp_path, fake).execute(50, "EWR", 3, True, CTX).kind == DRY and fake.writes == []
+    assert svc(tmp_path, fake).execute(77, "EWR", 2, False, CTX, scope="dept").kind == INVALID and fake.writes == []     # the card said 2, it is 3 now
+    assert svc(tmp_path, fake).execute(77, "EWR", 3, True, CTX, scope="dept").kind == DRY and fake.writes == []
     bad = FakeDms(fail_for=["E1", "E2", "E3"])
-    out = svc(tmp_path, bad).execute(50, "EWR", 3, False, CTX)
+    out = svc(tmp_path, bad).execute(77, "EWR", 3, False, CTX, scope="dept")
     assert out.kind == ESCALATE and "连续 3 人失败" in out.text and bad.writes == []
 
 
@@ -157,7 +162,7 @@ def test_the_type_filter_is_real_regular_employees_are_selected_only_when_asked_
     s = svc(tmp_path, fake)
     out, plan = s.prepare("EWR Sorting Management", "EWR", CTX, kind="正式员工")
     assert out.kind == CONFIRM and [w.name for w in plan.people] == ["EWR Frank"] and plan.kind == "正式员工"      # only when asked for
-    out = s.execute(50, "EWR", 3, False, CTX, kind="临时工")
+    out = s.execute(77, "EWR", 3, False, CTX, kind="临时工", scope="dept")
     assert out.kind == DONE and fake.status["E7"] == "0"                                    # the 正式员工 E7 was never touched
 
 
@@ -179,3 +184,12 @@ def test_menu_button_and_form_need_no_phone_and_only_admins_see_them(tmp_path):
     assert len(lark.sent) == n + 2
     b._handle(Ctx("ou_2", "oc_1", "om_5"), "@_user_1 批量离职")
     assert lark.replies[-1] == "这个功能需要管理员权限。"
+
+
+def test_the_name_is_looked_up_as_an_organisation_first_then_as_a_department(tmp_path):
+    s = svc(tmp_path, FakeDms())
+    assert s._find_scope("ewr sorting management") == ("dept", 77, ORG)                  # not an organisation in this DMS: a department
+    assert s._find_scope("DFW01") == ("group", 51, "DFW01")                              # a real organisation wins
+    assert s._find_scope("Nowhere") is None
+    s.dms.departments = lambda: [(1, "Twin", "x"), (2, "Twin", "y")]
+    assert s._find_scope("twin") == ("many", 2, "twin")                                  # two departments with one name: never guessed

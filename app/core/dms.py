@@ -108,6 +108,7 @@ class TempWorker:
     phone: str = ""             # full phone, filled when found by phone number or revealed from the detail record
     mold: str = TEMP_WORKER     # userMold: "1" 临时工, "0" 正式员工
     name: str = ""              # real name from the detail record ("" = only the masked search name is known)
+    depts: tuple[str, ...] = ()  # 部门 names (the list's deptNames column)
     job_number: str = ""        # 员工工号 (GL…), what people call the 工号; user_no is DMS's own 员工编号
 
 
@@ -689,15 +690,15 @@ class DmsClient:
     def menu_tree(self, system_type: int) -> list[dict]:
         return self._call("GET", f"/base/menu/getTreeList/{system_type}").get("data") or []
 
-    def search_temp_workers(self, group_id: int, mold: str = TEMP_WORKER) -> list[TempWorker]:
+    def search_temp_workers(self, group_id: int | None, mold: str = TEMP_WORKER, dept_id: int | None = None) -> list[TempWorker]:
         """Every internal employee of this kind (userMold "1" = 临时工 by default, "0" = 正式员工; any status) whose 所属组织 includes
         group_id. Pages through."""
         out: list[TempWorker] = []
         for page in range(1, MAX_PAGES + 1):
             body = self._call("POST", "/bas-baseapi/pc/user-info/internalStaffUserPage/desensitize",
                               json={"userNo": "", "jobNumber": "", "userName": "", "phoneNumber": "",
-                                    "status": "", "groupId": group_id, "userType": "00",
-                                    "userMold": mold, "pageNum": page, "pageSize": PAGE_SIZE})
+                                    "status": "", "groupId": group_id if group_id is not None else "", "deptId": dept_id if dept_id is not None else "",
+                                    "userType": "00", "userMold": mold, "pageNum": page, "pageSize": PAGE_SIZE})
             data = body.get("data") or {}
             recs = data.get("records") or []
             for r in recs:
@@ -706,7 +707,8 @@ class DmsClient:
                 out.append(TempWorker(
                     user_id=int(r["userId"]), user_id_str=r["userIdStr"], user_no=str(r.get("userNo", "")),
                     name_masked=r.get("userName") or "", status=str(r.get("status", "")),
-                    groups=tuple(x.strip() for x in (r.get("groupNames") or "").split(",") if x.strip())))
+                    groups=tuple(x.strip() for x in (r.get("groupNames") or "").split(",") if x.strip()),
+                    depts=tuple(x.strip() for x in (r.get("deptNames") or "").split(",") if x.strip())))
             total = data.get("total")
             if not recs or len(recs) < PAGE_SIZE or (isinstance(total, int) and page * PAGE_SIZE >= total):
                 return out
