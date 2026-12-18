@@ -43,3 +43,16 @@ a group chat bot to reset pwd
   在此之前用 `DMS_TOKEN`（浏览器复制的 token，会过期）仅供开发。
 - 确认 token 的携带头（RuoYi 默认 `Authorization: Bearer`，HAR 导出时被浏览器隐藏，需用真实请求验证）。
 - 部署到内网服务器 / 容器。
+
+## Monorepo 布局（新增）
+
+现有机器人仍在 `app/`（未改动）。新功能按目录拆分，共用 `libs/dms_common`：
+
+| 目录 | 作用 | 状态 |
+|---|---|---|
+| `libs/dms_common/` | DMS 客户端（`auth-tag-x`、`Authorization: Bearer`） | 前端源码确认头名；**未用真实 token 联调** |
+| `apps/task_list/` | 派送任务列表：按运单号查任务 + 任务日志（只读） | 接口来自 HAR，单测通过 |
+| `apps/reassign/` | 重派指令：查库存 → 预览 → `giveAnOrder(command=2)` → 回查 | 默认 dry-run；单测通过；**未联调** |
+
+`apps/reassign.reassign(client, 运单号)` 默认只预览；`dry_run=False` 才会写入。0 条、多条、已是重派时一律拒绝。
+测试：`python -m pytest`（`pytest.ini` 已设 `pythonpath = .`）。token 只放环境变量，不要提交。
