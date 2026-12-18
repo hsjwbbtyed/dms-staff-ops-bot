@@ -601,7 +601,7 @@ def test_the_department_dropdown_holds_only_the_big_groups_and_a_typed_box_takes
     els = lark.sent[-1][1]["elements"][0]["elements"]
     pick = next(e for e in els if e.get("name") == "dept")
     labels = [o["text"]["content"] for o in pick["options"]]
-    assert pick["tag"] == "select_static" and pick["required"] is False and len(labels) == 9           # root, 大区 group, 7 regions: no station, no "Sorting Management"
+    assert pick["tag"] == "select_static" and pick["required"] is False and labels == ["NE Team", "WE Team", "MS Team", "GL Team", "TX Team", "FL Team", "PR Team"]      # regions only: no station, no "Sorting Management"
     assert {"NE Team", "WE Team", "MS Team", "GL Team", "TX Team", "FL Team", "PR Team"} <= {x.split(" / ")[-1] for x in labels}
     assert not any("Sorting" in x for x in labels)
     typed = next(e for e in els if e.get("name") == "dept_text")
@@ -866,3 +866,20 @@ def test_nothing_changed_is_not_reported_as_removed_zero(tmp_path):
     out = lark.sent[-1][1]
     text = str(out)
     assert "已移除 0 人" not in text and "本来就没有 1 人" in text and "没有需要移除的" in out["header"]["title"]["content"]
+
+
+def test_regions_only_whether_or_not_the_account_sees_the_wrapper_levels_above_them(tmp_path):
+    cfg = Config(create=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=["ou_1"])
+    c = FakeMenuDms().client()
+    # as one live account sees the tree: the regions are the top level (no root / US Operations Management above them)
+    c.dept_paths_cached = lambda: [(1, "IT Support", "IT Support"), (2, "NE Team", "NE Team"), (3, "JFK", "NE Team / JFK"),
+                                   (4, "JFK Sorting Management", "NE Team / JFK / JFK Sorting Management"),
+                                   (5, "JFK Terminal Operation", "NE Team / JFK / JFK Terminal Operation"), (6, "WE Team", "WE Team"),
+                                   (7, "PHL", "WE Team / PHL")]
+    b = StaffOpsBot(cfg, c, Audit(str(tmp_path / "w.db")), FakeLark())
+    assert b._dept_options() == [("IT Support", "1"), ("NE Team", "2"), ("WE Team", "6")]
+    c.dept_paths_cached = lambda: [(1, "Gofo-Express-Dept", "Gofo-Express-Dept"), (8, "IT Support", "Gofo-Express-Dept / IT Support"),
+                                   (9, "US Operations Management", "Gofo-Express-Dept / US Operations Management"),
+                                   (2, "NE Team", "Gofo-Express-Dept / US Operations Management / NE Team"),
+                                   (3, "JFK", "Gofo-Express-Dept / US Operations Management / NE Team / JFK")]
+    assert b._dept_options() == [("IT Support", "8"), ("NE Team", "2")]
