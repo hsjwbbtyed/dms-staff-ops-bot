@@ -35,9 +35,9 @@ class FakeDms:
         if path.endswith("/getActiveAuthGroupDropBox"):
             return ok(GROUPS)
         if path.endswith("/internalStaffUserPage/desensitize"):
-            assert body["groupId"] == 50 and body["userMold"] == "1"
+            assert body["groupId"] == 50
             recs = [{"userIdStr": i, "userId": n, "userNo": f"90{n}", "userName": "E***", "groupNames": ",".join(g), "status": self.status[i],
-                     "userMold": m} for n, (i, _name, _s, m, g) in enumerate(PEOPLE, 1) if m == "1" and "EWR Sorting Management" in g]
+                     "userMold": m} for n, (i, _name, _s, m, g) in enumerate(PEOPLE, 1) if m == body["userMold"] and "EWR Sorting Management" in g]
             return ok({"records": recs, "total": len(recs), "size": 50, "current": 1, "pages": 1})
         if path.endswith("/getUserDetail"):
             n, (i, name, _s, m, g) = next((n, p) for n, p in enumerate(PEOPLE, 1) if p[0] == body["userIdStr"])
@@ -62,27 +62,32 @@ def svc(tmp_path, fake, dry=False):
 
 
 def test_router_reads_the_three_filters():
-    for t in ("批量离职 组织=EWR Sorting Management 姓名开头=EWR", "批量离职 所属组织为EWR Sorting Management，姓名开头为EWR",
-              "批量设为离职 组织:EWR Sorting Management 姓名以EWR开头"):
+    for t in ("批量离职 类型=临时工 组织=EWR Sorting Management 姓名开头=EWR", "批量离职 临时工 所属组织为EWR Sorting Management，姓名开头为EWR",
+              "批量设为离职 内部临时员工 组织:EWR Sorting Management 姓名以EWR开头"):
         r = route("@_user_1 " + t)
-        assert r.feature == BULK_RESIGN and r.site == "EWR Sorting Management" and r.rest == "EWR", t
+        assert r.feature == BULK_RESIGN and r.site == "EWR Sorting Management" and r.rest == "EWR" and r.words == ("临时工",), t
+    assert route("@_user_1 批量离职 正式员工 组织=A 姓名开头=EWR").words == ("正式员工",)
+    assert route("@_user_1 批量离职 组织=EWR Sorting Management 姓名开头=EWR").words == ()          # no type written: refused later
     assert route("@_user_1 离职 7725550001").feature == "status"
 
 
 def test_prepare_applies_exactly_the_three_filters_and_writes_nothing(tmp_path):
     fake = FakeDms()
-    out, plan = svc(tmp_path, fake).prepare("ewr sorting management", "EWR", CTX)
+    out, plan = svc(tmp_path, fake).prepare("ewr sorting management", "EWR", CTX, kind="临时工")
     assert out.kind == CONFIRM and [w.name for w in plan.people] == ["EWR Alice", "EWR Bob", "ewr carol"]      # not John EWR, Dave (left), Frank (正式)
     assert len(plan.others) == 1 and "EWR Erin" in plan.others[0] and fake.writes == []                       # Erin is also in DFW01: listed, never touched
 
 
 def test_prepare_refusals(tmp_path):
     s = svc(tmp_path, FakeDms())
-    assert s.prepare("", "EWR", CTX)[0].kind == INVALID and s.prepare("EWR Sorting Management", "", CTX)[0].kind == INVALID
-    assert s.prepare("EWR Sorting Management", "E", CTX)[0].kind == INVALID                  # a one-letter prefix is far too wide
-    out, _ = s.prepare("No Such Org", "EWR", CTX)
+    P = lambda g, p, kind="临时工": s.prepare(g, p, CTX, kind=kind)                        # noqa: E731
+    assert P("", "EWR")[0].kind == INVALID and P("EWR Sorting Management", "")[0].kind == INVALID
+    out, _ = P("EWR Sorting Management", "EWR", kind="")
+    assert out.kind == INVALID and "没有写员工类型" in out.text                               # the type is one of the three filters: it must be written
+    assert P("EWR Sorting Management", "E")[0].kind == INVALID                              # a one-letter prefix is far too wide
+    out, _ = P("No Such Org", "EWR")
     assert out.kind == NOTFOUND and "找不到所属组织" in out.text
-    out, _ = s.prepare("EWR Sorting Management", "ZZZ", CTX)
+    out, _ = P("EWR Sorting Management", "ZZZ")
     assert out.kind == NOTFOUND and "没有符合条件" in out.text
 
 
@@ -122,7 +127,7 @@ def test_bot_flow_card_click_once_and_access(tmp_path):
     import time
     fake = FakeDms()
     b, lark = _bot(tmp_path, fake)
-    b._handle(CTX, "@_user_1 批量离职 组织=EWR Sorting Management 姓名开头=EWR")
+    b._handle(CTX, "@_user_1 批量离职 类型=临时工 组织=EWR Sorting Management 姓名开头=EWR")
     end = time.time() + 5
     while not lark.sent and time.time() < end:
         time.sleep(0.02)
@@ -130,7 +135,7 @@ def test_bot_flow_card_click_once_and_access(tmp_path):
     text = str(card)
     assert "将把 3 人设为【离职】" in text and "EWR Alice" in text and "John EWR" not in text and fake.writes == []
     value = card["elements"][1]["actions"][0]["value"]
-    assert value["act"] == "bulk_resign" and value["n"] == 3
+    assert value["act"] == "bulk_resign" and value["n"] == 3 and value["kind"] == "临时工" and "临时工" in text
     assert b.on_card(_click(value, who="ou_evil")).toast.content.startswith("只有发起人")
     assert "处理中" in b.on_card(_click(value)).toast.content
     b._pool.shutdown(wait=True)
@@ -141,7 +146,16 @@ def test_bot_flow_card_click_once_and_access(tmp_path):
 def test_bot_only_the_it_group_or_owner_may_start_it(tmp_path):
     fake = FakeDms()
     b, lark = _bot(tmp_path, fake, allowed=["ou_1", "ou_2"])
-    b._handle(Ctx("ou_2", "oc_1", "om_2"), "@_user_1 批量离职 组织=EWR Sorting Management 姓名开头=EWR")      # in the bot list, not IT / owner
+    b._handle(Ctx("ou_2", "oc_1", "om_2"), "@_user_1 批量离职 类型=临时工 组织=EWR Sorting Management 姓名开头=EWR")      # in the bot list, not IT / owner
     import time
     time.sleep(0.3)
     assert lark.sent == [] and fake.writes == []
+
+
+def test_the_type_filter_is_real_regular_employees_are_selected_only_when_asked_for(tmp_path):
+    fake = FakeDms()
+    s = svc(tmp_path, fake)
+    out, plan = s.prepare("EWR Sorting Management", "EWR", CTX, kind="正式员工")
+    assert out.kind == CONFIRM and [w.name for w in plan.people] == ["EWR Frank"] and plan.kind == "正式员工"      # only when asked for
+    out = s.execute(50, "EWR", 3, False, CTX, kind="临时工")
+    assert out.kind == DONE and fake.status["E7"] == "0"                                    # the 正式员工 E7 was never touched

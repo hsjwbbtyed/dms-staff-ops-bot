@@ -689,18 +689,19 @@ class DmsClient:
     def menu_tree(self, system_type: int) -> list[dict]:
         return self._call("GET", f"/base/menu/getTreeList/{system_type}").get("data") or []
 
-    def search_temp_workers(self, group_id: int) -> list[TempWorker]:
-        """Every temp worker (userMold "1", any status) whose 所属组织 includes group_id. Pages through."""
+    def search_temp_workers(self, group_id: int, mold: str = TEMP_WORKER) -> list[TempWorker]:
+        """Every internal employee of this kind (userMold "1" = 临时工 by default, "0" = 正式员工; any status) whose 所属组织 includes
+        group_id. Pages through."""
         out: list[TempWorker] = []
         for page in range(1, MAX_PAGES + 1):
             body = self._call("POST", "/bas-baseapi/pc/user-info/internalStaffUserPage/desensitize",
                               json={"userNo": "", "jobNumber": "", "userName": "", "phoneNumber": "",
                                     "status": "", "groupId": group_id, "userType": "00",
-                                    "userMold": TEMP_WORKER, "pageNum": page, "pageSize": PAGE_SIZE})
+                                    "userMold": mold, "pageNum": page, "pageSize": PAGE_SIZE})
             data = body.get("data") or {}
             recs = data.get("records") or []
             for r in recs:
-                if str(r.get("userMold", "")) != TEMP_WORKER:      # never trust the server-side filter alone
+                if str(r.get("userMold", "")) != mold:             # never trust the server-side filter alone
                     continue
                 out.append(TempWorker(
                     user_id=int(r["userId"]), user_id_str=r["userIdStr"], user_no=str(r.get("userNo", "")),

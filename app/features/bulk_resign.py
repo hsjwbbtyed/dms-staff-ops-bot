@@ -1,7 +1,7 @@
 """Feature: set many internal temp workers to 离职 at once, chosen by filters (admin task, status switch STATUS_*).
 
-Command: `批量离职 组织=<所属组织名> 姓名开头=<前缀>`  (the people are always 内部员工 + 临时工 + 在职; three filters):
-  1. 临时工 (userMold "1") of the 所属组织 named in the command, still 在职;
+Command: `批量离职 类型=<临时工|正式员工> 组织=<所属组织名> 姓名开头=<前缀>`  (内部员工, still 在职; the three filters are all written in the command):
+  1. the type (临时工 userMold "1" / 正式员工 "0") of the 所属组织 named in the command, still 在职;
   2. whose ONLY 所属组织 is that one (someone who also belongs to another organisation is listed, never touched);
   3. whose real name (from the detail record: the list masks names) starts with the prefix.
 Two steps: prepare() lists exactly who would be changed (count + names) on a confirm card; execute() re-runs the same filters,
@@ -25,7 +25,9 @@ FEATURE = "bulk_resign"
 MAX_PEOPLE = 300
 SHOW = 40
 MAX_CONSECUTIVE_FAILS = 3
-USAGE = "格式：批量离职 组织=<所属组织名> 姓名开头=<前缀>（只处理内部员工里的在职临时工），如：批量离职 组织=EWR Sorting Management 姓名开头=EWR"
+KINDS = {"临时工": "1", "正式员工": "0"}
+USAGE = ("格式：批量离职 类型=<临时工 或 正式员工> 组织=<所属组织名> 姓名开头=<前缀>（只处理内部员工里在职的人，三个条件缺一不可），"
+         "如：批量离职 类型=临时工 组织=EWR Sorting Management 姓名开头=EWR")
 
 
 @dataclass(frozen=True)
@@ -33,6 +35,7 @@ class Plan:
     group_id: int
     group_name: str
     prefix: str
+    kind: str                      # "临时工" / "正式员工"
     people: tuple                  # ((TempWorker with real name), ...)
     others: tuple = ()             # ("EWR 张三（编号, 其他组织：…）", ...) match the name but belong to another organisation too
     left_already: int = 0
@@ -50,9 +53,9 @@ class BulkResignService:
         self.audit.log(event="auth_error", detail=str(e), **base)
         return Outcome(ESCALATE, "DMS 登录已失效，已通知管理员，请稍后再试。", f"DMS token 失效/无权限：{e}\n{TOKEN_HELP}")
 
-    def _select(self, group_id: int, group_name: str, prefix: str) -> Plan:
+    def _select(self, group_id: int, group_name: str, prefix: str, kind: str) -> Plan:
         """The three filters. Names come from each person's detail record (the list masks them)."""
-        workers = [w for w in self.dms.search_temp_workers(group_id)]
+        workers = [w for w in self.dms.search_temp_workers(group_id, KINDS[kind])]
         active = [w for w in workers if w.status == ACTIVE]
         want = _norm(prefix)
 
@@ -68,12 +71,14 @@ class BulkResignService:
                 people.append(w)
             else:
                 others.append(f"{w.name}（编号 {w.user_no}，所属：{'、'.join(w.groups)}）")
-        return Plan(group_id, group_name, prefix, tuple(people), tuple(others), len(workers) - len(active))
+        return Plan(group_id, group_name, prefix, kind, tuple(people), tuple(others), len(workers) - len(active))
 
-    def prepare(self, group_text: str, prefix: str, ctx: Ctx, dry: bool = False) -> tuple[Outcome, Plan | None]:
+    def prepare(self, group_text: str, prefix: str, ctx: Ctx, dry: bool = False, kind: str = "") -> tuple[Outcome, Plan | None]:
         dry = dry or self.dry_run
         base = self._base(ctx, dry)
         group_text, prefix = " ".join((group_text or "").split()), " ".join((prefix or "").split())
+        if kind not in KINDS:
+            return Outcome(INVALID, f"没有写员工类型（临时工 / 正式员工），为防止范围写错，必须写明。{USAGE}"), None
         if not group_text or not prefix:
             return Outcome(INVALID, USAGE), None
         if len(_norm(prefix)) < 2:
@@ -84,7 +89,7 @@ class BulkResignService:
                 near = [g.name for g in self.dms.list_groups() if _norm(group_text) in _norm(g.name)][:8]
                 self.audit.log(event="not_found", detail=f"group={group_text[:60]}", **base)
                 return Outcome(NOTFOUND, f"找不到所属组织「{group_text}」。" + (f"相近的有：{'、'.join(near)}。" if near else "请核对名称。")), None
-            plan = self._select(hit[0].group_id, hit[0].name, prefix)
+            plan = self._select(hit[0].group_id, hit[0].name, prefix, kind)
         except DmsAuthError as e:
             return self._auth(e, base), None
         except DmsError as e:
@@ -93,13 +98,13 @@ class BulkResignService:
             return Outcome(ESCALATE, "DMS 调用失败，已转人工处理。", str(e)), None
         if not plan.people:
             extra = ("\n名字符合但还属于其他组织、没有处理的：\n" + "\n".join(f"· {x}" for x in plan.others[:SHOW])) if plan.others else ""
-            return Outcome(NOTFOUND, f"没有符合条件的人（内部员工 · 临时工 · 在职 · 所属组织只有「{plan.group_name}」· 姓名以「{prefix}」开头）。{extra}"), None
+            return Outcome(NOTFOUND, f"没有符合条件的人（内部员工 · {plan.kind} · 在职 · 所属组织只有「{plan.group_name}」· 姓名以「{prefix}」开头）。{extra}"), None
         if len(plan.people) > MAX_PEOPLE:
             return Outcome(INVALID, f"符合条件的有 {len(plan.people)} 人，超过一次最多 {MAX_PEOPLE} 人，条件可能写宽了，请收窄后再试。"), None
         self.audit.log(event="prepared", detail=f"{plan.group_name}/{prefix} n={len(plan.people)} others={len(plan.others)}", **base)
         return Outcome(CONFIRM, f"{plan.group_name} · {prefix}* · {len(plan.people)} 人"), plan
 
-    def execute(self, group_id: int, prefix: str, expect: int, dry: bool, ctx: Ctx) -> Outcome:
+    def execute(self, group_id: int, prefix: str, expect: int, dry: bool, ctx: Ctx, kind: str = "临时工") -> Outcome:
         dry = dry or self.dry_run
         base = self._base(ctx, dry)
         done, failed, abort = [], [], ""
@@ -107,11 +112,13 @@ class BulkResignService:
             group = next((g for g in self.dms.list_groups() if g.group_id == group_id), None)
             if not group:
                 return Outcome(NOTFOUND, "所属组织已不存在，没有修改任何人，请重新发起。")
-            plan = self._select(group.group_id, group.name, prefix)
+            if kind not in KINDS:
+                return Outcome(INVALID, "员工类型不对，没有修改任何人，请重新发起。")
+            plan = self._select(group.group_id, group.name, prefix, kind)
             if len(plan.people) != expect:
                 self.audit.log(event="list_changed", detail=f"card {expect}, now {len(plan.people)}", **base)
                 return Outcome(INVALID, f"名单在你发起之后变了（卡片上是 {expect} 人，现在是 {len(plan.people)} 人），为安全起见没有修改任何人，请重新发起。")
-            what = f"{group.name}/{prefix}"
+            what = f"{group.name}/{kind}/{prefix}"
             if dry:
                 self.audit.log(event="dry_run", detail=f"{what} n={len(plan.people)}", **base)
                 return Outcome(DRY, f"[试运行] 将把 {len(plan.people)} 人设为离职（{what}），未写入 DMS。")
@@ -120,7 +127,7 @@ class BulkResignService:
                 wb = dict(base, target_user_no=w.user_no)
                 try:
                     detail = self.dms.get_detail(w.user_id_str)                      # re-read: write exactly what is there now
-                    if str(detail.get("status", "")) != ACTIVE or str(detail.get("userMold", "")) != "1":
+                    if str(detail.get("status", "")) != ACTIVE or str(detail.get("userMold", "")) != KINDS[kind]:
                         continue                                                      # changed meanwhile: leave it
                     self.audit.log(event="attempt", detail=what, **wb)               # log BEFORE writing
                     self.dms.update_internal_status(detail, LEFT)
@@ -160,7 +167,7 @@ class BulkResignService:
 def confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
     n = len(plan.people)
     names = "\n".join(f"· {w.name}（编号 {w.user_no}）" for w in plan.people[:SHOW]) + (f"\n…等共 {n} 人，只显示前 {SHOW} 个" if n > SHOW else "")
-    lines = [f"**将把 {n} 人设为【离职】**", "筛选条件：内部员工 · 临时工 · 当前在职 · "
+    lines = [f"**将把 {n} 人设为【离职】**", f"筛选条件：内部员工 · {plan.kind} · 当前在职 · "
              f"所属组织只有「{plan.group_name}」· 姓名以「{plan.prefix}」开头", "", names]
     if plan.others:
         lines.append(f"\n**名字符合、但还属于其他组织，不处理（{len(plan.others)} 人）：**\n" + "\n".join(f"· {x}" for x in plan.others[:10]))
@@ -173,6 +180,6 @@ def confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
                 {"tag": "div", "text": {"tag": "lark_md", "content": "\n".join(lines) + "\n\n" + tail}},
                 {"tag": "action", "actions": [{
                     "tag": "button", "type": "danger", "text": {"tag": "plain_text", "content": f"确认设为离职（{n} 人）"},
-                    "value": {"act": "bulk_resign", "requester": ctx.requester, "gid": plan.group_id, "prefix": plan.prefix,
+                    "value": {"act": "bulk_resign", "requester": ctx.requester, "gid": plan.group_id, "prefix": plan.prefix, "kind": plan.kind,
                               "n": n, "dry": dry, "nonce": nonce}}]}]}
     return with_cancel(card, ctx.requester, "bulk_resign", nonce)

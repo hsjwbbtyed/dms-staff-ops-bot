@@ -494,8 +494,9 @@ def route_raw(text: str) -> Route | None:
     t = re.sub(r"[把将给为对](?=[+\d(])", " ", _squash(strip_mentions(text)))      # "把7725550001加到…": the 把 glued to a number
     if _BULK_RESIGN.search(t):                                   # "批量离职 组织=EWR Sorting Management 姓名开头=EWR"
         org, pre = _BULK_ORG.search(t), _BULK_PREFIX.search(t)
+        kind = "正式员工" if re.search(r"正式(?:员工)?", t) else "临时工" if re.search(r"临时(?:工|员工)", t) else ""
         return Route(BULK_RESIGN, None, dry="试运行" in t or bool(re.search(r"\bdry\b", t, re.I)),
-                     site=org.group(1).strip() if org else "", rest=pre.group(1).strip() if pre else "")
+                     site=org.group(1).strip() if org else "", rest=pre.group(1).strip() if pre else "", words=(kind,) if kind else ())
     if _EXT_CREATE_BARE.match(t):
         return Route(CREATE_EXT, None)
     em = _EMP_CREATE.search(t)

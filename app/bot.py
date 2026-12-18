@@ -1858,7 +1858,7 @@ class StaffOpsBot:
 
     def _prepare_bulk_resign(self, ctx: Ctx, r: Route) -> None:
         try:
-            out, plan = self.bulk_resign.prepare(r.site, r.rest, ctx, r.dry)
+            out, plan = self.bulk_resign.prepare(r.site, r.rest, ctx, r.dry, kind=r.words[0] if r.words else "")
         except Exception:  # noqa: BLE001
             log.exception("bulk resign prepare failed")
             out, plan = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "bulk_resign prepare raised, see log"), None
@@ -1872,7 +1872,7 @@ class StaffOpsBot:
         if not self._create_admin(requester):
             return self.lark.send(chat_id, "text", {"text": f'<at user_id="{requester}"></at> {ADMIN_ONLY}'})
         try:
-            out = self.bulk_resign.execute(int(value["gid"]), str(value.get("prefix", "")), int(value.get("n", -1)), bool(value.get("dry")), ctx)
+            out = self.bulk_resign.execute(int(value["gid"]), str(value.get("prefix", "")), int(value.get("n", -1)), bool(value.get("dry")), ctx, str(value.get("kind", "")))
         except Exception:  # noqa: BLE001
             log.exception("bulk resign failed")
             out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "bulk_resign execute raised, see log")
