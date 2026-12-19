@@ -72,8 +72,8 @@ _QUERY_WORD = re.compile(r"查询|查看|查一下|查找|查查|搜索|检索|�
 # "772 555 0001", "(772) 555-0001", "+1 772-555-0001" -> "7725550001" (11 digits with a leading 1 lose it, as in validate_phone)
 # the separators after a country code are only consumed when there really is a "1" / "+1" (never the space before the number)
 _SPACED_PHONE = re.compile(r"(?<![\d*])(?:\+?1[\s\-.]*)?\(?(\d{3})\)?[\s\-.]*(\d{3})[\s\-.]*(\d{4})(?!\d)")
-_MENU_WORD = re.compile(r"^\W*(?:菜单|功能菜单|功能|功能列表|有哪些功能|有什么功能|能做什么|你能做什么|能干什么|menu|m|features?|what can you do)\W*$", re.I)
-_HELP_WORD = re.compile(r"^\W*(?:帮助|help|h|命令|指令|commands?|用法|怎么用|\?|？)\W*$", re.I)     # the whole message is just "帮助"
+_MENU_WORD = re.compile(r"^\W*(?:菜单|功能菜单|功能|功能列表|有哪些功能|有什么功能|能做什么|你能做什么|能干什么|能干嘛|你能干嘛|你会什么|你会啥|你有什么用|有啥功能|都有啥功能|都能做什么|咋用|menu|m|features?|what can you do|what do you do)\W*$", re.I)
+_HELP_WORD = re.compile(r"^\W*(?:帮助|help|h|命令|指令|commands?|用法|怎么用|怎么使用|如何使用|使用说明|使用方法|说明|教程|怎么操作|\?|？|how to use|usage|guide)\W*$", re.I)     # the whole message is just "帮助"
 _MASKED = re.compile(r"\d[\d\-]*\*{2,}[\d\-]*\d")      # "112***2600": a number copied from a masked display
 _CJK_NO = r"(?<![\u4e00-\u9fff]){}(?![\u4e00-\u9fff])"                 # a lone character, not inside a word
 _REMOVE_WORD = re.compile(r"移出|移除|去掉|删除|删掉|移走|撤掉|" + _CJK_NO.format("删")
@@ -87,9 +87,10 @@ _BELONG_WORD = re.compile(r"belongs?|属于|归属|所属|哪个|哪一个|哪�
 _REPLACE_WORD = re.compile(r"替换成|替换为|替换|换成|换为|\b(?:replace|swap)\b", re.I)   # "X 换成 Y" = remove X + add Y
 _LINK_WORDS = {"并", "并且", "同时", "然后", "再", "以及", "和", "与", "把", "将", "在", "从", "对", "and", "then", "also", "&", "+"}
 _FILLER_SUFFIX = ("权限", "角色", "岗位")        # "manager权限" -> "manager" (only when glued to another word)
-_FILLER = {"权限", "角色", "岗位", "职位", "站点", "车队", "组织", "一个", "的", "给", "把", "为"}   # words people add around a command
+_FILLER = {"权限", "角色", "岗位", "职位", "站点", "车队", "组织", "一个", "的", "给", "把", "为", "当", "做", "担任", "作为", "任"}   # words people add around a command
 _FILLER_EN = {"role", "roles", "post", "posts", "position", "positions", "permission", "permissions", "access",
-              "and", "to", "for", "the", "a", "an", "as", "with", "also", "plus", "please", "pls"}   # "remove manager role", "transfer to X role driver"
+              "and", "to", "for", "the", "a", "an", "as", "with", "also", "plus", "please", "pls",
+              "from", "off", "of", "in", "at", "into", "on", "can", "could", "you", "him", "her", "them", "his", "their", "is", "was", "be", "kindly"}   # "remove manager role", "transfer to X role driver"
 
 
 def _is_filler(w: str) -> bool:
@@ -491,14 +492,82 @@ def route(text: str) -> Route | None:
     site = "" if _SCOPE_RX.fullmatch(r.site or "") else r.site
     return dataclasses.replace(r, scope=scope, words=words, rest=rest, site=site)
 
+# ---- colloquial wording -> the canonical command words -------------------------------------------------------------------
+# People do not write commands, they talk: "7725550001 不干了", "帮他开通看板权限", "把他转去 LDJ-M88", "刚才弄错了". Each rule rewrites
+# one way of saying it into the words the router already understands, BEFORE routing. Only the first matching rule of a group
+# applies; a number / organisation / post in the sentence is kept as written. NUM = a phone / employee number (any length).
+_NUM = r"(?P<n>\+?\d[\d\-().]{4,20}|[Gg][A-Za-z]\d{4,9})"
+_ORG = r"(?P<o>[A-Za-z][\w.\-]*(?:\s*-\s*[A-Za-z0-9]+)?)"
+_COLLOQUIAL: list[tuple[re.Pattern, str]] = [(re.compile(p, re.I), r) for p, r in [
+    # --- 离职 / 在职 -----------------------------------------------------------------------------------------------------
+    (r"(?:不干了|不做了|不想干了|辞职了?|辞了|走人了?|被开了|被开除了?|被炒了?|炒了|被解雇了?|解雇了?|离开公司了?|不在公司了?|已经走了|离岗了?)", "离职"),
+    (r"(?:回来上班了?|回来干了?|回来工作了?|重新入职了?|重新上班了?|重回公司|返岗了?|回岗了?|复岗了?|重新上岗了?|继续上班|又来上班了?)", "在职"),
+    (r"(?:has\s+quit|have\s+quit|left\s+the\s+company|is\s+gone|was\s+let\s+go|got\s+fired|was\s+fired|is\s+no\s+longer\s+(?:with\s+us|working|here|at\s+the\s+company)|no\s+longer\s+works?)", "离职"),
+    (r"(?:is\s+back(?:\s+at\s+work)?|came\s+back|returned\s+to\s+work|is\s+back\s+on\s+the\s+team|was\s+rehired)", "在职"),
+    (r"(?:can\s+you\s+|could\s+you\s+|please\s+)?(?:check\s+on|look\s+at|look\s+into|tell\s+me\s+about|what(?:'s| is)\s+the\s+status\s+of|pull\s+up)\s+", "查 "),
+    (r"take\s+(?P<n>\S+)\s+off\s+", r"移除 \g<n> "),
+    (r"(?:can\s+you\s+|could\s+you\s+|please\s+)?check\s+(?=[+\d(]|gl\d)", "查 "),
+    # --- 重置密码 --------------------------------------------------------------------------------------------------------
+    (r"(?:密码忘了|忘了密码|忘记了?密码|密码忘记了?|密码不对|登不上|登不进去?|登录不了|登陆不了|登不了|进不去系统|不能登录|无法登录|can'?t\s*log\s*in|cannot\s*log\s*in|locked\s*out|forgot(?:ten)?\s*(?:the\s*|his\s*|her\s*)?password)", "重置密码"),
+    # --- 查询：问一个号码是什么人 / 在哪 / 什么岗位 ----------------------------------------------------------------------
+    (r"(?:是哪个站点的?|在哪个站点|属于哪个站点|是哪个组织的?|在哪个组织|什么岗位|啥岗位|什么角色|什么身份|有什么权限|有啥权限|什么权限|现在是什么状态|什么状态)", "是谁"),
+    # --- 换车队 ----------------------------------------------------------------------------------------------------------
+    (r"现在归\s*(?P<o>\S+?)\s*管", r"换到 \g<o>"),
+    (r"(?:挪到|挪去|改去|改到|转去|调去|划到|划入|归到|归入)", "换到"),
+    (r"(?P<n>\d[\d\-().]{4,20}|[Gg][A-Za-z]\d{4,9})\s*去\s*(?P<o>[A-Za-z][\w.\-]*(?:\s*-\s*[A-Za-z0-9]+)?)\s*(?:车队|站点)?\s*$", r"\g<n> 换到 \g<o>"),
+    # --- 加岗位 ----------------------------------------------------------------------------------------------------------
+    (r"(?:让|安排|派|叫)\s*(?P<n>\S+?)\s*(?:去|到|在)\s*(?P<o>\S+)\s*(?:当|做|担任|任|作为|干)\s*(?P<p>.+)", r"添加 \g<n> \g<o> \g<p>"),
+    (r"(?P<n>\S+?)\s*(?:要|想)?在\s*(?P<o>\S+)\s*(?:当|做|担任|任|作为|干)\s*(?P<p>.+)", r"添加 \g<n> \g<o> \g<p>"),
+    (r"给\s*(?P<n>\S+?)\s*(?:再)?加个?\s*(?P<o>\S+?)\s*的\s*(?P<p>.+)", r"添加 \g<n> \g<o> \g<p>"),
+    (r"(?P<n>\d[\d\-().]{4,20}|[Gg][A-Za-z]\d{4,9})\s*入\s*(?P<o>[A-Za-z][\w.\-]*)\s+(?P<p>.+)", r"添加 \g<n> \g<o> \g<p>"),
+    # --- 移除岗位 --------------------------------------------------------------------------------------------------------
+    (r"踢出\s*(?P<n>\S+)\s+(?P<r>.+)", r"移除 \g<n> \g<r>"),
+    (r"(?P<n>\d[\d\-().]{4,20}|[Gg][A-Za-z]\d{4,9})\s*(?:不在|离开|退出|不做|不干|不当|不再做|不再在)\s*(?P<r>.+?)\s*(?:了|啦)?\s*$", r"移除 \g<n> \g<r>"),
+    # --- 菜单权限 --------------------------------------------------------------------------------------------------------
+    (r"(?P<n>\d[\d\-().]{4,20}|[Gg][A-Za-z]\d{4,9})\s*(?:要用|想用|想看|要看|需要用?|缺|没有|没得|看不到|打不开|用不了|不能用|看不了)\s*(?P<m>[^\s，。,;；]+?)(?:权限|功能|菜单)?\s*$", r"加菜单权限 \g<n> \g<m>"),
+    (r"把\s*(?P<m>[^\s，。,;；]+?)(?:权限|功能|菜单)?\s*(?:给|开给|授权给)\s*(?P<n>\S+?)\s*$", r"加菜单权限 \g<n> \g<m>"),
+    (r"(?:把)?\s*(?P<n>\d[\d\-().]{4,20}|[Gg][A-Za-z]\d{4,9})\s*的?\s*(?P<m>[^\s，。,;；]+?)(?:权限|功能|菜单)\s*(?:收了|收回|收掉|去掉|取消|删掉|关了|关掉|撤了|撤掉)\s*$", r"减菜单权限 \g<n> \g<m>"),
+    (r"(?P<n>\d[\d\-().]{4,20}|[Gg][A-Za-z]\d{4,9})\s*不(?:要|用|需要)\s*(?P<m>[^\s，。,;；]+?)(?:权限|功能|菜单)\s*了?\s*$", r"减菜单权限 \g<n> \g<m>"),
+    (r"(?:取消|收回|撤销|回收)\s*(?P<n>\d[\d\-().]{4,20}|[Gg][A-Za-z]\d{4,9})\s*的\s*(?P<m>[^\s，。,;；]+?)(?:权限|功能|菜单)?\s*$", r"减菜单权限 \g<n> \g<m>"),
+    (r"(?:收回|回收)\s*(?P<n>\d[\d\-().]{4,20}|[Gg][A-Za-z]\d{4,9})\s*(?P<m>[^\s，。,;；]+?)(?:权限|功能|菜单)\s*$", r"减菜单权限 \g<n> \g<m>"),
+    # --- 改手机号 --------------------------------------------------------------------------------------------------------
+    (r"(?:把\s*)?(?P<a>\d[\d\-().]{6,20})\s*(?:的)?\s*(?:换号了?|换了号码?|号码换成|手机号换成|手机号改成|号码改成|改成|换成|新号码是|新号是|新号码|新号)\s*[:：,，]?\s*(?:新号码?(?:是|为)?\s*)?(?P<b>\d[\d\-().]{6,20})\s*$", r"改手机号 \g<a> \g<b>"),
+    # --- 多人派送 --------------------------------------------------------------------------------------------------------
+    (r"(?P<n>\d[\d\-().]{4,20})\s*(?:要|想|能|可以|可不可以|能不能|需要)?\s*(?:开|打开|开启|开通)\s*多人派送(?:吗|么|不)?\s*$", r"开通多人派送 \g<n>"),
+    (r"(?P<n>\d[\d\-().]{4,20})\s*(?:能|可以)\s*多人派送\s*(?:吗|么)\s*$", r"开通多人派送 \g<n>"),
+    # --- 撤回上一步 ------------------------------------------------------------------------------------------------------
+    (r"^\s*(?:刚才|刚刚|上一步|上次)?(?:那个|那条|的)?\s*(?:改错了?|弄错了?|搞错了?|做错了?|点错了?|办错了?)[\s，,。]*(?:撤销|撤回|回退|恢复|还原|退回|取消)?(?:一下)?\s*$", "撤回"),
+    (r"^\s*(?:撤销|回退|还原|恢复)(?:一下)?(?:刚才|上一步|上次|刚刚)(?:的|那个)?(?:修改|操作|更改)?\s*$", "撤回"),
+    # --- 创建账号 --------------------------------------------------------------------------------------------------------
+    (r"(?:来个|来了个|新来个|新来了个|招了个|招了一个|新招了个|新招了一个|要开个|开个)\s*(?:新)?\s*临时(?:工|员工)(?:的)?(?:账号|账户)?", "新增临时工"),
+    (r"^\s*新(?:来的?|招的?)?\s*(?:司机|外部员工).{0,6}(?:账号|账户)\s*$", "新增司机"),
+    (r"(?:来个|来了个|新来个|新来了个|招了个|招了一个|新招了个|新招了一个|要开个|开个)\s*(?:新)?\s*(?:司机|外部员工)(?:的)?(?:账号|账户)?(?:要开账号)?", "新增司机"),
+]]
+
+
+def _colloquial(text: str) -> str:
+    """Rewrite colloquial Chinese / English wording into canonical command words (see _COLLOQUIAL). Text that matches no rule is
+    returned unchanged, so every command that already worked keeps working. A leading @mention is kept out of the matching."""
+    lead = re.match(r"(?:\s*@\S+)+\s*", text)
+    head, body = (text[:lead.end()], text[lead.end():]) if lead else ("", text)
+    for rx, repl in _COLLOQUIAL:
+        if rx.search(body):
+            new = rx.sub(repl, body, count=1)
+            if new != body:
+                return head + new
+    return text
+
 
 def route_raw(text: str) -> Route | None:
+    text = _colloquial(text)
     text = _MAILTO.sub(r"\1", text)
     m = _EMAIL.search(text)
     email = m.group().lower() if m else ""
     if m:                                   # keep the email's digits out of phone extraction
         text = text[:m.start()] + " " + text[m.end():]
-    t = re.sub(r"[把将给为对](?=[+\d(])", " ", _squash(strip_mentions(text)))      # "把7725550001加到…": the 把 glued to a number
+    t = re.sub(r"[把将给为对帮替](?=[+\d(])", " ", _squash(strip_mentions(text)))      # "把7725550001加到…": the 把 glued to a number
+    t = re.sub(r"(\d{7,})(?=[\u4e00-\u9fff])", r"\1 ", t)                    # "帮7725550001开通…": a long number stuck to Chinese words
+    t = re.sub(r"(?<=[\u4e00-\u9fff])(\d{7,})", r" \1", t)
     if _BULK_RESIGN.search(t):                                   # "批量离职 组织=EWR Sorting Management 姓名开头=EWR"
         org, pre = _BULK_ORG.search(t), _BULK_PREFIX.search(t)
         kind = "正式员工" if re.search(r"正式(?:员工)?", t) else "临时工" if re.search(r"临时(?:工|员工)", t) else ""
@@ -609,7 +678,7 @@ def route_raw(text: str) -> Route | None:
         who = lambda w: _phone_word(w) or _job_word(w) or _any_number_word(w)   # noqa: E731  (phone / employee number / any other number)
         phones = tuple(dict.fromkeys(d for w in words if (d := who(w))))
         plain = tuple(x for x in (re.sub(r"权限$", "", w) or w for w in words if not who(w) and w.casefold() != "dms")
-                      if x not in _FILLER)   # site / system / menu words, any order (the service sorts them out); "DMS" is only this system's name; "看板权限" -> "看板"
+                      if x not in _FILLER and x.casefold() not in _FILLER_EN)   # site / system / menu words, any order (the service sorts them out); "DMS" is only this system's name; "看板权限" -> "看板"
         if phones:                                # "加权限 站点PDA 站点签入 7725550001 7725550002"
             return Route(GRANT, None, dry=dry, rest=" ".join(plain), phones=phones, words=plain,
                          menu_only=bool(re.search(r"菜单|功能|menu|function", g.group(), re.I)))
