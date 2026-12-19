@@ -144,6 +144,15 @@ class SwapPlan:
     task_line: str = ""                     # card warning about his 派送任务 ("" = none / unknown)
 
 
+@dataclass(frozen=True)
+class SwapBatchPlan:
+    plans: tuple                   # SwapPlan, one per person that can be moved
+    problems: tuple                # "<号码>：reason" for the ones that cannot (listed on the card, never touched)
+
+
+MAX_SWAP_BATCH = 20
+
+
 def _describe_multi(plan: MultiPlan) -> str:
     parts = []
     if plan.adds:
@@ -1142,6 +1151,62 @@ class FleetService:
         return Outcome(CONFIRM, f"{old.name} → {new.name}"), plan
 
     @per_user
+    def prepare_swap_batch(self, phones: tuple[str, ...], words: tuple[str, ...], ctx: Ctx,
+                           dry: bool = False) -> tuple[Outcome, "SwapBatchPlan | None"]:
+        """`转 BNA-ROL <号码> <号码> …`: the same new 车队 for every number. Each person is checked exactly like a single 换车队;
+        the ones that cannot be moved are listed with the reason, the others go on ONE confirm card."""
+        phones = tuple(dict.fromkeys(phones))
+        if len(phones) > MAX_SWAP_BATCH:
+            return Outcome(INVALID, f"一次最多 {MAX_SWAP_BATCH} 个号码，你给了 {len(phones)} 个，请分批。"), None
+        plans, problems = [], []
+        for ph in phones:
+            out, plan = self.prepare_swap(ph, words, ctx, dry)
+            if out.kind == CONFIRM and isinstance(plan, SwapPlan):
+                plans.append(plan)
+            elif out.kind == NOOP:
+                problems.append(f"{ph}：{out.text.splitlines()[0]}")
+            else:
+                if isinstance(out, (FleetSuggest, SwapChoice)):          # needs a choice: send that one on its own
+                    problems.append(f"{ph}：需要你选一下（车队名不明确，或他挂着多个车队），请单独发这一个")
+                else:
+                    problems.append(f"{ph}：{out.text.splitlines()[0] if out.text else '不能处理'}")
+                if out.kind == ESCALATE and "登录已失效" in out.text:
+                    return out, None
+        if not plans:
+            return Outcome(INVALID, "没有可以换车队的人：\n" + "\n".join(f"· {x}" for x in problems)), None
+        return Outcome(CONFIRM, f"{len(plans)} 人 → {plans[0].new_group.name}"), SwapBatchPlan(tuple(plans), tuple(problems))
+
+    def execute_swap_batch(self, items, dry: bool, ctx: Ctx, progress=None) -> Outcome:
+        """`items`: (user_id_str, new_gid, old_gid, post_ids, phone) from the card. Each goes through execute_swap (re-read,
+        re-check, snapshot, write, verify): one failing does not stop the others, DMS trouble does."""
+        items = list(items)[:MAX_SWAP_BATCH]
+        done, failed, skipped, notes = [], [], [], []
+        tick = progress or (lambda *_a: None)
+        stop = False
+        for it in items:
+            tick(len(done), len(failed) + len(skipped), len(items), "·")
+            uid, gid, oid, pids, phone = it
+            if stop:
+                skipped.append(str(phone))
+                continue
+            out = self.execute_swap(str(uid), int(gid), int(oid), [int(x) for x in pids], str(phone), dry, ctx)
+            line = out.text.replace("\n", " ")
+            if out.kind in (DONE, DRY, NOOP):
+                done.append(line)
+            else:
+                failed.append(line)
+                if out.owner_note:
+                    notes.append(out.owner_note)
+                if out.kind == ESCALATE and out.text.startswith(_STOP):
+                    stop = True
+        tick(len(done), len(failed) + len(skipped), len(items), "")
+        head = f"批量换车队：成功 {len(done)} 人" + (f"，失败 {len(failed)} 人" if failed else "") + (f"，未处理 {len(skipped)} 人" if skipped else "") + "。"
+        lines = [head] + [f"✅ {x}" for x in done] + [f"⚠️ {x}" for x in failed] + [f"⏸ {x}：没有处理（前面 DMS 出了问题），请稍后重发" for x in skipped]
+        if done and not dry:
+            lines.append("每个人都可以单独撤回：发「撤回 <手机号>」。")
+        text = "\n".join(lines)
+        return Outcome(ESCALATE, text, "\n".join(notes) or "批量换车队有失败") if (failed or skipped) else Outcome(DONE, text)
+
     def execute_swap(self, user_id_str: str, new_gid: int, old_gid: int, pids: list[int], phone: str, dry: bool,
                      ctx: Ctx) -> Outcome:
         dry = dry or self.dry_run
@@ -1428,6 +1493,26 @@ def _swap_card(plan: SwapPlan, ctx: Ctx, dry: bool, nonce: str) -> dict:
                               "gid": plan.new_group.group_id, "oid": plan.old_group.group_id,
                               "pids": [p for p, _ in plan.posts], "phone": plan.phone, "dry": dry, "nonce": nonce}}]}]}
     return with_cancel(card, ctx.requester, "fleet_swap", nonce)
+
+
+def swap_batch_card(plan: SwapBatchPlan, ctx: Ctx, dry: bool, nonce: str) -> dict:
+    new = plan.plans[0].new_group
+    rows = "\n".join(f"· {p.staff.name or p.staff.name_masked}（员工ID {p.staff.user_no}，{p.phone}）：{p.old_group.name} → {new.name}" for p in plan.plans)
+    body = f"**将把 {len(plan.plans)} 人换到车队 {new.name}**（岗位各自保持不变）\n{rows}"
+    if plan.problems:
+        body += f"\n\n**不处理（{len(plan.problems)} 个）：**\n" + "\n".join(f"· {x}" for x in plan.problems[:15])
+    tail = "⚠️ 换完后他们**不再属于原来的车队**，那边的授权会移除；其他车队和站点不动。每个人单独写入、单独核对，可以逐个撤回。"
+    if dry:
+        tail = "**【试运行】点确认只预览，不会写入 DMS。**\n" + tail
+    card = {"config": {"wide_screen_mode": True},
+            "header": {"title": {"tag": "plain_text", "content": "批量换车队"}, "template": "orange"},
+            "elements": [
+                {"tag": "div", "text": {"tag": "lark_md", "content": body + "\n\n" + tail}},
+                {"tag": "action", "actions": [{
+                    "tag": "button", "type": "danger", "text": {"tag": "plain_text", "content": f"确认换车队（{len(plan.plans)} 人）"},
+                    "value": {"act": "swap_batch", "requester": ctx.requester, "dry": dry, "nonce": nonce,
+                              "items": [[p.staff.user_id_str, p.new_group.group_id, p.old_group.group_id, [x for x, _ in p.posts], p.phone] for p in plan.plans]}}]}]}
+    return with_cancel(card, ctx.requester, "swap_batch", nonce)
 
 
 def confirm_card(plan: "Plan | RemoveChoice | SwapPlan", ctx: Ctx, dry: bool, nonce: str) -> dict:

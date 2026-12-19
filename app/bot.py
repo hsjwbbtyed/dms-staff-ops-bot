@@ -31,6 +31,7 @@ from .features.create_staff import CreateService
 from .features.create_staff import confirm_card as create_card
 from .core.progress import Progress
 from .features.bulk_resign import BulkResignService, confirm_card as bulk_resign_card
+from .features.fleet_add import swap_batch_card
 from .features.create_employee import CreateEmployeeService, confirm_card as create_emp_card
 from .features.create_external import CreateExternalService, confirm_card as create_ext_card
 from .features.reset_pwd import RESET_NEED_EMAIL, ResetService, choice_card, confirm_card
@@ -71,7 +72,7 @@ _KEY = {BULK_RESIGN: "status", STATUS: "status", RESET: "reset", GRANT: "grant",
 _BARE_FORM = {(BULK_RESIGN, False): "bulk_resign", (CREATE_EMP, False): "create_emp", (QUERY, False): "query", (FLEET, False): "fleet", (FLEET_REMOVE, False): "fleet", (FLEET_SWAP, False): "fleet_swap",
               (STATUS, False): "status", (RESET, False): "reset", (CHANGE_PHONE, False): "change_phone",
               (GRANT, False): "grant", (GRANT, True): "grant_rm", (CREATE, False): "create"}
-_ACT_KEY = {"change_phone": "change_phone", "staff_pick": "fleet", "grant_pick": "grant", "grant_multi": "grant", "grant_rm": "grant", "undo": "fleet", "reset": "reset", "grant": "grant", "fleet": "fleet", "fleet_batch": "fleet", "internal_post": "fleet", "status_batch": "status", "fleet_rm": "fleet", "fleet_multi": "fleet", "fleet_swap": "fleet", "driver_first": "fleet", "multi": "fleet", "multi_batch": "fleet",
+_ACT_KEY = {"change_phone": "change_phone", "staff_pick": "fleet", "grant_pick": "grant", "grant_multi": "grant", "grant_rm": "grant", "undo": "fleet", "reset": "reset", "grant": "grant", "fleet": "fleet", "fleet_batch": "fleet", "internal_post": "fleet", "status_batch": "status", "fleet_rm": "fleet", "fleet_multi": "fleet", "fleet_swap": "fleet", "swap_batch": "fleet", "driver_first": "fleet", "multi": "fleet", "multi_batch": "fleet",
             "status": "status", "bulk_resign": "status", "create": "create", "create_ext": "create", "create_emp": "create", "create_hub": "create", "create_kind": "create"}
 ADMIN_ONLY = "这个功能需要管理员权限。"
 NEVER_OPEN = frozenset({"grant", "grant_rm"})            # 菜单权限 (加/减): only BOT_ALLOWED_OPEN_IDS / the owner, even if BOT_OPEN_FEATURES lists it
@@ -1256,6 +1257,9 @@ class StaffOpsBot:
                 else:
                     self._deliver(out, ctx, r, what="批量添加/移除岗位")
                 return
+            if r.feature == FLEET_SWAP and len(r.phones) > 1:                # "转BNA-ROL 号码1 号码2 …": the same new fleet for each
+                self._submit(self._slow_pool, self._prepare_swap_batch, ctx, r)        # one lookup per person: not on the 3-second path
+                return
             if r.feature in (FLEET, FLEET_REMOVE, FLEET_MULTI, FLEET_SWAP, DRIVER_FIRST) and len(r.phones) > 1:
                 return self.lark.reply(ctx.message_id, "一次只能给一个手机号操作。")
             if r.feature == FLEET_MULTI:
@@ -1632,11 +1636,11 @@ class StaffOpsBot:
             value = {**value, "post": str(fv.get("post") or ""), "multi": str(fv.get("multi") or "0")}
         if act == "undo_open":
             return self._on_undo_open(value, clicker, chat_id, card_msg, toast)
-        if act not in ("reset", "grant", "grant_pick", "grant_multi", "fleet", "fleet_rm", "fleet_multi", "fleet_swap", "driver_first", "multi", "multi_batch", "fleet_batch", "internal_post", "status", "status_batch", "undo", "create", "create_ext", "create_emp", "bulk_resign", "staff_pick", "change_phone"):
+        if act not in ("reset", "grant", "grant_pick", "grant_multi", "fleet", "fleet_rm", "fleet_multi", "fleet_swap", "driver_first", "multi", "multi_batch", "fleet_batch", "internal_post", "status", "status_batch", "undo", "create", "create_ext", "create_emp", "bulk_resign", "swap_batch", "staff_pick", "change_phone"):
             return toast("error", "未知操作")
         if clicker != value.get("requester"):
             return toast("error", "只有发起人本人可以确认。")
-        fcfg = {"grant": self.cfg.grant, "grant_pick": self.cfg.grant, "grant_multi": self.cfg.grant, "fleet": self.cfg.fleet, "fleet_rm": self.cfg.fleet, "fleet_multi": self.cfg.fleet, "fleet_swap": self.cfg.fleet, "driver_first": self.cfg.fleet, "multi": self.cfg.fleet, "multi_batch": self.cfg.fleet, "fleet_batch": self.cfg.fleet, "internal_post": self.cfg.fleet,
+        fcfg = {"grant": self.cfg.grant, "grant_pick": self.cfg.grant, "grant_multi": self.cfg.grant, "fleet": self.cfg.fleet, "fleet_rm": self.cfg.fleet, "fleet_multi": self.cfg.fleet, "fleet_swap": self.cfg.fleet, "swap_batch": self.cfg.fleet, "driver_first": self.cfg.fleet, "multi": self.cfg.fleet, "multi_batch": self.cfg.fleet, "fleet_batch": self.cfg.fleet, "internal_post": self.cfg.fleet,
                 "staff_pick": self.cfg.fleet, "undo": self.cfg.fleet, "status": self.cfg.status, "status_batch": self.cfg.status, "bulk_resign": self.cfg.status, "create": self.cfg.create, "create_ext": self.cfg.create, "create_emp": self.cfg.create, "change_phone": self.cfg.change_phone}.get(act, self.cfg.reset)
         denied = None if self._owner_fwd(act == "reset", value, clicker) else self._access(fcfg, chat_id, clicker, _ACT_KEY.get(act, ""))
         if denied or not fcfg.enabled:
@@ -1644,7 +1648,7 @@ class StaffOpsBot:
         issued = float(value.get("ts") or 0)                 # a card without a timestamp predates this rule: expired
         if self.cfg.card_ttl_s > 0 and time.time() - issued > self.cfg.card_ttl_s:
             return toast("error", f"这张卡片已过期（超过 {max(1, self.cfg.card_ttl_s // 60)} 分钟），请重新发起。")
-        key = f"{card_msg}:{value.get('nonce') if act in ('grant', 'grant_pick', 'grant_multi', 'staff_pick', 'fleet', 'fleet_rm', 'fleet_multi', 'fleet_swap', 'driver_first', 'multi_batch', 'fleet_batch', 'internal_post', 'status', 'status_batch', 'bulk_resign', 'undo', 'create', 'create_ext', 'create_emp', 'change_phone') or value.get('nonce') else value.get('uid', '')}"
+        key = f"{card_msg}:{value.get('nonce') if act in ('grant', 'grant_pick', 'grant_multi', 'staff_pick', 'fleet', 'fleet_rm', 'fleet_multi', 'fleet_swap', 'driver_first', 'multi_batch', 'fleet_batch', 'swap_batch', 'internal_post', 'status', 'status_batch', 'bulk_resign', 'undo', 'create', 'create_ext', 'create_emp', 'change_phone') or value.get('nonce') else value.get('uid', '')}"
         with self._lock:
             if key in self._cancelled:
                 return toast("info", "这个请求已经取消，没有执行。")
@@ -1653,7 +1657,7 @@ class StaffOpsBot:
             self._done.add(key)
         # must answer within ~3s
         job = {"grant": self._do_grant, "grant_pick": self._do_grant_pick, "grant_multi": self._do_grant_multi, "fleet": self._do_fleet, "fleet_rm": self._do_fleet,
-               "fleet_multi": self._do_fleet_multi, "fleet_swap": self._do_fleet_swap, "driver_first": self._do_driver_first, "multi": self._do_multi, "multi_batch": self._do_multi_batch, "fleet_batch": self._do_fleet_batch, "internal_post": self._do_internal_post, "status": self._do_status, "status_batch": self._do_status_batch, "undo": self._do_undo,
+               "fleet_multi": self._do_fleet_multi, "fleet_swap": self._do_fleet_swap, "driver_first": self._do_driver_first, "multi": self._do_multi, "multi_batch": self._do_multi_batch, "fleet_batch": self._do_fleet_batch, "internal_post": self._do_internal_post, "swap_batch": self._do_swap_batch, "status": self._do_status, "status_batch": self._do_status_batch, "undo": self._do_undo,
                "create": self._do_create, "create_ext": self._do_create_ext, "create_emp": self._do_create_emp, "bulk_resign": self._do_bulk_resign, "staff_pick": self._do_staff_pick, "change_phone": self._do_change_phone}.get(act, self._do_reset)
         self._pool.submit(self._guarded, job, chat_id, card_msg, clicker, value)
         return toast("info", "处理中，结果稍后在群里通知。")
@@ -1680,7 +1684,7 @@ class StaffOpsBot:
         return toast("info", "正在打开撤回确认卡…")
 
     _OF = {"reset": ("reset_pwd", "重置密码"), "grant": ("menu_grant", "批量加菜单权限"), "grant_multi": ("menu_grant", "批量加多个菜单权限"), "fleet": ("fleet_add", "添加组织/岗位"),
-           "fleet_rm": ("fleet_add", "移除岗位"), "fleet_multi": ("fleet_add", "修改岗位"), "fleet_swap": ("fleet_add", "换车队"), "driver_first": ("fleet_add", "Driver 置顶"), "multi": ("multi_delivery", "多人派送"), "multi_batch": ("multi_delivery", "批量多人派送"), "fleet_batch": ("fleet_add", "批量添加/移除岗位"), "internal_post": ("fleet_add", "内部员工添加/移除岗位"),
+           "fleet_rm": ("fleet_add", "移除岗位"), "fleet_multi": ("fleet_add", "修改岗位"), "fleet_swap": ("fleet_add", "换车队"), "swap_batch": ("fleet_add", "批量换车队"), "driver_first": ("fleet_add", "Driver 置顶"), "multi": ("multi_delivery", "多人派送"), "multi_batch": ("multi_delivery", "批量多人派送"), "fleet_batch": ("fleet_add", "批量添加/移除岗位"), "internal_post": ("fleet_add", "内部员工添加/移除岗位"),
            "status": ("status", "改在职状态"), "status_batch": ("status", "批量改在职状态"), "bulk_resign": ("status", "批量离职"), "undo": ("undo", "撤回操作"), "create": ("create_staff", "创建账号"), "create_ext": ("create_external", "创建外部员工"), "create_emp": ("create_employee", "创建内部员工"),
            "change_phone": ("change_phone", "改手机号")}
 
@@ -1717,7 +1721,7 @@ class StaffOpsBot:
             return toast("error", "未知操作")
         if clicker != value.get("requester"):
             return toast("error", "只有发起人本人可以取消。")
-        fcfg = {"grant": self.cfg.grant, "grant_multi": self.cfg.grant, "fleet": self.cfg.fleet, "fleet_rm": self.cfg.fleet, "fleet_multi": self.cfg.fleet, "fleet_swap": self.cfg.fleet, "driver_first": self.cfg.fleet, "multi": self.cfg.fleet, "multi_batch": self.cfg.fleet, "fleet_batch": self.cfg.fleet, "internal_post": self.cfg.fleet,
+        fcfg = {"grant": self.cfg.grant, "grant_multi": self.cfg.grant, "fleet": self.cfg.fleet, "fleet_rm": self.cfg.fleet, "fleet_multi": self.cfg.fleet, "fleet_swap": self.cfg.fleet, "swap_batch": self.cfg.fleet, "driver_first": self.cfg.fleet, "multi": self.cfg.fleet, "multi_batch": self.cfg.fleet, "fleet_batch": self.cfg.fleet, "internal_post": self.cfg.fleet,
                 "undo": self.cfg.fleet, "status": self.cfg.status, "status_batch": self.cfg.status, "bulk_resign": self.cfg.status, "create": self.cfg.create, "create_ext": self.cfg.create, "create_emp": self.cfg.create,
                 "change_phone": self.cfg.change_phone}.get(of, self.cfg.reset)
         denied = None if self._owner_fwd(of == "reset", value, clicker) else self._access(fcfg, chat_id, clicker, _ACT_KEY.get(of, ""))
@@ -1865,6 +1869,31 @@ class StaffOpsBot:
         if out.kind == ESCALATE:
             self.alerts.fault(f"⚠️ 需人工处理：{out.owner_note}\n功能：创建账号\n"
                                f"{self.lark.who(requester, chat_id)}")
+
+    def _prepare_swap_batch(self, ctx: Ctx, r: Route) -> None:
+        try:
+            out, plan = self.fleet.prepare_swap_batch(r.phones, r.words, ctx, r.dry)
+        except Exception:  # noqa: BLE001
+            log.exception("swap batch prepare failed")
+            out, plan = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "swap batch prepare raised, see log"), None
+        if out.kind == CONFIRM and plan:
+            self._send_card(ctx, swap_batch_card(plan, ctx, r.dry or self.cfg.fleet.dry_run, uuid.uuid4().hex))
+        else:
+            self._deliver(out, ctx, r, what="批量换车队")
+
+    def _do_swap_batch(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
+        ctx = Ctx(requester, chat_id, card_msg)
+        try:
+            items = [tuple(i) for i in value.get("items") or [] if isinstance(i, (list, tuple)) and len(i) == 5]
+            out = self.fleet.execute_swap_batch(items, bool(value.get("dry")), ctx,
+                                                progress=Progress(self.lark, chat_id, "批量换车队", bool(value.get("dry"))))
+        except Exception:  # noqa: BLE001
+            log.exception("batch swap failed")
+            out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "swap batch raised, see log")
+        self._send_done(chat_id, requester, out)
+        self._ack(out, value)
+        if out.kind == ESCALATE:
+            self.alerts.fault(f"⚠️ 需人工处理：{out.owner_note}\n功能：批量换车队\n{self.lark.who(requester, chat_id)}")
 
     def _prepare_bulk_resign(self, ctx: Ctx, r: Route) -> None:
         try:

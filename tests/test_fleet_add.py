@@ -1854,3 +1854,34 @@ def test_a_post_that_exists_in_none_of_the_organisations_offers_the_similar_ones
     last = lark.sent[-1][1]
     assert "共 2 个组织" in str(last) and "internal_post" in str(last)                # the normal confirm card for the chosen post; nothing written yet
     assert getattr(fake, "internal_updates", []) == []
+
+
+def test_batch_swap_one_new_fleet_for_every_number_one_card_per_person_results_and_the_unfit_listed(tmp_path):
+    import time
+    from app.router import FLEET_SWAP
+    text = "转LDJ-M88  7725550001\n\n7725550009\n\n(772) 555-0001"
+    r = route("@_user_1 " + text)
+    assert r.feature == FLEET_SWAP and r.words == ("LDJ-M88",) and r.phones == ("7725550001", "7725550009")                  # the same number twice is one person
+    fake = _swap_fake()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 " + text)
+    end = time.time() + 5
+    while not lark.sent and time.time() < end:
+        time.sleep(0.02)
+    (_t, card), = lark.sent
+    body = card["elements"][0]["text"]["content"]
+    assert "将把 1 人换到车队 LDJ-M88" in body and "LDJ-LGT → LDJ-M88" in body and "7725550009" in body and "不处理" in body       # a duplicate number is one person
+    assert fake.updates == []                                                                                  # nothing before the click
+    value = card["elements"][1]["actions"][0]["value"]
+    assert value["act"] == "swap_batch" and len(value["items"]) == 1
+    assert "处理中" in b.on_card(_click(value)).toast.content
+    b._pool.shutdown(wait=True)
+    assert len(fake.updates) == 1 and "已处理过" in b.on_card(_click(value)).toast.content and len(fake.updates) == 1
+    assert "批量换车队：成功 1 人" in sent_text(lark.sent[-1]) or any("批量换车队：成功 1 人" in str(x) for x in lark.sent)
+    assert b.on_card(_click(value, who="ou_evil")).toast.content.startswith("只有发起人")
+
+
+def test_batch_swap_needs_the_fleet_whitelist(tmp_path):
+    b, lark = _bot(tmp_path, _swap_fake(), allowed=["ou_other"])
+    b._handle(CTX, "@_user_1 转LDJ-M88 7725550001 7725550002")
+    assert "没有使用" in lark.replies[-1] and lark.sent == []
