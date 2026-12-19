@@ -37,7 +37,7 @@ def test_noop_and_dry_run_never_write(tmp_path):
 def test_bad_phone_never_hits_dms_and_notfound(tmp_path):
     fake = FakeDms(records=0)
     s, _ = svc(tmp_path, fake)
-    assert s.run("77255500", "1", False, CTX).kind == INVALID and fake.calls == 0
+    assert s.run("7725", "1", False, CTX).kind == INVALID and fake.calls == 0
     out = s.run("7725550001", "1", False, CTX)
     assert out.kind == NOTFOUND and out.text == "7725550001 不存在，请核对手机号后重发。"
 

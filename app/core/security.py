@@ -43,12 +43,17 @@ def extract_phone_digits(text: str) -> str | None:
     return re.sub(r"\D", "", m.group()) if m else None
 
 
+MIN_PHONE_DIGITS, MAX_PHONE_DIGITS = 5, 20
+
+
 def validate_phone(digits: str) -> tuple[str | None, str]:
-    """Length check only: 10 digits (a leading 1 on an 11-digit number is dropped)."""
+    """No fixed length: DMS holds numbers of every length (US 10 digits, labour workers' 12-digit ids ...). Only digits, 5 to 20 of
+    them. A leading 1 on an 11-digit number is dropped (the US country code, as before)."""
+    digits = re.sub(r"\D", "", digits or "")
     if len(digits) == 11 and digits[0] == "1":
         digits = digits[1:]
-    if len(digits) != 10:
-        return None, f"手机号 {digits} 是 {len(digits)} 位，应为 10 位，请核对后重发。"
+    if not MIN_PHONE_DIGITS <= len(digits) <= MAX_PHONE_DIGITS:
+        return None, f"「{digits or '空'}」不像手机号（要 {MIN_PHONE_DIGITS} 到 {MAX_PHONE_DIGITS} 位数字），请核对后重发。"
     return digits, ""
 
 

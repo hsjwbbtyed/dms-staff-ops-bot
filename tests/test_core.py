@@ -10,8 +10,11 @@ from tests.helpers import DETAIL
 def test_validate_phone():
     assert validate_phone("7725550001") == ("7725550001", "")
     assert validate_phone("17725550001") == ("7725550001", "")
-    assert validate_phone("772555001")[0] is None and "9 位" in validate_phone("772555001")[1]
-    assert validate_phone("77255500011")[0] is None
+    assert validate_phone("772555001") == ("772555001", "")                       # no fixed length: DMS holds numbers of every length
+    assert validate_phone("202610250001") == ("202610250001", "")                  # a labour worker's 12-digit id
+    assert validate_phone("77255500011") == ("77255500011", "")
+    assert validate_phone("7725")[0] is None and "不像手机号" in validate_phone("7725")[1]            # 5 to 20 digits only
+    assert validate_phone("1" * 21)[0] is None and validate_phone("")[0] is None
     assert validate_phone("1121202600") == ("1121202600", "")   # length-only check
     assert validate_phone("0725550001") == ("0725550001", "")
 

@@ -76,7 +76,7 @@ def test_prepare_resolves_the_fleet_and_offers_its_posts(tmp_path):
 def test_prepare_refusals_keep_the_reason_and_close_fleet_names(tmp_path):
     s, db = svc(tmp_path, FakeDms(existing=["7725550002"]))
     cases = [(("", "7725550001", EMAIL, "LDJ-M88"), INVALID, "姓名"),
-             (("A", "12345", EMAIL, "LDJ-M88"), INVALID, "位"),
+             (("A", "1234", EMAIL, "LDJ-M88"), INVALID, "不像手机号"),
              (("A", "7725550001", "not-an-email", "LDJ-M88"), INVALID, "邮箱"),
              (("A", "7725550001", "not-an-email", "LDJ-M88"), INVALID, "邮箱"),
              (("A", "7725550001", EMAIL, "LDJ-M8"), NOTFOUND, "LDJ-M88"),          # a typo lists the close name

@@ -48,6 +48,7 @@ class FakeMenuDms:
             {"idstr": "P4", "no": "2004", "phone": "7725550004", "groups": "LBB01", "status": "0", "mold": "1",
              "detail_phone": "9999999999"},
             {"idstr": "P5", "no": "2005", "phone": "7725550005", "groups": "X", "status": "0", "mold": "1"},
+            {"idstr": "P6", "no": "2006", "phone": "202610250001", "groups": "LBB01", "status": "0", "mold": "1"},     # a labour worker: 12 digits
             {"idstr": "P6", "no": "2006", "phone": "7725550005", "groups": "Y", "status": "0", "mold": "1"},
             {"idstr": "P7", "no": "700001", "phone": "7725550007", "groups": "Z", "status": "0", "mold": "0"}]
 
@@ -883,3 +884,19 @@ def test_regions_only_whether_or_not_the_account_sees_the_wrapper_levels_above_t
                                    (2, "NE Team", "Gofo-Express-Dept / US Operations Management / NE Team"),
                                    (3, "JFK", "Gofo-Express-Dept / US Operations Management / NE Team / JFK")]
     assert b._dept_options() == [("IT Support", "8"), ("NE Team", "2")]
+
+
+def test_a_12_digit_labour_worker_number_works_everywhere_and_opening_a_menu_is_not_a_status_change(tmp_path):
+    from app.router import GRANT as G, route as route_
+    for t in ("开通 dms 看板权限 202610250001", "给 202610250001 开通 DMS 看板权限", "202610250001 开通看板权限"):
+        r = route_("@_user_1 " + t)
+        assert r.feature == G and r.phones == ("202610250001",) and r.words == ("看板",), t
+    assert route_("@_user_1 开通 7725550001").feature == "status"                      # no 权限 word: still reactivating an account
+    assert route_("@_user_1 202610250001").feature == "query" and route_("@_user_1 查 202610250001").phone == "202610250001"
+    assert route_("@_user_1 离职 202610250001").phone == "202610250001"
+    fake = FakeMenuDms()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 开通 dms 站点签入权限 202610250001")
+    (_t, card), = lark.sent
+    body = card["elements"][0]["text"]["content"]
+    assert "给谁加权限" in body and "202610250001" in body and "站点签入" in body and lark.replies == [] and fake.binds == []

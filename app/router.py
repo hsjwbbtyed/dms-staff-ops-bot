@@ -34,7 +34,7 @@ _EMAIL = re.compile(r"[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+")
 # Lark turns "phone email" into a markdown link [visible](mailto:hidden). The hidden target can differ from
 # what the user typed/sees, so only the visible text is ever parsed.
 _MAILTO = re.compile(r"\[([^\]]*)\]\(mailto:[^)]*\)")
-_GRANT_WORD = re.compile(r"(?:加|添加|新增|开通?|分配)\s*(?:菜单|功能)\s*权限|加权限|开权限|添加权限|分配权限|开通权限|菜单权限|add\s*权限|grant\s*权限"
+_GRANT_WORD = re.compile(r"(?:开通|开启|开放|打开|赋予|授予|给予)(?=[^\n]{0,30}?(?:权限|功能|菜单))|(?:加|添加|新增|开通?|分配)\s*(?:菜单|功能)\s*权限|加权限|开权限|添加权限|分配权限|开通权限|菜单权限|add\s*权限|grant\s*权限"
                          r"|加功能权限|加个权限|加点权限|给权限|加功能|加个功能|开功能|开通功能|添加功能|新增功能|分配功能|加菜单|添加菜单|开菜单|开通菜单|授权|赋权|给.{0,12}?开(?:通)?权限"
                          r"|\bgive\b.{0,30}?\b(?:permissions?|perms?|access)\b|\b(?:add|assign|give)[\s\-_]*(?:menu[\s\-_]*)?(?:permissions?|perms?|access|menus?|functions?)\b|\bgrant(?:\s+(?:menu\s+)?(?:permissions?|perms?|access|menus?))?\b", re.I)
 # 减权限: the verb must sit right next to 权限 / menu / permission ("减权限", "删菜单权限", "remove permission", "revoke access")
@@ -153,14 +153,15 @@ def _pull_job(ws: list, phones: tuple) -> tuple[str, list]:
 
 
 def _phone_word(w: str) -> str | None:
-    """A whitespace-separated word that is a phone number (10 digits, or 11 with a leading 1 which is dropped): its digits."""
+    """A whitespace-separated word that is a phone number: its digits. No fixed length (7 to 15 digits: US numbers, labour workers'
+    12-digit ids ...); an 11-digit number with a leading 1 loses the 1 (US country code)."""
     w = _unwrap(w)
-    if not re.fullmatch(r"\+?[\d\-().]{10,16}", w):
+    if not re.fullmatch(r"\+?[\d\-().]{7,22}", w):
         return None
     d = re.sub(r"\D", "", w)
     if len(d) == 11 and d[0] == "1":              # US country code, same rule as validate_phone
         d = d[1:]
-    return d if len(d) == 10 else None
+    return d if 7 <= len(d) <= 15 else None
 
 
 def _long_number_word(w: str) -> str | None:
@@ -607,7 +608,8 @@ def route_raw(text: str) -> Route | None:
         words = [w for w in re.sub(r"[,，、;；]", " ", " ".join(words)).split()]
         who = lambda w: _phone_word(w) or _job_word(w) or _any_number_word(w)   # noqa: E731  (phone / employee number / any other number)
         phones = tuple(dict.fromkeys(d for w in words if (d := who(w))))
-        plain = tuple(w for w in words if not who(w))      # site / system / menu words, any order (the service sorts them out)
+        plain = tuple(x for x in (re.sub(r"权限$", "", w) or w for w in words if not who(w) and w.casefold() != "dms")
+                      if x not in _FILLER)   # site / system / menu words, any order (the service sorts them out); "DMS" is only this system's name; "看板权限" -> "看板"
         if phones:                                # "加权限 站点PDA 站点签入 7725550001 7725550002"
             return Route(GRANT, None, dry=dry, rest=" ".join(plain), phones=phones, words=plain,
                          menu_only=bool(re.search(r"菜单|功能|menu|function", g.group(), re.I)))

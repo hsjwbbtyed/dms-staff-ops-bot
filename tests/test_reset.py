@@ -21,7 +21,7 @@ def test_prepare_find_one_active(tmp_path):
 
 
 def test_prepare_rejections(tmp_path):
-    assert make(tmp_path, FakeDms()).prepare("77255", None, CTX)[0].kind == INVALID
+    assert make(tmp_path, FakeDms()).prepare("7725", None, CTX)[0].kind == INVALID
     assert make(tmp_path, FakeDms(records=0)).prepare("7725550001", None, CTX)[0].kind == NOTFOUND
     assert make(tmp_path, FakeDms(records=2)).prepare("7725550001", None, CTX)[0].kind == CHOOSE        # two active: pick one
     assert make(tmp_path, FakeDms(status="1")).prepare("7725550001", None, CTX)[0].kind == DENIED
