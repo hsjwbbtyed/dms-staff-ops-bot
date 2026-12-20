@@ -558,6 +558,14 @@ class DmsClient:
                    json={"email": email, "userId": user_id_str}, retry_limited=1)
 
     # -- creating an internal temp worker (HAR: getUserNo -> internalStaffInformalUserAdd -> sendUserPwd) -----------
+    # The six 大区 department groups (ids from the HAR of 内部员工 → 新增: WE 84, GL 85, NE 86, TX 87, MS 88, FL 89). A DMS account sees only the
+    # departments its data permission allows (the bot's account shows IT Support + NE Team only), so these are added when the live tree lacks them.
+    REGION_DEPTS = (("NE Team", 86), ("FL Team", 89), ("GL Team", 85), ("WE Team", 84), ("MS Team", 88), ("TX Team", 87))
+
+    def _with_regions(self, rows: list, make) -> list:
+        have = {str(r[1]).strip().casefold() for r in rows}
+        return rows + [make(did, name) for name, did in self.REGION_DEPTS if name.casefold() not in have]
+
     def departments(self) -> list[tuple[int, str]]:
         """Every department of the 部门 tree as (deptId, deptName). HAR: POST dept-info/treeListV2 {}."""
         body = self._call("POST", "/bas-baseapi/pc/dept-info/treeListV2", json={})
@@ -569,7 +577,7 @@ class DmsClient:
                     out.append((int(n["deptId"]), str(n["deptName"]).strip()))
                 walk(n.get("children"))
         walk(body.get("data"))
-        return out
+        return self._with_regions(out, lambda did, name: (did, name))
 
     def dept_paths(self) -> list[tuple[int, str, str]]:
         """The 部门 tree as the DMS dialog shows it, flattened in tree order: (deptId, deptName, "上级 / 下级 / 本级")."""
@@ -583,7 +591,7 @@ class DmsClient:
                     out.append((int(n["deptId"]), name, " / ".join(trail + [name])))
                 walk(n.get("children"), trail + ([name] if name else []))
         walk(body.get("data"), [])
-        return out
+        return self._with_regions(out, lambda did, name: (did, name, name))
 
     def dept_paths_cached(self) -> list[tuple[int, str, str]]:
         return self._cached("dept_paths", self.dept_paths)

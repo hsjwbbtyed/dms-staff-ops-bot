@@ -331,21 +331,11 @@ class StaffOpsBot:
         self._submit(self._pool, self._safe_reply, card_msg, f"【{label}】\n{HELP_LINES.get(key, '')}\n{HELP_EN.get(key, '')}\n\n发给我：@我 + 上面任一写法（< > 里换成真实内容）。常用写法 / Send me: @me + any form above (replace < > with real values). Examples:\n{usage}")
         return toast("info", "用法已发到对话里。 Usage sent to the chat.")
 
-    # wrapper levels some DMS accounts see above the regions: dropped before looking at the depth
-    _DEPT_WRAPPERS = ("gofo-express-dept", "us operations management")
-
     def _dept_options(self) -> list[tuple[str, str]]:
-        """The department drop-down: ONLY the top level a person picks from (a region such as NE Team, or a head-office
-        department such as IT Support). Stations and "… Sorting Management" below them are never listed: Lark shows a limited
-        number of options, and a deeper one is typed in the second box. [(label, deptId)]"""
-        depts: list[tuple[str, str]] = []
-        for did, _n, path in self.create.dms.dept_paths_cached():
-            segs = [x.strip() for x in path.split(" / ") if x.strip()]
-            while segs and segs[0].casefold() in self._DEPT_WRAPPERS:
-                segs.pop(0)
-            if len(segs) == 1:
-                depts.append((segs[0][:100], str(did)))
-        return depts[:self._DEPT_MAX]
+        """The department drop-down: EXACTLY the six 大区 (NE, FL, GL, WE, MS, TX Team), in that order, with the live id when the account
+        sees them and the HAR id otherwise. Stations / "… Sorting Management" below them are typed in the second box. [(label, deptId)]"""
+        live = {str(name).strip().casefold(): str(did) for did, name, _p in self.create.dms.dept_paths_cached()}
+        return [(name, live.get(name.casefold(), str(did))) for name, did in self.create.dms.REGION_DEPTS]
 
     def _send_form(self, chat_id: str, card_msg: str, requester: str, key: str, private: bool) -> None:
         title, fields, _tpl = MENU_FORMS[key]

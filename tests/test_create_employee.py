@@ -194,7 +194,7 @@ def test_the_employee_form_has_the_department_dropdown_and_a_typed_override(tmp_
     names = [e.get("name") for e in els]
     assert names == ["job", "phone", "org", "post", "dept", "dept_text", "submit"]
     pick = next(e for e in els if e.get("name") == "dept")
-    assert pick["tag"] == "select_static" and pick["required"] is False and [o["value"] for o in pick["options"]] == ["88"]
+    assert pick["tag"] == "select_static" and pick["required"] is False and [o["text"]["content"] for o in pick["options"]] == ["NE Team", "FL Team", "GL Team", "WE Team", "MS Team", "TX Team"]
     assert next(e for e in els if e.get("name") == "dept_text")["required"] is False
     submit = els[-1]["value"]
     seen = []
