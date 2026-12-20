@@ -4,8 +4,8 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[1]          # apps/ops-console
-ROOT = HERE.parents[1]                              # 仓库根目录（机器人的 app 包）
-for p in (str(ROOT), str(HERE)):
+ROOT = HERE.parents[1]                              # 仓库根目录
+for p in (str(ROOT / "packages" / "dms_core"), str(HERE)):
     if p not in sys.path:
         sys.path.insert(0, p)
 

@@ -5,3 +5,10 @@ docs/PROGRESS.md       merge=union
 docs/CONFIG.md         merge=union
 docs/PITFALLS.md       merge=union
 docs/GET_DMS_TOKEN.md  merge=union
+
+# monorepo 之后机器人的文档搬到了 apps/staff-ops-bot/（仍由文档会话维护，只追加）
+apps/staff-ops-bot/README.md                    merge=union
+apps/staff-ops-bot/docs/PROGRESS.md             merge=union
+apps/staff-ops-bot/docs/CONFIG.md               merge=union
+apps/staff-ops-bot/docs/PITFALLS.md             merge=union
+apps/staff-ops-bot/docs/GET_DMS_TOKEN.md        merge=union

@@ -8,9 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from app.config import Config
-from app.core.dms import (DmsAuthError, DmsClient, LoginTokenProvider, PluginTokenProvider,
-                          StaticTokenProvider)
+from dms_core import DmsAuthError, DmsClient, DmsSettings, StaticTokenProvider, build_token_provider  # noqa: F401
 
 
 class ConsoleDmsClient(DmsClient):
@@ -18,18 +16,12 @@ class ConsoleDmsClient(DmsClient):
         return self._call(method, path, json=json)
 
 
-def build_client(cfg: Config | None = None, transport=None) -> tuple[ConsoleDmsClient, bool]:
-    """与机器人 main.py 相同的 token 选择逻辑。返回 (client, 是否配置了任何凭证)。"""
-    cfg = cfg or Config.from_env()
-    login = (LoginTokenProvider(cfg.dms_username, cfg.dms_password, cfg.dms_login_url)
-             if cfg.dms_username and cfg.dms_password else None)
-    tokens = StaticTokenProvider(cfg.dms_token, fallback=login) if cfg.dms_token else (login or LoginTokenProvider("", ""))
-    if cfg.token_plugin_config:
-        target = cfg.token_plugin_target or str(Path(cfg.token_plugin_config).with_name("bot-token.env"))
-        tokens = PluginTokenProvider(cfg.token_plugin_config, target)
-    has_auth = bool(cfg.dms_token or login or cfg.token_plugin_config)
-    return ConsoleDmsClient(cfg.dms_base_url, cfg.dms_auth_tag, tokens, transport=transport,
-                            rate_limit_wait_s=cfg.dms_rate_limit_wait_s), has_auth
+def build_client(cfg: DmsSettings | None = None, transport=None) -> tuple[ConsoleDmsClient, bool]:
+    """与机器人相同的 token 选择逻辑（dms_core.build_token_provider）。返回 (client, 是否配置了任何凭证)。"""
+    cfg = cfg or DmsSettings.from_env()
+    client = ConsoleDmsClient(cfg.base_url, cfg.auth_tag, build_token_provider(cfg), transport=transport,
+                              rate_limit_wait_s=cfg.rate_limit_wait_s)
+    return client, cfg.has_auth
 
 
 class DmsGateway:

@@ -5,6 +5,6 @@
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
-cd "$ROOT"
-export PYTHONPATH="$ROOT:$HERE${PYTHONPATH:+:$PYTHONPATH}"   # 根目录：复用机器人的 app.core.*
+cd "$HERE"
+export PYTHONPATH="$ROOT/packages/dms_core:$HERE${PYTHONPATH:+:$PYTHONPATH}"   # dms_core：共享的 DMS 接入层
 exec python3 -m uvicorn ops_console.main:app --host 127.0.0.1 --port "${PORT:-8000}"

@@ -13,7 +13,7 @@ StartLimitBurst=20
 Type=simple
 User=opsconsole
 WorkingDirectory=/opt/ops-console
-Environment=PYTHONPATH=/opt/ops-console:/opt/ops-console/apps/ops-console
+Environment=PYTHONPATH=/opt/ops-console/packages/dms_core:/opt/ops-console/apps/ops-console
 EnvironmentFile=/etc/ops-console/console.env
 ExecStart=/opt/ops-console/.venv/bin/python -m uvicorn ops_console.main:app --host 127.0.0.1 --port 8000 --proxy-headers
 StateDirectory=ops-console

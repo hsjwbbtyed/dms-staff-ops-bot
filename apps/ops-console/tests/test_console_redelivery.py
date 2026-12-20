@@ -5,7 +5,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app.core.dms import DmsAuthError, StaticTokenProvider
+from dms_core import DmsAuthError, StaticTokenProvider
 from ops_console.core.dms import ConsoleDmsClient, DmsGateway
 from ops_console.features.redelivery.backend import DmsStock
 from ops_console.features.redelivery.service import sop_warning

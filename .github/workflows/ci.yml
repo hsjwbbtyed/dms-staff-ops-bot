@@ -1,0 +1,43 @@
+name: CI
+on:
+  push:
+  pull_request:
+
+# 只跑改到的应用：paths-filter 太重，这里三个任务都很快，直接全跑。
+jobs:
+  staff-ops-bot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r apps/staff-ops-bot/requirements.txt
+      - run: python -m pytest -q
+        working-directory: apps/staff-ops-bot
+        env: { PYTHONPATH: "${{ github.workspace }}/packages/dms_core" }
+
+  ops-console:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r apps/ops-console/requirements-server.txt pytest
+      - run: python -m pytest -q
+        working-directory: apps/ops-console
+        env: { PYTHONPATH: "${{ github.workspace }}/packages/dms_core" }
+
+  learning-center:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/setup-node@v4
+        with: { node-version: "20" }
+      - run: pip install -r requirements.txt pytest
+        working-directory: apps/learning-center/backend
+      - run: python -m pytest -q
+        working-directory: apps/learning-center/backend
+      - run: npm ci && npm run build
+        working-directory: apps/learning-center/frontend

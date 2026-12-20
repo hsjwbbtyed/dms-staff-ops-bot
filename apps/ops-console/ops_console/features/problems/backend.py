@@ -14,7 +14,7 @@ from typing import Dict, List
 
 from concurrent.futures import ThreadPoolExecutor
 
-from app.core.dms import DmsAuthError, DmsError, DmsRateLimited
+from dms_core import DmsAuthError, DmsError, DmsRateLimited
 
 from ...core.dms import DmsGateway
 from ...core.parse import chunks

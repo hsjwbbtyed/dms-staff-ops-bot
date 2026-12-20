@@ -1,7 +1,7 @@
 """统一的错误 → HTTP 状态码映射。各功能模块的路由都用 guard() 包一层。"""
 from fastapi import HTTPException
 
-from app.core.dms import DmsAuthError, DmsError, DmsRateLimited
+from dms_core import DmsAuthError, DmsError, DmsRateLimited
 
 
 class BusinessError(Exception):

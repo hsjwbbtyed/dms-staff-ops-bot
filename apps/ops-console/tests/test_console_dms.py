@@ -4,7 +4,7 @@ import json
 import httpx
 import pytest
 
-from app.core.dms import DmsAuthError, StaticTokenProvider
+from dms_core import DmsAuthError, StaticTokenProvider
 from ops_console.core.dms import ConsoleDmsClient, DmsGateway
 from ops_console.features.problems.backend import DmsProblems
 

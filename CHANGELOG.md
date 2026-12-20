@@ -10,6 +10,16 @@ cd ~/dms-staff-ops-bot && git pull origin merge-staff-ops && sudo systemctl rest
 > 只记录「用户能看到 / 运维要知道」的变化。使用说明见 `README.md` 和 `docs/`；配置项见 `docs/CONFIG.md`。
 > 不要在这里写任何密钥、手机号、邮箱。
 
+
+## 2026-12-20
+
+### 仓库整理：monorepo
+- 机器人搬到 `apps/staff-ops-bot/`（`app/ tests/ deploy/ docs/ main.py README.md requirements.txt`），运营台 `apps/ops-console/`，学习中心 `apps/learning-center/`。
+- DMS 客户端抽成共用包 `packages/dms_core/`（`dms_core.client` + `DmsSettings` / `build_token_provider`）；`app.core.dms` 保留为兼容层，机器人代码和测试不用改。运营台改为直接用 `dms_core`，不再 import 机器人的 `app`。
+- 新增根目录 `README.md`、`docs/monorepo.md`、`Makefile`（`make test`）、`.github/workflows/ci.yml`。
+- 验证：机器人 643、运营台 40、学习中心 27 个测试全部通过；CI 工作流只校验了 YAML，还没在 GitHub 上跑过。
+- ⚠️ 机器人的目录位置变了：合并到 `merge-staff-ops` 之前，先确认线上机器人的部署目录和启动命令（见 `docs/monorepo.md`）。
+
 ## 2026-12-20
 
 ### 新功能

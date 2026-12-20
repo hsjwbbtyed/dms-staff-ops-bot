@@ -6,7 +6,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app.core.dms import StaticTokenProvider
+from dms_core import StaticTokenProvider
 from ops_console.core.dms import ConsoleDmsClient, DmsGateway
 from ops_console.core.parse import chunks, parse_waybills
 from ops_console.features.problems.backend import DmsProblems
