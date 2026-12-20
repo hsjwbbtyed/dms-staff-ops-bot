@@ -15,6 +15,10 @@ def build(mode: str, gateway=None) -> APIRouter:
         nos = [x.strip() for x in (waybills or "").replace("\n", ",").split(",") if x.strip()] or None
         return guard(svc.list_problems, nos, status)
 
+    @r.get("/close-defaults")
+    def close_defaults():
+        return guard(svc.defaults)
+
     @r.get("/close-reasons")
     def close_reasons():
         return guard(svc.reasons)

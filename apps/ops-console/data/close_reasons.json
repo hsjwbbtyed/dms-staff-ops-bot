@@ -1,10 +1,10 @@
 {
-  "_说明": "label 来自 DMS 关单弹窗截图。code 是提交给 DMS 的编码（handleResultDetail / handleResultDetailSub），尚未获取，填入前真实关单会被拒绝。",
+  "_说明": "label 来自 DMS 关单弹窗截图。code 是提交给 DMS 的编码（handleResultDetail / handleResultDetailSub）。已确认：错误登记=5001、异常件上报错误=5103（来自两份关单抓包）；其余选项的编码还没拿到，留空时页面会提示并且不让提交。defaults 是一键关单用的默认值。",
   "reasons": [
     {
       "key": "err-register",
       "label": "错误登记",
-      "code": null,
+      "code": "5001",
       "children": [
         {
           "key": "insufficient-evidence",
@@ -19,7 +19,7 @@
         {
           "key": "wrong-report",
           "label": "异常件上报错误",
-          "code": null
+          "code": "5103"
         }
       ]
     },
@@ -74,5 +74,10 @@
       "code": null,
       "children": []
     }
-  ]
+  ],
+  "defaults": {
+    "reason": "err-register",
+    "sub_reason": "wrong-report",
+    "remark": "1"
+  }
 }

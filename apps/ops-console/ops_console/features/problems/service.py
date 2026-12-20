@@ -15,6 +15,18 @@ class ProblemService:
     def reasons(self):
         return self.backend.list_close_reasons()
 
+    def defaults(self):
+        """一键关单用的默认原因 / 二级 / 备注；字典里找不到对应选项就不给（页面退回到弹窗）。"""
+        d = self.backend.close_defaults()
+        reasons = {r["key"]: r for r in self.backend.list_close_reasons()}
+        r = reasons.get((d or {}).get("reason"))
+        if not d or not r or (d.get("sub_reason") and d["sub_reason"] not in {c["key"] for c in r.get("children", [])}):
+            return None
+        sub = next((c for c in r.get("children", []) if c["key"] == d.get("sub_reason")), None)
+        label = r["label"] + (f" / {sub['label']}" if sub else "")
+        return {"reason": d["reason"], "sub_reason": d.get("sub_reason"), "remark": d.get("remark", ""), "label": label,
+                "ready": bool(r.get("code")) and (not sub or bool(sub.get("code")))}
+
     def close(self, body, operator: str, source: str) -> Dict[str, str]:
         if not body.ids:
             raise BusinessError("请先选择问题件")

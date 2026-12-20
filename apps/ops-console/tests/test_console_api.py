@@ -64,3 +64,8 @@ def test_nav_follows_dms_hierarchy(client):
     walk(site["children"])
     assert leaves["site-dashboard"]["implemented"] is False      # 占位
     assert leaves["tasks"]["dms_route"] == ""                    # 路由未确认的不假装
+
+
+def test_close_defaults_endpoint(client):
+    assert client.get("/api/close-defaults").json() == {
+        "reason": "err-register", "sub_reason": "wrong-report", "remark": "1", "label": "错误登记 / 异常件上报错误", "ready": True}

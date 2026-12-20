@@ -94,3 +94,4 @@ label.radio input{accent-color:var(--brand);width:16px;height:16px;margin:0}
 @media (prefers-color-scheme:dark){.notice{background:#2a2410;border-color:#5c4a12;color:#fcd34d}.tag{background:#3a2f10}}
 .warn{color:var(--warn);cursor:help}
 @media (max-width:760px){.layout{flex-direction:column}.sidenav{width:auto;height:auto;position:static;border-right:0;border-bottom:1px solid var(--line)}.crumb .route{margin-left:0}}
+.result-list .bad,b.bad{color:var(--bad)}

@@ -1,7 +1,7 @@
 /* 功能模块：问题件工作台（关单）。依赖 core.js 里的 $ / esc / api / toast / showResults / closeModal。 */
 (function () {
 /* ---------------- 问题件工作台（关单） ---------------- */
-let pbState = {rows: [], selected: new Set(), filters: {}, reasons: null};
+let pbState = {rows: [], selected: new Set(), filters: {}, reasons: null, defaults: null};
 
 async function renderProblems(root) {
   const f = pbState.filters;
@@ -13,7 +13,10 @@ async function renderProblems(root) {
       </div>
       <div class="toolbar">
         <button class="btn primary" id="pSearch">查询</button><button class="btn" id="pReset">重置</button>
-        <span style="flex:1"></span><button class="btn danger" id="pClose">关单</button>
+        <span style="flex:1"></span>
+        <span class="muted" id="pDefHint" style="font-size:12px"></span>
+        <button class="btn" id="pCloseOther" title="选别的关单原因">其他原因…</button>
+        <button class="btn danger" id="pClose">关单</button>
       </div>
     </div>
     <div class="card tablewrap"><table>
@@ -21,7 +24,12 @@ async function renderProblems(root) {
       <tbody id="pBody"></tbody></table><div id="pEmpty" class="empty" hidden>没有符合条件的问题件</div></div>`;
   $("#pSearch").onclick = () => { pbState.filters = {waybills: $("#pWb").value, status: $("#pSt").value}; loadProblems(); };
   $("#pReset").onclick = () => { pbState.filters = {}; renderProblems(root); };
-  $("#pClose").onclick = openClose;
+  $("#pCloseOther").onclick = openClose;
+  $("#pClose").onclick = () => closeWithDefaults();
+  api("/close-defaults").then(d => {                       // 一键关单的默认值：错误登记 / 异常件上报错误 / 备注 1
+    pbState.defaults = d;
+    $("#pDefHint").textContent = d ? `一键关单：${d.label}，备注「${d.remark}」${d.ready ? "" : "（编码未配置，不能提交）"}` : "";
+  }).catch(() => {});
   $("#pAll").onchange = e => {
     pbState.selected = e.target.checked ? new Set(pbState.rows.filter(r => r.status_name !== "已完结").map(r => r.id)) : new Set(); drawProblems();
   };
@@ -50,6 +58,64 @@ function drawProblems() {
   $("#pBody").querySelectorAll("[data-pid]").forEach(c => c.onchange = () => {
     const id = Number(c.dataset.pid); c.checked ? pbState.selected.add(id) : pbState.selected.delete(id); drawProblems();
   });
+}
+
+// 一键关单：用默认原因、二级和备注，不弹窗。没勾选 / 没有默认值时退回弹窗。
+async function closeWithDefaults() {
+  const ids = [...pbState.selected];
+  if (!ids.length) return toast("请先勾选要关单的问题件", true);
+  const d = pbState.defaults;
+  if (!d) return openClose();
+  if (!d.ready) return toast(`默认原因「${d.label}」的 DMS 编码还没配置，不能提交`, true);
+  const picked = pbState.rows.filter(r => ids.includes(r.id));
+  $("#pClose").disabled = true;
+  try {
+    const res = await api("/problems/close", {method: "POST", body: JSON.stringify({ids, reason: d.reason, sub_reason: d.sub_reason, remark: d.remark})});
+    showCloseResults(picked, res, `${d.label}，备注「${d.remark}」`);
+    pbState.selected = new Set(); loadProblems();
+  } catch (e) { toast(e.message, true); }
+  $("#pClose").disabled = false;
+}
+
+// 结果列表。DMS 只回「操作成功」，不保证真的关掉了（两份抓包里关单后立刻查询都还是处理中），
+// 所以提交后重新查询这些单，逐个确认是不是「已完结」，没完结的明确标出来。
+function showCloseResults(picked, res, what) {
+  const byId = Object.fromEntries(picked.map(r => [String(r.id), r]));
+  const rows = Object.entries(res).map(([id, msg]) => ({id: Number(id), no: (byId[id] || {}).waybill_no || id, msg}));
+  const failed = rows.filter(r => /^失败/.test(r.msg)), sent = rows.filter(r => !/^失败/.test(r.msg));
+  $("#modalRoot").innerHTML = `<div class="overlay"><div class="drawer"><h3>关单结果</h3>
+    <p class="muted" style="margin-top:-8px">${esc(what || "")}</p>
+    <p id="cSum"></p><ul class="result-list">${rows.map(r =>
+      `<li data-id="${r.id}" class="${/^失败/.test(r.msg) ? "bad" : ""}">${esc(r.no)}：<span>${/^失败/.test(r.msg) ? esc(r.msg) : "已提交，正在向 DMS 确认…"}</span></li>`).join("")}</ul>
+    <div class="actions"><button class="btn primary" id="mClose">知道了</button></div></div></div>`;
+  $("#mClose").onclick = closeModal;
+  const line = id => document.querySelector(`.result-list li[data-id="${id}"] span`);
+  let checking = true;
+  const sum = () => {
+    const done = sent.filter(r => r.ok).length, left = sent.length - done;
+    $("#cSum").innerHTML = `共 ${rows.length} 单：<b>已确认关闭 ${done}</b>${failed.length ? `，<b class="bad">失败 ${failed.length}</b>` : ""}` +
+      `${left ? (checking ? `，${left} 单已提交，正在向 DMS 确认…` : `，<b class="bad">${left} 单 DMS 里还显示处理中</b>`) : ""}`;
+  };
+  sum();
+  (async () => {
+    const waybills = [...new Set(sent.map(r => r.no))].join(",");
+    for (const wait of [1500, 3000, 5000]) {
+      if (sent.every(r => r.ok)) break;
+      await new Promise(ok => setTimeout(ok, wait));
+      let list;
+      try { list = await api("/problems?waybills=" + encodeURIComponent(waybills)); } catch { continue; }
+      for (const r of sent) {
+        const hit = list.find(x => x.id === r.id);
+        if (hit && hit.status_name === "已完结") { r.ok = true; const el = line(r.id); if (el) el.textContent = "✅ 已完结"; }
+      }
+      sum();
+    }
+    for (const r of sent) if (!r.ok) {
+      const el = line(r.id);
+      if (el) { el.textContent = "⚠ 已提交，但 DMS 里还显示「处理中」：可能有延迟，稍后点查询再看；一直不变就是没关掉，请到 DMS 里确认"; el.parentElement.classList.add("bad"); }
+    }
+    checking = false; sum(); loadProblems();
+  })();
 }
 
 async function openClose() {
@@ -92,8 +158,7 @@ async function openClose() {
     $("#cOk").disabled = true;
     try {
       const res = await api("/problems/close", {method: "POST", body: JSON.stringify({ids, reason, sub_reason: sub, remark})});
-      const byId = Object.fromEntries(picked.map(r => [String(r.id), r.waybill_no]));          // 结果按运单号显示
-      showResults("关单", Object.fromEntries(Object.entries(res).map(([k, v]) => [byId[k] || k, v])));
+      showCloseResults(picked, res, `${val("reason") && reasons.find(x => x.key === val("reason")).label}${sub ? " / " + (reasons.find(x => x.key === val("reason")).children.find(c => c.key === sub) || {}).label : ""}，备注「${remark}」`);
       pbState.selected = new Set(); loadProblems();
     } catch (e) { toast(e.message, true); $("#cOk").disabled = false; }
   };

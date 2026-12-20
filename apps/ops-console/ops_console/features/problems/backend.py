@@ -28,6 +28,7 @@ REASONS = [
     ("unresolvable", "问题无法解决", []),
     ("other", "其他", []),
 ]
+DEFAULT_CLOSE = {"reason": "err-register", "sub_reason": "wrong-report", "remark": "1"}     # 一键关单：错误登记 / 异常件上报错误 / 备注 1
 DEMO_REASONS = [{"key": k, "label": l, "code": f"demo-{k}",
                  "children": [{"key": ck, "label": cl, "code": f"demo-{ck}"} for ck, cl in ch]} for k, l, ch in REASONS]
 
@@ -56,6 +57,9 @@ class MockProblems:
 
     def list_close_reasons(self):
         return copy.deepcopy(DEMO_REASONS)
+
+    def close_defaults(self):
+        return dict(DEFAULT_CLOSE)
 
     def close_problems(self, ids, reason, sub_reason, remark):
         out: Dict[str, str] = {}
@@ -107,6 +111,11 @@ class DmsProblems:
             raise NotImplementedError(f"关单原因字典不存在：{self.reasons_file}")
         return json.loads(self.reasons_file.read_text(encoding="utf-8"))["reasons"]
 
+    def close_defaults(self):
+        if not self.reasons_file.exists():
+            return None
+        return json.loads(self.reasons_file.read_text(encoding="utf-8")).get("defaults")
+
     def close_problems(self, ids, reason, sub_reason, remark) -> Dict[str, str]:
         body = {"ids": ids, "handleResultDetail": reason, "remark": remark}
         if sub_reason:
@@ -117,4 +126,4 @@ class DmsProblems:
             raise
         except DmsError as e:                           # 含限流 1100020：DMS 没执行，整批失败
             return {str(i): f"失败：{e.msg or e}" for i in ids}
-        return {str(i): "成功" for i in ids}            # DMS 只返回整体结果，逐单状态需关单后再查询确认
+        return {str(i): "已提交" for i in ids}          # DMS 只回「操作成功」，不保证已经关掉：页面会重新查询核对（两份抓包里关单后立刻查询都还是处理中）
