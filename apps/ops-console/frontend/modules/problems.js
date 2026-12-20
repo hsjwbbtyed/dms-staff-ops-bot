@@ -65,13 +65,23 @@ async function openClose() {
     <div class="field"><span class="req">详情</span><div class="radios">${radios("reason", reasons)}</div></div>
     <div id="subBox" class="subbox" hidden><div class="muted">请选择二级分类（必选）</div><div class="radios" id="subRadios"></div></div>
     <div class="field"><span class="req">备注</span><textarea id="cRemark" rows="4" maxlength="300"></textarea><small class="muted" id="cCount">0 / 300</small></div>
+    <div id="cWarn" class="notice" hidden></div>
     <div class="actions"><button class="btn" id="cCancel">取消</button><button class="btn primary" id="cOk">确认</button></div></div></div>`;
   const val = name => { const x = document.querySelector(`input[name="${name}"]:checked`); return x ? x.value : null; };
+  // 真实 DMS 要的是每个选项的编码；没配编码的选项选中后直接提示，不要等点了确认才被拒绝
+  const checkCodes = () => {
+    const r = reasons.find(x => x.key === val("reason")), sub = r && (r.children || []).find(c => c.key === val("sub"));
+    const miss = r && (!r.code ? r.label : (sub && !sub.code ? `${r.label} / ${sub.label}` : ""));
+    $("#cWarn").hidden = !miss; $("#cWarn").textContent = miss ? `⚠「${miss}」的 DMS 编码还没配置（data/close_reasons.json），点确认会被拒绝，不会提交到 DMS。` : "";
+    $("#cOk").disabled = !!miss;
+  };
   document.querySelectorAll('input[name="reason"]').forEach(r => r.onchange = () => {
     const kids = (reasons.find(x => x.key === r.value).children) || [];
     $("#subBox").hidden = !kids.length;
     $("#subRadios").innerHTML = radios("sub", kids);
+    checkCodes();
   });
+  $("#subRadios").onchange = checkCodes;
   $("#cRemark").oninput = e => $("#cCount").textContent = `${e.target.value.length} / 300`;
   $("#cCancel").onclick = closeModal;
   $("#cOk").onclick = async () => {
@@ -82,7 +92,9 @@ async function openClose() {
     $("#cOk").disabled = true;
     try {
       const res = await api("/problems/close", {method: "POST", body: JSON.stringify({ids, reason, sub_reason: sub, remark})});
-      showResults("关单", res); pbState.selected = new Set(); loadProblems();
+      const byId = Object.fromEntries(picked.map(r => [String(r.id), r.waybill_no]));          // 结果按运单号显示
+      showResults("关单", Object.fromEntries(Object.entries(res).map(([k, v]) => [byId[k] || k, v])));
+      pbState.selected = new Set(); loadProblems();
     } catch (e) { toast(e.message, true); $("#cOk").disabled = false; }
   };
 }
