@@ -547,7 +547,7 @@ _COLLOQUIAL: list[tuple[re.Pattern, str]] = [(re.compile(p, re.I), r) for p, r i
 
 # Questions about DMS tasks / waybills (改任务的派送方, 为什么不能修改, a TASK number ...) are not something this bot does: they must never be read as a
 # phone number / password reset / anything else, and the bot stays silent. Real commands (离职 / 添加 / 重置密码 ...) in the same message still win.
-_OFF_TOPIC = re.compile(r"\bTASK[\s_-]?[\d*]{4,}|任务\s*(?:号|单)|派送方|派送商|运单|面单|\bwaybill\b|\btracking\b|\bPOD\b", re.I)
+_OFF_TOPIC = re.compile(r"(?<![A-Za-z])TASK[\s_-]?[\d*]{4,}|任务\s*(?:号|单)|派送方|派送商|运单|面单|\bwaybill\b|\btracking\b|\bPOD\b", re.I)
 _OWN_VERB = re.compile(r"离职|在职|复职|重置密码|重置\s*\d|添加|新增|移除|加权限|减权限|加菜单|换车队|转车队|撤回|查询|创建|批量|多人派送|改手机号|reset|resign|add\b|remove\b", re.I)
 
 
