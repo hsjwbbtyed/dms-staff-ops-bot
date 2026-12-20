@@ -1,0 +1,28 @@
+# systemd：开机自启、挂了 10 秒内自动拉起。
+#   sudo cp deploy/ops-console.service /etc/systemd/system/ && sudo systemctl daemon-reload
+#   sudo systemctl enable --now ops-console
+# 只监听本机 127.0.0.1:8000，对外的入口是 nginx（带登录，见 nginx-ops-console.conf）。千万不要改成 0.0.0.0。
+[Unit]
+Description=Ops console (DMS web shell)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=20
+
+[Service]
+Type=simple
+User=opsconsole
+WorkingDirectory=/opt/ops-console
+Environment=PYTHONPATH=/opt/ops-console:/opt/ops-console/apps/ops-console
+EnvironmentFile=/etc/ops-console/console.env
+ExecStart=/opt/ops-console/.venv/bin/python -m uvicorn ops_console.main:app --host 127.0.0.1 --port 8000 --proxy-headers
+StateDirectory=ops-console
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=full
+PrivateTmp=yes
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

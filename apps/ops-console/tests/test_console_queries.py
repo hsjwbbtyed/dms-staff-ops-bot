@@ -76,3 +76,7 @@ def test_the_site_opens_on_the_bulk_close_page(client):
             yield from leaves(n["children"]) if "children" in n else [n]
     defaults = [l["feature"] for l in leaves(client.get("/api/nav").json()) if l.get("default")]
     assert defaults == ["problems"]
+
+
+def test_health_endpoint_for_the_update_script(client):
+    assert client.get("/api/health").json() == {"ok": True, "adapter": "mock"}

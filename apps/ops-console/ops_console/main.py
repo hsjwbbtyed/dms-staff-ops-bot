@@ -23,6 +23,10 @@ def create_app(mode: str | None = None, gateway: DmsGateway | None = None, featu
         if f.build:
             app.include_router(f.build(mode, gateway))
 
+    @app.get("/api/health")
+    def health():
+        return {"ok": True, "adapter": mode}
+
     @app.get("/api/meta")
     def meta():
         return {"adapter": mode}
