@@ -1,0 +1,83 @@
+{
+  "_说明": "label 来自 DMS 关单弹窗截图。code 是提交给 DMS 的编码（handleResultDetail / handleResultDetailSub）。已确认：错误登记=5001、异常件上报错误=5103（来自两份关单抓包）；其余选项的编码还没拿到，留空时页面会提示并且不让提交。defaults 是一键关单用的默认值。",
+  "reasons": [
+    {
+      "key": "err-register",
+      "label": "错误登记",
+      "code": "5001",
+      "children": [
+        {
+          "key": "insufficient-evidence",
+          "label": "证据不足/无证据",
+          "code": null
+        },
+        {
+          "key": "wrong-type",
+          "label": "问题件类型错误",
+          "code": null
+        },
+        {
+          "key": "wrong-report",
+          "label": "异常件上报错误",
+          "code": "5103"
+        }
+      ]
+    },
+    {
+      "key": "route-plan",
+      "label": "路线规划错误",
+      "code": null,
+      "children": [
+        {
+          "key": "parse-error",
+          "label": "解析错误",
+          "code": null
+        },
+        {
+          "key": "pin-error",
+          "label": "打点错误",
+          "code": null
+        }
+      ]
+    },
+    {
+      "key": "not-fake-sign",
+      "label": "非虚假签收",
+      "code": null,
+      "children": [
+        {
+          "key": "pod-ok",
+          "label": "POD合规",
+          "code": null
+        },
+        {
+          "key": "redeliver-ok",
+          "label": "重派有效",
+          "code": null
+        },
+        {
+          "key": "customer-confirmed",
+          "label": "客户确认收件",
+          "code": null
+        }
+      ]
+    },
+    {
+      "key": "unresolvable",
+      "label": "问题无法解决",
+      "code": null,
+      "children": []
+    },
+    {
+      "key": "other",
+      "label": "其他",
+      "code": null,
+      "children": []
+    }
+  ],
+  "defaults": {
+    "reason": "err-register",
+    "sub_reason": "wrong-report",
+    "remark": "1"
+  }
+}

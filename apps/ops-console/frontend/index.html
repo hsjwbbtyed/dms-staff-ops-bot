@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>站点运营台</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">站点运营台</div>
+  <span style="flex:1"></span>
+  <span id="adapterBadge" class="badge"></span>
+</header>
+<div class="layout">
+  <nav id="nav" class="sidenav" aria-label="按 DMS 菜单层级"></nav>
+  <div id="navGrip" class="navgrip" title="拖动调整菜单宽度" role="separator"></div>
+  <main id="view"></main>
+</div>
+<div id="modalRoot"></div>
+<div id="toast" class="toast"></div>
+<script src="/static/core.js"></script>
+<!-- 功能模块：每个文件注册一个页面 -->
+<script src="/static/modules/redelivery.js"></script>
+<script src="/static/modules/problems.js"></script>
+<script src="/static/modules/tasks.js"></script>
+<script src="/static/modules/audit.js"></script>
+</body>
+</html>

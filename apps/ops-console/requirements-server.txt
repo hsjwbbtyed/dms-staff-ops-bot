@@ -1,0 +1,5 @@
+# 服务器上只需要这几个（运营台只用到机器人的 DMS 客户端，不需要飞书 SDK）
+fastapi>=0.110
+uvicorn>=0.29
+httpx>=0.27
+tzdata
