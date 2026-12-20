@@ -22,7 +22,7 @@ from .fleet_add import FleetService, KIND, _dtos
 log = logging.getLogger(__name__)
 FEATURE = "fleet_add"
 ACT = "driver_first"
-USAGE = "格式：driver置顶 <手机号或员工ID> <组织或车队>，如：driver置顶 7725550001 LDJ-M88"
+USAGE = "格式：driver置顶 <手机号或员工ID> [组织或车队]（他只有一个组织时可以不写组织），如：driver置顶 7725550001 LDJ-M88"
 
 
 @dataclass(frozen=True)
@@ -71,17 +71,27 @@ class DriverFirstService:
     def prepare(self, raw_phone: str, words: tuple[str, ...], ctx: Ctx, dry: bool = False) -> tuple[Outcome, FirstPlan | None]:
         dry = dry or self.dry_run
         base = self._base(ctx, dry)
-        if not words:
-            return Outcome(INVALID, USAGE), None
         try:
-            group, _rest, bad = self.fleet._group_and_post_text(words)
-            if bad:
-                self.audit.log(event="not_found", detail=f"words={' '.join(words)[:60]}", **base)
-                return bad, None
+            group = None
+            if words:
+                group, _rest, bad = self.fleet._group_and_post_text(words)
+                if bad:
+                    self.audit.log(event="not_found", detail=f"words={' '.join(words)[:60]}", **base)
+                    return bad, None
             loaded, bad = self.fleet._load_staff(raw_phone, base)
             if bad:
                 return bad, None
             staff, detail, phone = loaded
+            if group is None:                         # no organisation written: his only one is meant; several = ask which
+                held = _dtos(detail)
+                by_id = {g.group_id: g for g in self.dms.list_groups()}
+                names = [by_id[int(d["groupId"])] for d in held if int(d["groupId"]) in by_id]
+                who = f"员工ID {staff.user_no}（{staff.name or staff.name_masked}）"
+                if not names:
+                    return Outcome(INVALID, f"{who} 不在任何组织里，没有可以置顶的。"), None
+                if len(names) > 1:
+                    return Outcome(INVALID, f"{who} 在 {len(names)} 个组织里（{'、'.join(g.name for g in names)}），请写明要置顶哪个组织：driver置顶 {phone} <组织>"), None
+                group = names[0]
             plan, bad = self._plan(detail, staff, group, phone)
             if bad:
                 self.audit.log(event="noop" if bad.kind == NOOP else "refused", target_user_no=staff.user_no,

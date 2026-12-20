@@ -108,6 +108,7 @@ class TempWorker:
     phone: str = ""             # full phone, filled when found by phone number or revealed from the detail record
     mold: str = TEMP_WORKER     # userMold: "1" 临时工, "0" 正式员工
     name: str = ""              # real name from the detail record ("" = only the masked search name is known)
+    depts: tuple[str, ...] = ()  # 部门 names (the list's deptNames column)
     job_number: str = ""        # 员工工号 (GL…), what people call the 工号; user_no is DMS's own 员工编号
 
 
@@ -563,12 +564,29 @@ class DmsClient:
         if body.get("data") is not True:
             raise DmsError(body.get("code"), f"update returned data={body.get('data')!r}")
 
+    def update_internal_status(self, detail: dict, status: str) -> None:
+        """Save an INTERNAL employee with this status (在职 "0" / 离职 "1"), organisations and posts unchanged. Same body as the
+        修改 dialog (HAR-verified for the organisation/post save), userType "00"."""
+        payload = build_update_payload(detail, status, None)
+        payload["userType"] = "00"
+        body = self._call("POST", "/bas-baseapi/pc/user-info/internalStaffUserUpdate", json=payload, retry_limited=1)
+        if body.get("data") is not True:
+            raise DmsError(body.get("code"), f"update returned data={body.get('data')!r}")
+
     def reset_external_and_send(self, user_id_str: str, email: str) -> None:
         self._call("GET", f"/bas-baseapi/pc/user-info/resetPwd/{user_id_str}", retry_limited=1)
         self._call("POST", "/bas-baseapi/pc/user-info/sendUserPwd",
                    json={"email": email, "userId": user_id_str}, retry_limited=1)
 
     # -- creating an internal temp worker (HAR: getUserNo -> internalStaffInformalUserAdd -> sendUserPwd) -----------
+    # The six 大区 department groups (ids from the HAR of 内部员工 → 新增: WE 84, GL 85, NE 86, TX 87, MS 88, FL 89). A DMS account sees only the
+    # departments its data permission allows (the bot's account shows IT Support + NE Team only), so these are added when the live tree lacks them.
+    REGION_DEPTS = (("NE Team", 86), ("FL Team", 89), ("GL Team", 85), ("WE Team", 84), ("MS Team", 88), ("TX Team", 87))
+
+    def _with_regions(self, rows: list, make) -> list:
+        have = {str(r[1]).strip().casefold() for r in rows}
+        return rows + [make(did, name) for name, did in self.REGION_DEPTS if name.casefold() not in have]
+
     def departments(self) -> list[tuple[int, str]]:
         """Every department of the 部门 tree as (deptId, deptName). HAR: POST dept-info/treeListV2 {}."""
         body = self._call("POST", "/bas-baseapi/pc/dept-info/treeListV2", json={})
@@ -580,7 +598,7 @@ class DmsClient:
                     out.append((int(n["deptId"]), str(n["deptName"]).strip()))
                 walk(n.get("children"))
         walk(body.get("data"))
-        return out
+        return self._with_regions(out, lambda did, name: (did, name))
 
     def dept_paths(self) -> list[tuple[int, str, str]]:
         """The 部门 tree as the DMS dialog shows it, flattened in tree order: (deptId, deptName, "上级 / 下级 / 本级")."""
@@ -594,7 +612,7 @@ class DmsClient:
                     out.append((int(n["deptId"]), name, " / ".join(trail + [name])))
                 walk(n.get("children"), trail + ([name] if name else []))
         walk(body.get("data"), [])
-        return out
+        return self._with_regions(out, lambda did, name: (did, name, name))
 
     def dept_paths_cached(self) -> list[tuple[int, str, str]]:
         return self._cached("dept_paths", self.dept_paths)
@@ -701,23 +719,25 @@ class DmsClient:
     def menu_tree(self, system_type: int) -> list[dict]:
         return self._call("GET", f"/base/menu/getTreeList/{system_type}").get("data") or []
 
-    def search_temp_workers(self, group_id: int) -> list[TempWorker]:
-        """Every temp worker (userMold "1", any status) whose 所属组织 includes group_id. Pages through."""
+    def search_temp_workers(self, group_id: int | None, mold: str = TEMP_WORKER, dept_id: int | None = None) -> list[TempWorker]:
+        """Every internal employee of this kind (userMold "1" = 临时工 by default, "0" = 正式员工; any status) whose 所属组织 includes
+        group_id. Pages through."""
         out: list[TempWorker] = []
         for page in range(1, MAX_PAGES + 1):
             body = self._call("POST", "/bas-baseapi/pc/user-info/internalStaffUserPage/desensitize",
                               json={"userNo": "", "jobNumber": "", "userName": "", "phoneNumber": "",
-                                    "status": "", "groupId": group_id, "userType": "00",
-                                    "userMold": TEMP_WORKER, "pageNum": page, "pageSize": PAGE_SIZE})
+                                    "status": "", "groupId": group_id if group_id is not None else "", "deptId": dept_id if dept_id is not None else "",
+                                    "userType": "00", "userMold": mold, "pageNum": page, "pageSize": PAGE_SIZE})
             data = body.get("data") or {}
             recs = data.get("records") or []
             for r in recs:
-                if str(r.get("userMold", "")) != TEMP_WORKER:      # never trust the server-side filter alone
+                if str(r.get("userMold", "")) != mold:             # never trust the server-side filter alone
                     continue
                 out.append(TempWorker(
                     user_id=int(r["userId"]), user_id_str=r["userIdStr"], user_no=str(r.get("userNo", "")),
                     name_masked=r.get("userName") or "", status=str(r.get("status", "")),
-                    groups=tuple(x.strip() for x in (r.get("groupNames") or "").split(",") if x.strip())))
+                    groups=tuple(x.strip() for x in (r.get("groupNames") or "").split(",") if x.strip()),
+                    depts=tuple(x.strip() for x in (r.get("deptNames") or "").split(",") if x.strip())))
             total = data.get("total")
             if not recs or len(recs) < PAGE_SIZE or (isinstance(total, int) and page * PAGE_SIZE >= total):
                 return out

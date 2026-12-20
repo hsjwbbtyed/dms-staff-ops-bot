@@ -161,3 +161,50 @@ def test_bot_only_admins_and_the_bare_command_opens_the_form(tmp_path):
     assert lark.sent == [] and fake.created == []
     b._handle(Ctx("ou_1", "oc_1", "om_3"), "@_user_1 创建内部员工")
     assert len(lark.sent) == 1 and "创建内部员工" in str(lark.sent[0][1])        # the form card
+
+
+def test_create_hub_dropdown_opens_the_employee_and_temp_forms_and_bare_words_open_the_hub(tmp_path):
+    import time
+    b, lark = _bot(tmp_path, FakeDms())
+
+    def wait(n):
+        end = time.time() + 3
+        while len(lark.sent) < n and time.time() < end:
+            time.sleep(0.02)
+    b._handle(CTX, "@_user_1 创建账号")                                      # which kind? the hub, not a temp-worker form
+    assert "创建账号 · Create account" in str(lark.sent[-1][1]) and lark.sent[-1][1]["header"]["title"]["content"].startswith("创建账号")
+    pick = next(e["actions"][0] for e in lark.sent[-1][1]["elements"] if e["tag"] == "action")
+    for opt, marker in (("emp", "create_emp"), ("temp", "create_form")):
+        n = len(lark.sent)
+        ev = _click(pick["value"])
+        ev.event.action.option = opt
+        assert "卡片里填写" in b.on_card(ev).toast.content
+        wait(n + 1)
+        assert marker in str(lark.sent[n][1]) and "qid" in str(lark.sent[n][1])
+    b._handle(Ctx("ou_1", "oc_1", "om_9"), "@_user_1 新增临时工")            # clearly a temp worker: straight to that form
+    wait(len(lark.sent) + 1)
+    assert "create_form" in str(lark.sent[-1][1])
+
+
+def test_the_employee_form_has_the_department_dropdown_and_a_typed_override(tmp_path):
+    import time
+    b, lark = _bot(tmp_path, FakeDms())
+    b._send_form("oc_1", "om_1", "ou_1", "create_emp", True)
+    els = lark.sent[-1][1]["elements"][0]["elements"]
+    names = [e.get("name") for e in els]
+    assert names == ["job", "phone", "org", "post", "dept", "dept_text", "submit"]
+    pick = next(e for e in els if e.get("name") == "dept")
+    assert pick["tag"] == "select_static" and pick["required"] is False and [o["text"]["content"] for o in pick["options"]] == ["NE Team", "FL Team", "GL Team", "WE Team", "MS Team", "TX Team"]
+    assert next(e for e in els if e.get("name") == "dept_text")["required"] is False
+    submit = els[-1]["value"]
+    seen = []
+    b._pool.submit = lambda fn, ctx, text: seen.append(text)
+    base = {"job": "GU700043", "phone": "7725550001", "org": "DFW01", "post": "Dispatcher"}
+
+    def go(form):
+        ev = _click(submit)
+        ev.event.action.form_value = form
+        return b.on_card(ev).toast.content
+    assert "部门" in go({**base, "dept": "", "dept_text": ""})                               # neither: asked for
+    assert "已提交" in go({**base, "dept": "88", "dept_text": ""}) and seen[-1].endswith("Dispatcher NE Team")
+    assert "已提交" in go({**base, "dept": "88", "dept_text": "JFK"}) and seen[-1].endswith("Dispatcher JFK")      # typed wins

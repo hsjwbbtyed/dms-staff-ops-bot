@@ -52,6 +52,9 @@ def extract_phone_digits(text: str) -> str | None:
     return re.sub(r"\D", "", m.group()) if m else None
 
 
+MIN_PHONE_DIGITS, MAX_PHONE_DIGITS = 5, 20
+
+
 def validate_phone(digits: str) -> tuple[str | None, str]:
     """No length rule. The account number is whatever digits the person typed (labour workers' accounts are typed by hand
     and are often longer than 10 digits), and it is searched exactly as written. A US "1" + 10 digits is still found

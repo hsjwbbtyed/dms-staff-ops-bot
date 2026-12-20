@@ -141,3 +141,14 @@ def test_a_topic_group_is_a_group_not_a_dm(tmp_path):
     assert run(tmp_path, event(chat_type="topic_group", mentions=[], sender="ou_x"), allowed=["ou_x"]) == []   # not @-ing the bot: ignored
     out = run(tmp_path, event(chat_type="topic_group", mentions=[BOT], sender="ou_x", text="@_user_1 菜单"), allowed=["ou_x"])
     assert out and "菜单权限" not in out[0] and "Menu assign" not in out[0]
+
+
+def test_questions_about_tasks_and_delivery_parties_are_ignored_not_answered_not_counted(tmp_path):
+    from app.router import off_topic, route
+    for t in ("DCU站的这个任务为什么不能修改派送方了? 请帮我把TASK202604226813改为DCU-SSG", "这个任务为什么不能改派送方", "TASK202604226813 的运单没有扫描",
+              "请帮我把TASK202***6813改为DCU-SSG"):
+        assert off_topic(t) and route("@_user_1 " + t) is None, t
+        assert run(tmp_path, event(mentions=[BOT], sender="ou_me", text="@_user_1 " + t, mid="om_" + str(abs(hash(t))))) == []     # no menu card, no reply
+    for t in ("重置密码 7725550001 a@gofo.com", "离职 7725550001", "查询 7725550001", "添加 7725550001 LDJ-M88 driver"):
+        assert not off_topic(t), t
+    assert run(tmp_path, event(mentions=[BOT], sender="ou_me", text="@_user_1 你好", mid="om_hello"))            # an ordinary unknown message still gets the menu

@@ -207,13 +207,37 @@ def test_access_is_it_and_owner_only_like_the_other_create(tmp_path):
     assert fake.created == [] and not lark3.sent
 
 
-def test_menu_has_the_button_and_it_opens_the_form(tmp_path):
+def _wait(cond, secs=3.0):
+    import time
+    end = time.time() + secs
+    while not cond() and time.time() < end:
+        time.sleep(0.02)
+    assert cond()
+
+
+def test_menu_has_one_create_button_a_dropdown_picks_the_type_and_opens_that_form(tmp_path):
     b, lark = _bot(tmp_path, FakeDms())
     b._handle(CTX, "@_user_1 菜单")
-    btn = next(e["actions"][0] for e in lark.sent[0][1]["elements"] if e["tag"] == "action" and "创建外部员工" in e["actions"][0]["text"]["content"])
-    assert "卡片里填写" in b.on_card(_click(btn["value"])).toast.content
-    b._pool.shutdown(wait=True)
-    assert list(_inputs(lark.sent[-1][1])) == ["name", "phone", "email", "fleet", "post"]
+    labels = [e["actions"][0]["text"]["content"] for e in lark.sent[0][1]["elements"] if e["tag"] == "action"]
+    assert sum("创建" in x for x in labels) == 1 and "创建账号 · Create account" in labels            # one button, not three
+    btn = next(e["actions"][0] for e in lark.sent[0][1]["elements"] if e["tag"] == "action" and "创建账号" in e["actions"][0]["text"]["content"])
+    assert "选类别" in b.on_card(_click(btn["value"])).toast.content
+    _wait(lambda: len(lark.sent) >= 2)
+    hub = lark.sent[-1][1]
+    pick = next(e["actions"][0] for e in hub["elements"] if e["tag"] == "action")
+    assert pick["tag"] == "select_static" and [o["value"] for o in pick["options"]] == ["temp", "emp", "ext"]
+    assert "临时工" in str(hub) and "内部员工（正式）" in str(hub) and "外部员工（司机）" in str(hub)
+
+    def choose(opt, who="ou_1"):
+        ev = _click(pick["value"], who=who)
+        ev.event.action.option = opt
+        return b.on_card(ev)
+    assert choose("ext", who="ou_evil").toast.content.startswith("只有发起人")
+    assert choose("nope").toast.content == "未知类别"
+    n = len(lark.sent)
+    assert "卡片里填写" in choose("ext").toast.content
+    _wait(lambda: len(lark.sent) > n)
+    assert list(_inputs(lark.sent[n][1])) == ["name", "phone", "email", "fleet", "post"]
     assert "创建外部员工" in b._help("ou_1")
 
 

@@ -268,7 +268,8 @@ def test_done_message_lists_what_the_person_has_now(tmp_path):
     fake = FakeFleetDms(groups=[{"groupId": 118, "postList": [259]}])
     out = svc(tmp_path, fake)[0].execute("E1", 158, 115, "7725550001", False, CTX)
     assert out.kind == DONE and "该员工目前的组织/岗位：" in out.text
-    assert "· 站点 LDJ01：站点路区集包" in out.text and "· 车队 LDJ-M88：Driver" in out.text      # names, not ids
+    assert "· 站点 LDJ01：站点路区集包" in out.text and "👉 **车队 LDJ-M88：Driver**　← 本次新增" in out.text      # names, not ids; the new row is pointed at
+    assert out.text.count("👉") == 1 and "· 车队 LDJ-M88" not in out.text
 
 
 def test_current_list_survives_unknown_posts_and_a_failed_lookup(tmp_path):
@@ -1801,3 +1802,117 @@ def test_fleets_of_a_site_routing_bot_flow_and_menu(tmp_path):
     b2, lark2 = qbot(["ou_other"])
     b2._handle(CTX, "@_user_1 DFW01 有哪些车队")
     assert "没有使用" in lark2.replies[-1]
+
+
+def test_english_sentence_with_commas_for_and_a_space_after_the_dash_adds_every_organisation(tmp_path):
+    fake = _internal_fake()
+    _no_external(fake)
+    b, lark = _internal_bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 add 7725550001 driver for LDJ- M88, and TEST-DSP")
+    assert lark.sent, lark.replies
+    (msg_type, card), = lark.sent
+    body = card["elements"][0]["text"]["content"]
+    assert "共 2 个组织" in body and "LDJ-M88" in body and "TEST-DSP" in body
+    value = card["elements"][1]["actions"][0]["value"]
+    assert sorted(p[0] for p in value["pairs"]) == [2, 158]
+
+
+def test_the_same_sentence_with_an_employee_number_and_the_post_first(tmp_path):
+    fake = _internal_fake()
+    _no_external(fake)
+    b, lark = _internal_bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 add GL508901 driver for LDJ-M88, TEST- DSP, and LDJ-LGT")
+    assert lark.sent, lark.replies
+    body = lark.sent[-1][1]["elements"][0]["text"]["content"]
+    assert "共 3 个组织" in body and "LDJ-M88" in body and "TEST-DSP" in body and "LDJ-LGT" in body
+    value = lark.sent[-1][1]["elements"][1]["actions"][0]["value"]
+    assert value["act"] == "internal_post" and len(value["pairs"]) == 3
+
+
+def test_the_exact_sentence_from_the_group_is_read_as_one_person_a_post_and_four_organisations():
+    from app.router import route
+    r = route("@_user_1 add GL700215 Station Operations Specialist for GAD-NEL, GAD- MVN, GAD-CNS, and GAD-SSG")
+    assert r.feature == "fleet_add" and r.job == "GL700215"
+    assert {"Station", "Operations", "Specialist", "GAD-NEL", "GAD-CNS", "GAD-SSG"} <= set(r.words) and "for" not in r.words and "and" not in r.words
+    assert "GAD-" in r.words and "MVN" in r.words                      # the service glues "GAD-" + "MVN" back into the organisation GAD-MVN
+
+
+def test_a_post_that_exists_in_none_of_the_organisations_offers_the_similar_ones_every_organisation_has(tmp_path):
+    fake = _internal_fake()
+    _no_external(fake)
+    b, lark = _internal_bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 add GL508901 Station Driver Specialist for LDJ-M88 and TEST-DSP")
+    assert lark.sent and not lark.replies, lark.replies                               # buttons, not a wall of text
+    card = lark.sent[-1][1]
+    text = str(card)
+    assert "这些组织里都没有岗位「Station Driver Specialist」" in text
+    buttons = [btn for el in card["elements"] if el.get("tag") == "action" for btn in el["actions"]]
+    names = [x["text"]["content"] for x in buttons]
+    assert names and all("river" in n for n in names) and "Driver" in names
+    pick = next(x for x in buttons if x["text"]["content"] == "Driver")
+    b.on_card(_click(pick["value"]))
+    b._pool.shutdown(wait=True)
+    last = lark.sent[-1][1]
+    assert "共 2 个组织" in str(last) and "internal_post" in str(last)                # the normal confirm card for the chosen post; nothing written yet
+    assert getattr(fake, "internal_updates", []) == []
+
+
+def test_batch_swap_one_new_fleet_for_every_number_one_card_per_person_results_and_the_unfit_listed(tmp_path):
+    import time
+    from app.router import FLEET_SWAP
+    text = "转LDJ-M88  7725550001\n\n7725550009\n\n(772) 555-0001"
+    r = route("@_user_1 " + text)
+    assert r.feature == FLEET_SWAP and r.words == ("LDJ-M88",) and r.phones == ("7725550001", "7725550009")                  # the same number twice is one person
+    fake = _swap_fake()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 " + text)
+    end = time.time() + 5
+    while not lark.sent and time.time() < end:
+        time.sleep(0.02)
+    (_t, card), = lark.sent
+    body = card["elements"][0]["text"]["content"]
+    assert "将把 1 人换到车队 LDJ-M88" in body and "LDJ-LGT → LDJ-M88" in body and "7725550009" in body and "不处理" in body       # a duplicate number is one person
+    assert fake.updates == []                                                                                  # nothing before the click
+    value = card["elements"][1]["actions"][0]["value"]
+    assert value["act"] == "swap_batch" and len(value["items"]) == 1
+    assert "处理中" in b.on_card(_click(value)).toast.content
+    b._pool.shutdown(wait=True)
+    assert len(fake.updates) == 1 and "已处理过" in b.on_card(_click(value)).toast.content and len(fake.updates) == 1
+    assert "批量换车队：成功 1 人" in sent_text(lark.sent[-1]) or any("批量换车队：成功 1 人" in str(x) for x in lark.sent)
+    assert b.on_card(_click(value, who="ou_evil")).toast.content.startswith("只有发起人")
+
+
+def test_batch_swap_needs_the_fleet_whitelist(tmp_path):
+    b, lark = _bot(tmp_path, _swap_fake(), allowed=["ou_other"])
+    b._handle(CTX, "@_user_1 转LDJ-M88 7725550001 7725550002")
+    assert "没有使用" in lark.replies[-1] and lark.sent == []
+
+
+def test_driver_first_has_a_menu_button_and_a_form_that_builds_the_command(tmp_path):
+    from app.router import DRIVER_FIRST, MENU_FORMS, MENU_ITEMS
+    assert "driver_first" in MENU_ITEMS and list(MENU_FORMS["driver_first"][1][i][0] for i in range(2)) == ["phone", "org"]
+    cmd = MENU_FORMS["driver_first"][2].format(phone="7725550001", org="LDJ-M88")
+    r = route("@_user_1 " + cmd)
+    assert r.feature == DRIVER_FIRST and r.phone == "7725550001" and r.words == ("LDJ-M88",)
+    b, lark = _bot(tmp_path, FakeFleetDms(groups=[{"groupId": 2, "postList": [112, 115]}]), allowed=["ou_1"])
+    b._handle(CTX, "@_user_1 菜单")
+    labels = [e["actions"][0]["text"]["content"] for e in lark.sent[-1][1]["elements"] if e["tag"] == "action"]
+    assert any("Driver 岗位置顶" in x for x in labels)
+    b2, lark2 = _bot(tmp_path, FakeFleetDms(), allowed=["ou_other"])
+    b2._handle(CTX, "@_user_1 菜单")
+    assert lark2.sent == [] or not any("Driver 岗位置顶" in str(c) for _t, c in lark2.sent)                 # not for people outside the bot-wide list
+
+
+def test_driver_first_without_an_organisation_uses_his_only_one_and_asks_when_he_has_several(tmp_path):
+    one = FakeFleetDms(groups=[{"groupId": 2, "postList": [112, 115]}])
+    b, lark = _bot(tmp_path, one)
+    b._handle(CTX, "@_user_1 driver置顶 7725550001")                                        # no organisation written
+    (msg_type, card), = lark.sent
+    body = card["elements"][0]["text"]["content"]
+    assert msg_type == "interactive" and "TEST-DSP" in body and "**修改后：Driver → DSP Manager**" in body and one.updates == []
+    assert card["elements"][1]["actions"][0]["value"]["gid"] == 2
+    b2, lark2 = _bot(tmp_path, FakeFleetDms(groups=[{"groupId": 2, "postList": [112, 115]}, {"groupId": 118, "postList": [259]}]))
+    b2._handle(CTX, "@_user_1 driver置顶 7725550001")                                       # two organisations: which one?
+    assert lark2.sent == [] and "在 2 个组织里" in lark2.replies[-1] and "TEST-DSP" in lark2.replies[-1] and "driver置顶 7725550001 <组织>" in lark2.replies[-1]
+    from app.router import MENU_FORMS, OPTIONAL_FIELDS
+    assert "org" in OPTIONAL_FIELDS["driver_first"] and MENU_FORMS["driver_first"][2] == "driver置顶 {phone} {org}"

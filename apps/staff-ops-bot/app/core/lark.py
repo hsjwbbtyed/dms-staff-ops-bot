@@ -10,7 +10,8 @@ import lark_oapi as lark
 from lark_oapi.api.contact.v3 import GetUserRequest
 from lark_oapi.api.im.v1 import (ListChatRequest, CreateMessageReactionRequest, CreateMessageReactionRequestBody,
                                  CreateMessageRequest, CreateMessageRequestBody, Emoji,
-                                 ReplyMessageRequest, ReplyMessageRequestBody, DeleteMessageRequest)
+                                 ReplyMessageRequest, ReplyMessageRequestBody, DeleteMessageRequest,
+                                 PatchMessageRequest, PatchMessageRequestBody)
 
 from ..config import Config
 
@@ -128,6 +129,32 @@ class Lark:
             return False
         self._note(resp, reply_to=reply_to, chat_id=receive_id if id_type == "chat_id" else "")
         return True
+
+    def send_card_id(self, chat_id: str, card: dict) -> str:
+        """Send an interactive card and return its message id ("" = not sent): a card that is updated afterwards (progress)."""
+        req = (CreateMessageRequest.builder().receive_id_type("chat_id")
+               .request_body(CreateMessageRequestBody.builder().receive_id(chat_id).msg_type("interactive")
+                             .content(json.dumps(card, ensure_ascii=False)).build()).build())
+        resp = self.client.im.v1.message.create(req)
+        if not resp.success():
+            log.error("send failed: %s %s", resp.code, resp.msg)
+            return ""
+        self._note(resp, chat_id=chat_id)
+        return str(getattr(getattr(resp, "data", None), "message_id", "") or "")
+
+    def update_card(self, message_id: str, card: dict) -> bool:
+        """Replace the content of a card this bot sent (the card needs config.update_multi = true). Never raises."""
+        try:
+            req = (PatchMessageRequest.builder().message_id(message_id)
+                   .request_body(PatchMessageRequestBody.builder().content(json.dumps(card, ensure_ascii=False)).build()).build())
+            resp = self.client.im.v1.message.patch(req)
+            if not resp.success():
+                log.warning("card update failed: %s %s", resp.code, resp.msg)
+                return False
+            return True
+        except Exception:  # noqa: BLE001 - a progress bar is a courtesy, never fail the job over it
+            log.exception("card update raised")
+            return False
 
     _TTL_S = 3600
 

@@ -48,6 +48,7 @@ class FakeMenuDms:
             {"idstr": "P4", "no": "2004", "phone": "7725550004", "groups": "LBB01", "status": "0", "mold": "1",
              "detail_phone": "9999999999"},
             {"idstr": "P5", "no": "2005", "phone": "7725550005", "groups": "X", "status": "0", "mold": "1"},
+            {"idstr": "P6", "no": "2006", "phone": "202610250001", "groups": "LBB01", "status": "0", "mold": "1"},     # a labour worker: 12 digits
             {"idstr": "P6", "no": "2006", "phone": "7725550005", "groups": "Y", "status": "0", "mold": "1"},
             {"idstr": "P7", "no": "700001", "phone": "7725550007", "groups": "Z", "status": "0", "mold": "0"}]
 
@@ -580,24 +581,59 @@ def test_a_name_that_does_not_match_sends_the_card_back_with_the_other_fields_ke
     b._create_from_form("oc_1", "m", "ou_1", True, {"org": "TAL-XX", "post": "sorter", "dept": "86", "phones": "7725550001", "email": "a@gmail.com"})
     assert seen == []                                                          # nothing was handed on
     els = lark.sent[-1][1]["elements"][0]["elements"]
-    kept = {e["name"]: e.get("default_value") or e.get("initial_option") for e in els if "name" in e and e["name"] != "submit"}
+    kept = {e["name"]: e.get("default_value") or e.get("initial_option") for e in els if "name" in e and e["name"] not in ("submit", "dept_text")}
     assert kept == {"org": "TAL-XX", "post": "sorter", "dept": "86", "phones": "7725550001", "email": "a@gmail.com"}
     assert "你是不是想写：TAL-AMG" in lark.sent[-1][1]["elements"][1]["elements"][0]["content"]
 
 
-def test_a_huge_department_tree_becomes_a_typed_box_and_a_refused_send_is_reported(tmp_path):
+def test_the_department_dropdown_is_exactly_the_six_regions_whatever_the_account_can_see(tmp_path):
     cfg = Config(create=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=["ou_1"])
     lark = FakeLark()
     c = FakeMenuDms().client()
-    c.dept_paths_cached = lambda: [(i, f"部门{i}", "总部 / 华东大区 / 上海分拣中心 / " + f"第{i}号分拣管理部" * 3) for i in range(1, 400)]
+    # as the bot's own DMS account sees the tree: only IT Support and NE Team (+ NE's stations and their "… Sorting Management")
+    c.dept_paths_cached = lambda: [(1, "IT Support", "IT Support"), (86, "NE Team", "NE Team"), (3, "JFK", "NE Team / JFK"),
+                                   (4, "JFK Sorting Management", "NE Team / JFK / JFK Sorting Management")]
     b = StaffOpsBot(cfg, c, Audit(str(tmp_path / "d.db")), lark)
     b._send_create_form("oc_1", "m", "ou_1", True)
     els = lark.sent[-1][1]["elements"][0]["elements"]
-    assert els[2]["tag"] == "input" and "太多" in str(lark.sent[-1][1]["elements"][1])
-    assert len(__import__("json").dumps(lark.sent[-1][1], ensure_ascii=False).encode()) < 26000
+    pick = next(e for e in els if e.get("name") == "dept")
+    labels = [o["text"]["content"] for o in pick["options"]]
+    assert pick["tag"] == "select_static" and pick["required"] is False
+    assert labels == ["NE Team", "FL Team", "GL Team", "WE Team", "MS Team", "TX Team"]                 # all six, no IT Support, no station, no Sorting Management
+    assert [o["value"] for o in pick["options"]] == ["86", "89", "85", "84", "88", "87"]               # the live id when seen, the HAR id otherwise
+    typed = next(e for e in els if e.get("name") == "dept_text")
+    assert typed["tag"] == "input" and typed["required"] is False                                       # anything deeper is typed
     lark.send = lambda *a, **k: False
     b._send_create_form("oc_1", "m", "ou_1", True)
     assert "卡片没能发出来" in lark.replies[-1]
+
+
+def test_the_region_departments_are_always_resolvable_even_when_the_account_does_not_list_them():
+    import httpx
+    from app.core.dms import DmsClient, StaticTokenProvider
+    tree = {"code": 200, "data": [{"deptId": 1, "deptName": "IT Support", "children": []}, {"deptId": 86, "deptName": "NE Team", "children": [
+        {"deptId": 5, "deptName": "JFK", "children": []}]}]}
+    c = DmsClient("https://x/prod-api", "t", StaticTokenProvider("t"), transport=httpx.MockTransport(lambda r: httpx.Response(200, json=tree)))
+    names = {n: i for i, n in c.departments()}
+    assert names["WE Team"] == 84 and names["MS Team"] == 88 and names["TX Team"] == 87 and names["FL Team"] == 89 and names["GL Team"] == 85
+    assert names["NE Team"] == 86 and [x for _i, x in c.departments()].count("NE Team") == 1                # never listed twice
+    assert any(p[1] == "WE Team" and p[2] == "WE Team" for p in c.dept_paths())
+
+
+def test_a_typed_department_wins_over_the_dropdown_and_one_of_them_is_required(tmp_path):
+    cfg = Config(create=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=["ou_1"], reset_it_open_ids=["ou_1"], reset_email_domains=["gofo.com"])
+    b = StaffOpsBot(cfg, FakeMenuDms().client(), Audit(str(tmp_path / "e.db")), FakeLark())
+    from types import SimpleNamespace as NS
+    val = {"act": "create_form", "requester": "ou_1", "private": True, "qid": "m"}
+    got = []
+    b._submit = lambda pool, fn, *a: got.append(a[-1])
+    ev = lambda form: NS(event=NS(action=NS(value=val, form_value=form), operator=NS(open_id="ou_1"), context=NS(open_chat_id="oc_1", open_message_id="c")))
+    base = {"org": "TAL-AMG", "post": "sorter", "phones": "7725550001", "email": "a@gofo.com"}
+    assert "部门" in b.on_card(ev({**base, "dept": "", "dept_text": ""})).toast.content            # neither: refused
+    b.on_card(ev({**base, "dept": "12", "dept_text": "JFK"}))
+    assert got[-1]["dept"] == "JFK"                                                                # the typed one
+    b.on_card(ev({**base, "dept": "12", "dept_text": ""}))
+    assert got[-1]["dept"] == "12"
 
 
 def test_result_menus_are_grouped_by_parent_for_the_card():
@@ -855,3 +891,32 @@ def test_a_hand_typed_account_of_any_length_gets_the_menu_permission_card_not_a_
     value = card["elements"][1]["actions"][0]["value"]
     b._do_grant("oc_1", "card1", "ou_1", value)
     assert sorted(x["userIdStr"] for x in fake.binds) == ["L1", "L2"]
+
+
+def test_a_12_digit_labour_worker_number_works_everywhere_and_opening_a_menu_is_not_a_status_change(tmp_path):
+    from app.router import GRANT as G, route as route_
+    for t in ("开通 dms 看板权限 202610250001", "给 202610250001 开通 DMS 看板权限", "202610250001 开通看板权限"):
+        r = route_("@_user_1 " + t)
+        assert r.feature == G and r.phones == ("202610250001",) and r.words == ("看板",), t
+    assert route_("@_user_1 开通 7725550001").feature == "status"                      # no 权限 word: still reactivating an account
+    assert route_("@_user_1 202610250001").feature == "query" and route_("@_user_1 查 202610250001").phone == "202610250001"
+    assert route_("@_user_1 离职 202610250001").phone == "202610250001"
+    fake = FakeMenuDms()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 开通 dms 站点签入权限 202610250001")
+    (_t, card), = lark.sent
+    body = card["elements"][0]["text"]["content"]
+    assert "给谁加权限" in body and "202610250001" in body and "站点签入" in body and lark.replies == [] and fake.binds == []
+
+
+def test_a_typed_region_the_account_cannot_see_still_resolves_to_its_department(tmp_path):
+    from app.core.dms import DmsClient, StaticTokenProvider
+    from app.features.create_staff import CreateService
+    from app.features.fleet_add import FleetService
+    import httpx
+    tree = {"code": 200, "data": [{"deptId": 86, "deptName": "NE Team", "children": []}]}
+    c = DmsClient("https://x/prod-api", "t", StaticTokenProvider("t"), transport=httpx.MockTransport(lambda r: httpx.Response(200, json=tree)))
+    a = Audit(str(tmp_path / "r.db"))
+    svc_ = CreateService(c, a, FleetService(c, a, False), dry_run=True, email_domains=[], target_email_domains=[])
+    dept, rest, bad = svc_._split_dept(["SHV", "签到", "WE", "Team"])
+    assert bad is None and dept == (84, "WE Team") and rest == ["SHV", "签到"]
