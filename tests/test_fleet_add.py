@@ -1885,3 +1885,18 @@ def test_batch_swap_needs_the_fleet_whitelist(tmp_path):
     b, lark = _bot(tmp_path, _swap_fake(), allowed=["ou_other"])
     b._handle(CTX, "@_user_1 转LDJ-M88 7725550001 7725550002")
     assert "没有使用" in lark.replies[-1] and lark.sent == []
+
+
+def test_driver_first_has_a_menu_button_and_a_form_that_builds_the_command(tmp_path):
+    from app.router import DRIVER_FIRST, MENU_FORMS, MENU_ITEMS
+    assert "driver_first" in MENU_ITEMS and list(MENU_FORMS["driver_first"][1][i][0] for i in range(2)) == ["phone", "org"]
+    cmd = MENU_FORMS["driver_first"][2].format(phone="7725550001", org="LDJ-M88")
+    r = route("@_user_1 " + cmd)
+    assert r.feature == DRIVER_FIRST and r.phone == "7725550001" and r.words == ("LDJ-M88",)
+    b, lark = _bot(tmp_path, FakeFleetDms(groups=[{"groupId": 2, "postList": [112, 115]}]), allowed=["ou_1"])
+    b._handle(CTX, "@_user_1 菜单")
+    labels = [e["actions"][0]["text"]["content"] for e in lark.sent[-1][1]["elements"] if e["tag"] == "action"]
+    assert any("Driver 岗位置顶" in x for x in labels)
+    b2, lark2 = _bot(tmp_path, FakeFleetDms(), allowed=["ou_other"])
+    b2._handle(CTX, "@_user_1 菜单")
+    assert lark2.sent == [] or not any("Driver 岗位置顶" in str(c) for _t, c in lark2.sent)                 # not for people outside the bot-wide list

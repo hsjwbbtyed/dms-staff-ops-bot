@@ -250,7 +250,7 @@ class StaffOpsBot:
 
     def _features_on(self, open_id: str = "") -> set[str]:
         c = self.cfg
-        on = {k for k, f in (("query", c.query), ("query_site", c.query), ("fleet", c.fleet), ("fleet_swap", c.fleet), ("undo", c.fleet), ("grant", c.grant), ("grant_rm", c.grant), ("reset", c.reset),
+        on = {k for k, f in (("query", c.query), ("query_site", c.query), ("fleet", c.fleet), ("fleet_swap", c.fleet), ("driver_first", c.fleet), ("undo", c.fleet), ("grant", c.grant), ("grant_rm", c.grant), ("reset", c.reset),
                              ("status", c.status), ("change_phone", c.change_phone), ("create", c.create), ("create_ext", c.create), ("create_emp", c.create), ("create_hub", c.create),
                              ("bulk_resign", c.status)) if f.enabled}
         if open_id and not self._sender_allowed(open_id):          # everyone else sees only what is open to them
@@ -258,7 +258,7 @@ class StaffOpsBot:
             if "query" in opened:
                 opened |= {"query_site"}
             if "fleet" in opened:                                   # 换车队 and 撤回 are part of 添加/移除岗位 (same access key)
-                opened |= {"fleet_swap", "undo"}
+                opened |= {"fleet_swap", "driver_first", "undo"}
             on &= (opened - IT_ONLY) | (IT_ONLY if self._it_member(open_id) else set())
             if self._reset_person(open_id):
                 on |= {"reset"} & {k for k, f in (("reset", c.reset),) if f.enabled}
@@ -823,7 +823,7 @@ class StaffOpsBot:
         self.lark.reply(ctx.message_id, text, track=False)
 
     def _menu_fcfg(self, key: str):
-        return {"query": self.cfg.query, "query_site": self.cfg.query, "fleet": self.cfg.fleet, "fleet_swap": self.cfg.fleet, "undo": self.cfg.fleet,
+        return {"query": self.cfg.query, "query_site": self.cfg.query, "fleet": self.cfg.fleet, "fleet_swap": self.cfg.fleet, "driver_first": self.cfg.fleet, "undo": self.cfg.fleet,
                 "grant": self.cfg.grant, "grant_rm": self.cfg.grant, "reset": self.cfg.reset, "status": self.cfg.status,
                 "change_phone": self.cfg.change_phone, "create": self.cfg.create, "create_ext": self.cfg.create, "create_emp": self.cfg.create, "create_hub": self.cfg.create,
                 "bulk_resign": self.cfg.status}[key]
