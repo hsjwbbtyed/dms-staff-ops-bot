@@ -545,6 +545,17 @@ _COLLOQUIAL: list[tuple[re.Pattern, str]] = [(re.compile(p, re.I), r) for p, r i
 ]]
 
 
+# Questions about DMS tasks / waybills (改任务的派送方, 为什么不能修改, a TASK number ...) are not something this bot does: they must never be read as a
+# phone number / password reset / anything else, and the bot stays silent. Real commands (离职 / 添加 / 重置密码 ...) in the same message still win.
+_OFF_TOPIC = re.compile(r"\bTASK[\s_-]?[\d*]{4,}|任务\s*(?:号|单)|派送方|派送商|运单|面单|\bwaybill\b|\btracking\b|\bPOD\b", re.I)
+_OWN_VERB = re.compile(r"离职|在职|复职|重置密码|重置\s*\d|添加|新增|移除|加权限|减权限|加菜单|换车队|转车队|撤回|查询|创建|批量|多人派送|改手机号|reset|resign|add\b|remove\b", re.I)
+
+
+def off_topic(text: str) -> bool:
+    """A message about tasks / waybills / delivery parties with none of this bot's own command words in it."""
+    return bool(_OFF_TOPIC.search(text)) and not _OWN_VERB.search(text)
+
+
 def _colloquial(text: str) -> str:
     """Rewrite colloquial Chinese / English wording into canonical command words (see _COLLOQUIAL). Text that matches no rule is
     returned unchanged, so every command that already worked keeps working. A leading @mention is kept out of the matching."""
@@ -559,6 +570,8 @@ def _colloquial(text: str) -> str:
 
 
 def route_raw(text: str) -> Route | None:
+    if off_topic(strip_mentions(text)):
+        return None
     text = _colloquial(text)
     text = _MAILTO.sub(r"\1", text)
     m = _EMAIL.search(text)

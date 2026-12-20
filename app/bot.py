@@ -58,7 +58,7 @@ from .features.driver_first import DriverFirstService, confirm_card as driver_fi
 from .features.internal_posts import InternalPostService, MultiOrgPlan, confirm_card as internal_post_card, confirm_card_multi as internal_multi_card
 from .features.status import confirm_card_batch as status_batch_card
 from .features.status import confirm_card as status_card
-from .router import (MULTI, _squash, MAX_QUERY_TARGETS, CHANGE_PHONE, CREATE, CREATE_EXT, FLEET_SWAP, DRIVER_FIRST, CHANGE_PHONE_CONFIRM, FLEET, FLEET_BATCH, FLEET_MULTI, FLEET_REMOVE, GRANT, HELP_CMD, MENU_CMD, MENU_ITEMS, RECALL_MSG, HELP_LINES, HELP_EN, MENU_FORMS, OPTIONAL_FIELDS, QUERY, QUERY_ORG, QUERY_SITE, RESET, UNDO, STATUS, CREATE_EMP, BULK_RESIGN,
+from .router import (off_topic, MULTI, _squash, MAX_QUERY_TARGETS, CHANGE_PHONE, CREATE, CREATE_EXT, FLEET_SWAP, DRIVER_FIRST, CHANGE_PHONE_CONFIRM, FLEET, FLEET_BATCH, FLEET_MULTI, FLEET_REMOVE, GRANT, HELP_CMD, MENU_CMD, MENU_ITEMS, RECALL_MSG, HELP_LINES, HELP_EN, MENU_FORMS, OPTIONAL_FIELDS, QUERY, QUERY_ORG, QUERY_SITE, RESET, UNDO, STATUS, CREATE_EMP, BULK_RESIGN,
                      UNKNOWN, Route, help_text, route)
 
 log = logging.getLogger(__name__)
@@ -1105,6 +1105,9 @@ class StaffOpsBot:
         _CUR_WHO.set((ctx.requester, ctx.chat_id))
         try:
             r = route(text)
+            if not r and off_topic(strip_mentions(text)):      # a question about a task / waybill / delivery party: not ours, say nothing
+                log.info("off-topic message ignored (tasks / waybills): msg=%s", ctx.message_id)
+                return
             if not r or r.feature == MENU_CMD:                  # "菜单" / a bare @ / anything not a command -> the feature menu card
                 return self._send_card(ctx, self._menu_card(ctx))
             if r.feature == HELP_CMD:
