@@ -109,3 +109,4 @@ body.dragging{user-select:none;cursor:col-resize}
 .btn.sm{padding:3px 10px;font-size:12px;margin-left:6px}
 .notice code{background:var(--line);padding:0 5px;border-radius:4px;font-size:12px;margin-right:2px}
 @media (max-width:760px){.navgrip{display:none}.sidenav{width:auto}}
+h4{margin:14px 0 4px;font-size:14px} h4.bad{color:var(--bad)} h4.muted{color:var(--muted)}

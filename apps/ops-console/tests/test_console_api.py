@@ -43,10 +43,10 @@ def test_close_validation(client, body, msg):
 def test_close_ok_and_audited(client):
     r = client.post("/api/problems/close", headers={"X-Operator": "it-1", "X-Source": "ui"},
                     json={"ids": [90007, 90005], "reason": "route-plan", "sub_reason": "pin-error", "remark": "1"})
-    assert r.json() == {"90007": "成功", "90005": "失败：已是完结状态"}
+    assert r.json() == {"90007": "成功", "90005": "已完结，无需操作"}
     last = client.get("/api/audit").json()[0]
     assert last["action"] == "close_problem" and last["operator"] == "it-1"
-    assert last["detail"] == {"reason": "route-plan", "sub_reason": "pin-error", "remark": "1"}
+    assert last["detail"] == {"reason": "route-plan", "sub_reason": "pin-error", "remark": "1", "skipped_already_closed": ["90005"]}
 
 
 def test_nav_follows_dms_hierarchy(client):

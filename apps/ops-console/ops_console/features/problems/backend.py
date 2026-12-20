@@ -12,7 +12,9 @@ import os
 from pathlib import Path
 from typing import Dict, List
 
-from app.core.dms import DmsAuthError, DmsError
+from concurrent.futures import ThreadPoolExecutor
+
+from app.core.dms import DmsAuthError, DmsError, DmsRateLimited
 
 from ...core.dms import DmsGateway
 from ...core.parse import chunks
@@ -56,6 +58,10 @@ class MockProblems:
             if status_name and p.status_name != status_name: continue
             res.append(copy.deepcopy(p))
         return sorted(res, key=lambda p: p.id, reverse=True)
+
+    def statuses(self, ids):
+        """当前状态：{id: 状态名}；查不到的单不在结果里。"""
+        return {i: self._problems[i].status_name for i in ids if i in self._problems}
 
     def list_close_reasons(self):
         return copy.deepcopy(DEMO_REASONS)
@@ -124,6 +130,21 @@ class DmsProblems:
         if not self.reasons_file.exists():
             return None
         return json.loads(self.reasons_file.read_text(encoding="utf-8")).get("defaults")
+
+    def statuses(self, ids):
+        """每个问题件当前的状态（POST /epss/web/abnormal/v2/info {abnormalId}，已完结的返回 status=10）。
+        单个查询失败（比如问题件不存在）就不放进结果里，由调用方当作「状态不明」继续处理；登录失效、限流照常抛出。"""
+        def one(i):
+            try:
+                d = self.gw.data("POST", "/epss/web/abnormal/v2/info", {"abnormalId": i})
+            except (DmsAuthError, DmsRateLimited):
+                raise
+            except DmsError:
+                return i, None
+            name = (d.get("i18nFields") or {}).get("statusI18nName")
+            return i, ("已完结" if str(d.get("status")) == "10" else (name or str(d.get("status"))))
+        with ThreadPoolExecutor(max_workers=5) as ex:
+            return {i: s for i, s in ex.map(one, ids) if s is not None}
 
     def close_problems(self, ids, reason, sub_reason, remark) -> Dict[str, str]:
         body = {"ids": ids, "handleResultDetail": reason, "remark": remark}

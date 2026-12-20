@@ -106,6 +106,8 @@ def test_one_click_close_sends_exactly_the_har_body(tmp_path):
     seen = []
 
     def handler(req):
+        if req.url.path.endswith("/abnormal/v2/info"):                                  # 关单前先核对当前状态：这些都还在处理中
+            return httpx.Response(200, json={"code": 200, "data": {"status": 3, "i18nFields": {"statusI18nName": "处理中"}}})
         seen.append(json.loads(req.content))
         return httpx.Response(200, json={"success": 1, "code": 200, "msg": "操作成功", "data": None})
 
@@ -124,3 +126,77 @@ def test_one_click_close_sends_exactly_the_har_body(tmp_path):
     with pytest.raises(BusinessError, match="编码尚未配置"):
         svc.close(CloseIn(ids=[1], reason="err-register", sub_reason="wrong-type", remark="1"), "it", "ui")
     assert len(seen) == 1
+
+
+# ---- 关单时遇到已经完结的：跳过，其余照常关，分开报告
+def _service(handler):
+    from pathlib import Path
+    from ops_console.features.problems.service import ProblemService
+    client = ConsoleDmsClient("https://x/prod-api", "tag", StaticTokenProvider("tok"), transport=httpx.MockTransport(handler),
+                              rate_limit_wait_s=0, sleep=lambda s: None)
+    shipped = Path(__file__).resolve().parents[1] / "data" / "close_reasons.json"
+    return ProblemService(DmsProblems(DmsGateway(client, True), str(shipped)))
+
+
+def _body(ids):
+    from ops_console.features.problems.models import CloseIn
+    return CloseIn(ids=ids, reason="err-register", sub_reason="wrong-report", remark="1")
+
+
+def test_already_closed_problems_are_skipped_and_never_sent_to_dms():
+    closed, sent = {2, 4}, []
+
+    def handler(req):
+        body = json.loads(req.content)
+        if req.url.path.endswith("/abnormal/v2/info"):
+            done = body["abnormalId"] in closed
+            return httpx.Response(200, json={"code": 200, "data": {"status": 10 if done else 3,
+                                                                  "i18nFields": {"statusI18nName": "已完结" if done else "处理中"}}})
+        sent.append(body)
+        return httpx.Response(200, json={"code": 200, "data": None})
+
+    out = _service(handler).close(_body([1, 2, 3, 4, 5]), "it", "ui")
+    assert sent == [{"ids": [1, 3, 5], "handleResultDetail": "5001", "handleResultDetailSub": "5103", "remark": "1"}]   # 只发没完结的
+    assert out == {"1": "已提交", "2": "已完结，无需操作", "3": "已提交", "4": "已完结，无需操作", "5": "已提交"}            # 按输入顺序
+    assert list(out) == ["1", "2", "3", "4", "5"]
+
+
+def test_if_everything_is_already_closed_dms_is_not_asked_to_close_anything():
+    calls = []
+
+    def handler(req):
+        calls.append(req.url.path)
+        return httpx.Response(200, json={"code": 200, "data": {"status": 10, "i18nFields": {"statusI18nName": "已完结"}}})
+
+    out = _service(handler).close(_body([7, 8]), "it", "ui")
+    assert out == {"7": "已完结，无需操作", "8": "已完结，无需操作"}
+    assert not any(p.endswith("/abnormal/complete") for p in calls)
+
+
+def test_a_problem_whose_status_cannot_be_read_is_still_attempted():
+    sent = []
+
+    def handler(req):
+        body = json.loads(req.content)
+        if req.url.path.endswith("/abnormal/v2/info"):
+            if body["abnormalId"] == 2:
+                return httpx.Response(200, json={"code": 500, "msg": "不存在"})
+            return httpx.Response(200, json={"code": 200, "data": {"status": 3}})
+        sent.append(body["ids"])
+        return httpx.Response(200, json={"code": 200, "data": None})
+
+    out = _service(handler).close(_body([1, 2]), "it", "ui")
+    assert sent == [[1, 2]] and out == {"1": "已提交", "2": "已提交"}
+
+
+def test_duplicate_ids_are_closed_once():
+    sent = []
+
+    def handler(req):
+        if req.url.path.endswith("/abnormal/v2/info"):
+            return httpx.Response(200, json={"code": 200, "data": {"status": 3}})
+        sent.append(json.loads(req.content)["ids"])
+        return httpx.Response(200, json={"code": 200, "data": None})
+
+    _service(handler).close(_body([5, 5, 6, 5]), "it", "ui")
+    assert sent == [[5, 6]]

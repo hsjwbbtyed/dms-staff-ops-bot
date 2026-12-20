@@ -51,7 +51,17 @@ class ProblemService:
         if not code or (sub and not sub_code):
             name = f"{r['label']} / {sub['label']}" if sub else r["label"]
             raise BusinessError(f"关单原因「{name}」的 DMS 编码尚未配置，请补充 data/close_reasons.json")
-        result = self.backend.close_problems(body.ids, code, sub_code, remark)
-        audit.write(operator, source, "close_problem", [str(i) for i in body.ids],
-                    {"reason": body.reason, "sub_reason": body.sub_reason, "remark": remark}, result)
+        ids = list(dict.fromkeys(body.ids))
+        # 关单前逐个核对当前状态：已经完结的跳过（不发给 DMS），其余照常关；最后分开报告
+        now = self.backend.statuses(ids)
+        done_before = [i for i in ids if now.get(i) == "已完结"]
+        todo = [i for i in ids if i not in set(done_before)]
+        result: Dict[str, str] = {str(i): "已完结，无需操作" for i in done_before}
+        if todo:
+            result.update(self.backend.close_problems(todo, code, sub_code, remark))
+        order = {str(i): n for n, i in enumerate(ids)}
+        result = dict(sorted(result.items(), key=lambda kv: order.get(kv[0], 0)))             # 按输入顺序
+        audit.write(operator, source, "close_problem", [str(i) for i in ids],
+                    {"reason": body.reason, "sub_reason": body.sub_reason, "remark": remark,
+                     "skipped_already_closed": [str(i) for i in done_before]}, result)
         return result

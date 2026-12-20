@@ -33,7 +33,7 @@ async function renderProblems(root) {
     $("#pDefHint").textContent = d ? `一键关单：${d.label}，备注「${d.remark}」${d.ready ? "" : "（编码未配置，不能提交）"}` : "";
   }).catch(() => {});
   $("#pAll").onchange = e => {
-    pbState.selected = e.target.checked ? new Set(pbState.rows.filter(r => r.status_name !== "已完结").map(r => r.id)) : new Set(); drawProblems();
+    pbState.selected = e.target.checked ? new Set(pbState.rows.map(r => r.id)) : new Set(); drawProblems();
   };
   loadProblems();
 }
@@ -54,7 +54,7 @@ function drawProblems() {
   $("#pBody").innerHTML = rows.map(r => {
     const closed = r.status_name === "已完结";
     return `<tr class="${pbState.selected.has(r.id) ? "sel" : ""}">
-      <td><input type="checkbox" data-pid="${r.id}" ${pbState.selected.has(r.id) ? "checked" : ""} ${closed ? "disabled" : ""}></td>
+      <td><input type="checkbox" data-pid="${r.id}" ${pbState.selected.has(r.id) ? "checked" : ""}></td>
       <td>${esc(r.waybill_no)}</td><td>${esc(r.type_name)}</td><td>${esc(r.sub_type_name ?? "—")}</td>
       <td><span class="st ${closed ? "s-已推送" : "s-待确认"}">${esc(r.status_name)}</span></td>
       <td>${esc(r.command_name ?? "—")}</td><td>${esc(r.create_date ?? "—")}</td><td class="muted">${r.id}</td></tr>`;
@@ -86,28 +86,36 @@ async function closeWithDefaults() {
 function showCloseResults(picked, res, what) {
   const byId = Object.fromEntries(picked.map(r => [String(r.id), r]));
   const rows = Object.entries(res).map(([id, msg]) => ({id: Number(id), no: (byId[id] || {}).waybill_no || id, msg}));
-  const failed = rows.filter(r => /^失败/.test(r.msg)), sent = rows.filter(r => !/^失败/.test(r.msg));
+  const skipped = rows.filter(r => /^已完结，无需操作/.test(r.msg));       // 关单前核对时就已经是已完结：没有动它
+  const failed = rows.filter(r => /^失败/.test(r.msg));
+  const sent = rows.filter(r => !skipped.includes(r) && !failed.includes(r));   // 这次真正提交关单的
+  const group = (title, cls, list, text) => list.length ? `<h4 class="${cls}">${title}（${list.length}）</h4><ul class="result-list">${list.map(r =>
+    `<li data-id="${r.id}">${esc(r.no)}：<span>${text(r)}</span></li>`).join("")}</ul>` : "";
   $("#modalRoot").innerHTML = `<div class="overlay"><div class="drawer"><h3>关单结果</h3>
     <p class="muted" style="margin-top:-8px">${esc(what || "")}</p>
-    <p id="cSum"></p><ul class="result-list">${rows.map(r =>
-      `<li data-id="${r.id}" class="${/^失败/.test(r.msg) ? "bad" : ""}">${esc(r.no)}：<span>${/^失败/.test(r.msg) ? esc(r.msg) : "已提交，正在向 DMS 确认…"}</span></li>`).join("")}</ul>
+    <p id="cSum"></p>
+    ${group("本次关闭", "", sent, () => "已提交，正在向 DMS 确认…")}
+    ${group("已完结，无需操作（没有动它）", "muted", skipped, () => "已完结")}
+    ${group("失败", "bad", failed, r => esc(r.msg))}
     <div class="actions"><button class="btn primary" id="mClose">知道了</button></div></div></div>`;
   $("#mClose").onclick = closeModal;
   const line = id => document.querySelector(`.result-list li[data-id="${id}"] span`);
-  let checking = true;
+  let checking = sent.length > 0;
   const sum = () => {
-    const done = sent.filter(r => r.ok).length, left = sent.length - done;
-    $("#cSum").innerHTML = `共 ${rows.length} 单：<b>已确认关闭 ${done}</b>${failed.length ? `，<b class="bad">失败 ${failed.length}</b>` : ""}` +
-      `${left ? (checking ? `，${left} 单已提交，正在向 DMS 确认…` : `，<b class="bad">${left} 单 DMS 里还显示处理中</b>`) : ""}`;
+    const ok = sent.filter(r => r.ok).length, left = sent.length - ok;
+    $("#cSum").innerHTML = `共 ${rows.length} 单：<b>本次关闭 ${sent.length}</b>` +
+      `${sent.length ? `（${checking ? `已确认 ${ok}，其余正在向 DMS 确认…` : left ? `已确认 ${ok}，<b class="bad">${left} 单 DMS 里还显示处理中</b>` : "全部已确认"}）` : ""}` +
+      `，<b>已完结无需操作 ${skipped.length}</b>${failed.length ? `，<b class="bad">失败 ${failed.length}</b>` : ""}`;
   };
   sum();
+  if (!sent.length) return;
   (async () => {
     const waybills = [...new Set(sent.map(r => r.no))].join(",");
     for (const wait of [1500, 3000, 5000]) {
       if (sent.every(r => r.ok)) break;
       await new Promise(ok => setTimeout(ok, wait));
       let list;
-      try { list = await api("/problems?waybills=" + encodeURIComponent(waybills)); } catch { continue; }
+      try { list = await api("/problems?days=365&waybills=" + encodeURIComponent(waybills)); } catch { continue; }
       for (const r of sent) {
         const hit = list.find(x => x.id === r.id);
         if (hit && hit.status_name === "已完结") { r.ok = true; const el = line(r.id); if (el) el.textContent = "✅ 已完结"; }
