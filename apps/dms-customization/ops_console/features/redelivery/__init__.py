@@ -7,9 +7,10 @@ from .api import build
 
 FEATURE = Feature(
     id="redelivery",
-    title="退回站点管理 · 下达指令",
+    title="指令下达与撤回",
     nav=[("gofo-ops", "运营系统"), ("StationScanning", "站点扫描"), ("centerReturn", "中心退件"),
          ("ReturnSiteManage", "退回站点管理")],
+    menu="指令下达与撤回",
     build=build,
     names_verified=False,        # 路由段来自真实地址；中文名是按路由翻译的，待和 DMS 菜单核对
 )

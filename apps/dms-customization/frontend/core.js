@@ -79,19 +79,10 @@ function collectLeaves(nodes) {
   for (const n of nodes) n.children ? collectLeaves(n.children) : (LEAVES[n.feature] = n);
 }
 
+/* 侧边栏：平铺的按钮，每个功能一个；DMS 的层级只留在后端 /api/nav 里当元数据，不在界面上展开。未接入的不显示。 */
 function renderNav(current) {
-  const tree = (nodes, depth) => nodes.map(n => n.children
-    ? `<details class="nav-group d${depth}" open><summary title="${esc(n.code)}">${esc(n.label)}</summary>${tree(n.children, depth + 1)}</details>`
-    : `<a class="nav-leaf ${n.feature === current ? "active" : ""} ${n.implemented ? "" : "soon"}" href="#/${esc(n.feature)}" title="${esc(n.dms_route || "DMS 路由待确认")}">${esc(n.label)}</a>`
-  ).join("");
-  $("#nav").innerHTML = tree(NAV, 0);
-}
-
-function crumb(leaf) {
-  const route = leaf.dms_route
-    ? `<code>${esc(leaf.dms_route)}</code>` : `<span class="muted">DMS 路由待确认</span>`;
-  const verify = leaf.names_verified ? "" : `<span class="tag">名称待核对</span>`;
-  return `<div class="crumb"><span>${leaf.path.map(esc).join(" › ")}</span>${verify}<span class="route">DMS 路由：${route}</span></div>`;
+  $("#nav").innerHTML = Object.values(LEAVES).filter(n => n.implemented).map(n =>
+    `<a class="nav-leaf ${n.feature === current ? "active" : ""}" href="#/${esc(n.feature)}" title="${esc(n.dms_route || "")}">${esc(n.menu)}</a>`).join("");
 }
 
 function go() {
@@ -102,7 +93,7 @@ function go() {
   renderNav(leaf.feature);
   const view = $("#view");
   const render = Modules.get(leaf.feature);
-  view.innerHTML = crumb(leaf) + `<div id="page"></div>`;
+  view.innerHTML = `<div id="page"></div>`;
   if (leaf.implemented && render) render($("#page"));
   else $("#page").innerHTML = `<div class="card empty">「${esc(leaf.title)}」功能待接入。<br>新建 <code>ops_console/features/${esc(leaf.feature)}/</code> 和 <code>frontend/modules/${esc(leaf.feature)}.js</code> 即可。</div>`;
 }

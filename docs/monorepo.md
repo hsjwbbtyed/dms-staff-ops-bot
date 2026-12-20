@@ -13,7 +13,7 @@
 ## 新增一个应用
 1. `apps/<名字>/`，放 `README.md`、代码、`tests/`。
 2. 在 `Makefile` 加 `test-<名字>`，在 `.github/workflows/ci.yml` 加一个 job。
-3. 要访问 DMS：`from dms_core import DmsClient, DmsSettings, build_token_provider`（见 `apps/ops-console/ops_console/core/dms.py` 的用法）。
+3. 要访问 DMS：`from dms_core import DmsClient, DmsSettings, build_token_provider`（见 `apps/dms-customization/ops_console/core/dms.py` 的用法）。
 4. 在根 `README.md` 的表里加一行，在 `CHANGELOG.md` 里记一条。
 
 ## 新增 / 修改公共包
@@ -21,7 +21,7 @@
 - `apps/staff-ops-bot/app/core/dms.py` 是兼容层（把自己替换成 `dms_core.client`），旧的 `app.core.dms` 导入和测试里的 monkeypatch 都照旧可用；新代码不要再用它。
 
 ## 部署
-- **运营台**：服务器上 clone 整个仓库，`apps/ops-console/deploy/install.sh` / `update.sh`（见 `apps/ops-console/docs/DEPLOY.md`）。服务的 `PYTHONPATH` 指向 `packages/dms_core`。
+- **运营台**：服务器上 clone 整个仓库，`apps/dms-customization/deploy/install.sh` / `update.sh`（见 `apps/dms-customization/docs/DEPLOY.md`）。服务的 `PYTHONPATH` 指向 `packages/dms_core`。
 - **机器人**：`apps/staff-ops-bot/deploy/install.sh` 要在 `apps/staff-ops-bot` 目录下运行，会把 `dms_core` 一起复制到 `/opt/dms-staff-ops-bot`。
   ⚠️ 机器人原来在仓库根目录，线上如果是「在服务器上 `git pull` 后重启」，合并 monorepo 之后目录变了，
   合并前要先到服务器上确认部署目录和启动命令（`WorkingDirectory` 要指到 `apps/staff-ops-bot`，并设 `PYTHONPATH` 含 `packages/dms_core`）。

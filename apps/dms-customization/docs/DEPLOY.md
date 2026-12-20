@@ -14,7 +14,7 @@
 ## 第一次安装
 ```bash
 # 在服务器上，用 root：
-git clone --branch ops-console <仓库地址> /tmp/oc && sudo bash /tmp/oc/apps/ops-console/deploy/install.sh <仓库地址> ops-console && rm -rf /tmp/oc
+git clone --branch ops-console <仓库地址> /tmp/oc && sudo bash /tmp/oc/apps/dms-customization/deploy/install.sh <仓库地址> ops-console && rm -rf /tmp/oc
 sudo nano /etc/ops-console/console.env            # 填 DMS 凭证，参考 deploy/console.env.example
 sudo systemctl enable --now ops-console
 curl http://127.0.0.1:8000/api/health             # 应该返回 {"ok":true,"adapter":"dms"}
@@ -24,7 +24,7 @@ curl http://127.0.0.1:8000/api/health             # 应该返回 {"ok":true,"ada
 
 ## 配 nginx（HTTPS + 登录 + 只允许内网）
 ```bash
-sudo cp /opt/ops-console/apps/ops-console/deploy/nginx-ops-console.conf /etc/nginx/conf.d/ops-console.conf
+sudo cp /opt/ops-console/apps/dms-customization/deploy/nginx-ops-console.conf /etc/nginx/conf.d/ops-console.conf
 sudo nano /etc/nginx/conf.d/ops-console.conf       # 换成你们的域名、证书路径、内网网段
 sudo htpasswd -c /etc/nginx/ops-console.htpasswd zhangsan     # 每人一个账号（第一个加 -c，之后别加）
 sudo nginx -t && sudo systemctl reload nginx
@@ -34,12 +34,12 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ## 以后更新（在线）
 ```bash
-sudo bash /opt/ops-console/apps/ops-console/deploy/update.sh
+sudo bash /opt/ops-console/apps/dms-customization/deploy/update.sh
 ```
 做了什么：拉分支最新代码（**只快进**：服务器上有人改过文件或历史分叉，会直接报错，不会覆盖）→ 更新依赖 → 重启 →
 等服务起来并通过健康检查；**没起来就自动回到更新前的版本**。
 
-回滚到某个版本：`sudo bash /opt/ops-console/apps/ops-console/deploy/update.sh <提交号>`；
+回滚到某个版本：`sudo bash /opt/ops-console/apps/dms-customization/deploy/update.sh <提交号>`；
 之后再运行不带参数的 `update.sh`，会回到分支最新。
 
 更新什么时候不会打扰用户：重启只需要几秒，页面刷新即可；进行中的批量关单不要在重启时发起。

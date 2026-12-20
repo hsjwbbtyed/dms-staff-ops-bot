@@ -21,7 +21,7 @@ from ...core.parse import chunks
 from .models import ProblemItem
 
 QUERY_CHUNK = 50          # 一次最多给 DMS 多少个运单号
-APP_ROOT = Path(__file__).resolve().parents[3]          # apps/ops-console
+APP_ROOT = Path(__file__).resolve().parents[3]          # apps/dms-customization
 
 # DMS 关单弹窗里的选项（截图）。演示模式的编码是假的；真实编码在 data/close_reasons.json 里补。
 REASONS = [

@@ -32,5 +32,5 @@
 3. 核心流程：以自有库为准，DMS 退化为同步对象，最终下线。
 
 ## 加一个新功能
-见 `apps/ops-console/README.md` 的「加一个功能模块」：每个功能是 `ops_console/features/<id>/` + `frontend/modules/<id>.js`，
+见 `apps/dms-customization/README.md` 的「加一个功能模块」：每个功能是 `ops_console/features/<id>/` + `frontend/modules/<id>.js`，
 在 `features/__init__.py` 登记一行，导航会按 `FEATURE.nav` 里写的 DMS 层级自动出现。

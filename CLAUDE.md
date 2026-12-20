@@ -25,5 +25,5 @@
 
 ## monorepo 布局（2026-12-20 起，追加说明，上面的规则不变）
 - 机器人在 `apps/staff-ops-bot/`：上文说的 `README.md`、`docs/*.md`、`app/`、`tests/`、`deploy/` 都在这个目录下，归属和「只能追加」规则不变。
-- 其他应用在 `apps/ops-console/`、`apps/learning-center/`；共用的 DMS 接入层在 `packages/dms_core/`（新代码直接 `from dms_core import ...`，
+- 其他应用在 `apps/dms-customization/`、`apps/learning-center/`；共用的 DMS 接入层在 `packages/dms_core/`（新代码直接 `from dms_core import ...`，
   `app.core.dms` 只是兼容层）。根目录 `README.md` 和 `docs/monorepo.md` 讲整体布局。`CHANGELOG.md` 仍在根目录，所有应用共用。

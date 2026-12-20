@@ -5,10 +5,10 @@
 
 ## 运行（在仓库根目录）
 ```bash
-pip install -r apps/ops-console/requirements.txt
-apps/ops-console/run.sh                              # 演示数据，打开 http://127.0.0.1:8000
-ADAPTER=dms apps/ops-console/run.sh                  # 真实 DMS，凭证用机器人的环境变量（见 docs/CONFIG.md 第 2 节）
-python -m pytest apps/ops-console/tests              # 控制台单测
+pip install -r apps/dms-customization/requirements.txt
+apps/dms-customization/run.sh                              # 演示数据，打开 http://127.0.0.1:8000
+ADAPTER=dms apps/dms-customization/run.sh                  # 真实 DMS，凭证用机器人的环境变量（见 docs/CONFIG.md 第 2 节）
+python -m pytest apps/dms-customization/tests              # 控制台单测
 ```
 > 控制台**还没有登录和权限控制**，`run.sh` 只监听 127.0.0.1。不要改成 0.0.0.0 或放到公网/内网共享地址。
 
@@ -33,15 +33,15 @@ Sources 里全局搜索「证据不足」，把那段字典代码里的编码填
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `ADAPTER` | `mock` | `mock` 演示数据；`dms` 连真实 DMS |
-| `CONSOLE_AUDIT_DB` | `apps/ops-console/data/audit.db` | 控制台审计库 |
-| `CLOSE_REASONS_FILE` | `apps/ops-console/data/close_reasons.json` | 关单原因字典 |
+| `CONSOLE_AUDIT_DB` | `apps/dms-customization/data/audit.db` | 控制台审计库 |
+| `CLOSE_REASONS_FILE` | `apps/dms-customization/data/close_reasons.json` | 关单原因字典 |
 | `PORT` | `8000` | 端口 |
 
 DMS 凭证不新增变量，沿用机器人的 `DMS_BASE_URL` / `DMS_AUTH_TAG` / `DMS_TOKEN` / `DMS_USERNAME` / `DMS_PASSWORD` / `DMS_TOKEN_PLUGIN_*`。
 
 ## 目录（按功能模块拆分）
 ```
-apps/ops-console/
+apps/dms-customization/
   ops_console/
     core/             公共：dms（复用机器人的 DmsClient）· registry（模块注册 + DMS 层级导航）· errors · audit
     features/         每个功能一个文件夹：__init__（FEATURE：层级、标题）· api · service（校验+审计）· backend（Mock / Dms）· models

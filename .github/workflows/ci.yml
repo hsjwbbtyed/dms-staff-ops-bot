@@ -16,15 +16,15 @@ jobs:
         working-directory: apps/staff-ops-bot
         env: { PYTHONPATH: "${{ github.workspace }}/packages/dms_core" }
 
-  ops-console:
+  dms-customization:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
-      - run: pip install -r apps/ops-console/requirements-server.txt pytest
+      - run: pip install -r apps/dms-customization/requirements-server.txt pytest
       - run: python -m pytest -q
-        working-directory: apps/ops-console
+        working-directory: apps/dms-customization
         env: { PYTHONPATH: "${{ github.workspace }}/packages/dms_core" }
 
   learning-center:
