@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Header
 
 from ...core.errors import guard
+from ...core.parse import parse_waybills
 from .backend import COMMANDS, DmsStock, MockStock
 from .models import OrderIn
 from .service import RedeliveryService
@@ -15,9 +16,8 @@ def build(mode: str, gateway=None) -> APIRouter:
         return [{"code": k, "name": v} for k, v in COMMANDS.items()]
 
     @r.get("/stock")
-    def stock(waybills: str = ""):
-        nos = [x.strip() for x in waybills.replace("\n", ",").replace(" ", ",").split(",") if x.strip()]
-        return guard(svc.list_stock, nos)
+    def stock(waybills: str = "", days: int = 30):
+        return guard(svc.list_stock, parse_waybills(waybills), days)
 
     @r.post("/order")
     def order(body: OrderIn, x_operator: str = Header("local"), x_source: str = Header("ui")):

@@ -7,5 +7,6 @@ FEATURE = Feature(
     title="问题件工作台 · 关单",
     nav=[("gofo-site", "站点系统"), ("problem", "问题件"), ("workbench", "问题件工作台")],
     build=build,
-    route_known=False,           # 接口在 epss 服务下；页面真实路由还没拿到
+    route_known=False,
+    default_page=True,            # 批量关单最常用：打开就先进这一页（接口在 epss 服务下，页面真实路由还没拿到）
 )

@@ -22,6 +22,7 @@ class Feature:
     build: Optional[Callable[..., APIRouter]] = None  # None = 占位
     names_verified: bool = False                     # 中文名是否已和 DMS 菜单核对过
     route_known: bool = True                         # 路由段是否来自真实 DMS 地址（否则是暂定分组）
+    default_page: bool = False                       # 打开站点时先进这一页
     notes: List[str] = field(default_factory=list)
 
     @property
@@ -45,7 +46,7 @@ def nav_tree(features: List[Feature]) -> list:
                 node = {"code": code, "label": label}
                 if last:
                     node.update(feature=f.id, title=f.title, implemented=f.implemented,
-                                names_verified=f.names_verified, dms_route=f.dms_route,
+                                names_verified=f.names_verified, dms_route=f.dms_route, default=f.default_page,
                                 path=[lbl for _, lbl in f.nav])
                 else:
                     node["children"] = []

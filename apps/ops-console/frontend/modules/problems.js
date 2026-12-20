@@ -8,9 +8,11 @@ async function renderProblems(root) {
   root.innerHTML = `
     <div class="card">
       <div class="filters">
-        <label class="f" style="grid-column:span 2">运单号（多个用逗号或换行分隔）<textarea id="pWb" rows="2" placeholder="GFUS0108...">${esc(f.waybills || "")}</textarea></label>
+        <label class="f" style="grid-column:span 2">运单号（多个用逗号或换行分隔）<textarea id="pWb" rows="4" placeholder="GFUS0108...">${esc(f.waybills || "")}</textarea></label>
+        <label class="f">时间范围<select id="pDays">${[[7, "最近 7 天"], [30, "最近 30 天"], [90, "最近 90 天"], [180, "最近 180 天"], [365, "最近 1 年"]].map(([d, n]) => `<option value="${d}" ${(f.days || 30) === d ? "selected" : ""}>${n}</option>`).join("")}</select></label>
         <label class="f">状态<select id="pSt"><option value="">全部</option><option ${f.status === "处理中" ? "selected" : ""}>处理中</option><option ${f.status === "已完结" ? "selected" : ""}>已完结</option></select></label>
       </div>
+      <div id="pMiss"></div>
       <div class="toolbar">
         <button class="btn primary" id="pSearch">查询</button><button class="btn" id="pReset">重置</button>
         <span style="flex:1"></span>
@@ -22,7 +24,7 @@ async function renderProblems(root) {
     <div class="card tablewrap"><table>
       <thead><tr><th><input type="checkbox" id="pAll"></th><th>运单号</th><th>问题类型</th><th>子类型</th><th>状态</th><th>处理指令</th><th>创建时间</th><th>问题件 ID</th></tr></thead>
       <tbody id="pBody"></tbody></table><div id="pEmpty" class="empty" hidden>没有符合条件的问题件</div></div>`;
-  $("#pSearch").onclick = () => { pbState.filters = {waybills: $("#pWb").value, status: $("#pSt").value}; loadProblems(); };
+  $("#pSearch").onclick = () => { pbState.filters = {waybills: $("#pWb").value, status: $("#pSt").value, days: Number($("#pDays").value)}; loadProblems(); };
   $("#pReset").onclick = () => { pbState.filters = {}; renderProblems(root); };
   $("#pCloseOther").onclick = openClose;
   $("#pClose").onclick = () => closeWithDefaults();
@@ -37,9 +39,11 @@ async function renderProblems(root) {
 }
 async function loadProblems() {
   const f = pbState.filters;
-  const q = new URLSearchParams(Object.entries({waybills: f.waybills, status: f.status}).filter(([, v]) => v)).toString();
+  const q = new URLSearchParams(Object.entries({waybills: f.waybills, status: f.status, days: f.days}).filter(([, v]) => v)).toString();
   try {
     pbState.rows = await api("/problems?" + q);
+    $("#pMiss").innerHTML = missingNotice(parseWaybills(f.waybills), pbState.rows.map(r => r.waybill_no),
+      `这几个在「${$("#pDays").selectedOptions[0].textContent}」里没有问题件${f.status ? `（状态筛选「${f.status}」也会过滤掉别的状态）` : ""}。可以把「时间范围」调大再查，或到 DMS 里确认单号。`);
     pbState.selected = new Set([...pbState.selected].filter(i => pbState.rows.some(r => r.id === i)));
     drawProblems();
   } catch (e) { pbState.rows = []; drawProblems(); toast(e.message, true); }

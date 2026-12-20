@@ -12,9 +12,11 @@ import datetime
 from typing import Dict, List
 
 from ...core.dms import DmsGateway
+from ...core.parse import chunks
 from .models import StockItem
 
 COMMANDS = {2: "重派"}          # 只有「重派」从抓包确认过；退回客户/销毁等的指令码还没抓到
+QUERY_CHUNK = 50                 # 一次最多给 DMS 多少个运单号
 PAGE_SIZE = 10                   # 与抓包一致；更大的 pageSize 是否被接受未验证
 MAX_PAGES = 30
 
@@ -33,18 +35,23 @@ class DmsStock:
     def __init__(self, gw: DmsGateway):
         self.gw = gw
 
-    def list_stock(self, waybill_nos: List[str]) -> List[StockItem]:
+    def list_stock(self, waybill_nos: List[str], days: int = 30) -> List[StockItem]:
         end = datetime.date.today()
-        begin = end - datetime.timedelta(days=30)          # 抓包里页面默认查近 30 天
+        begin = end - datetime.timedelta(days=days)          # 抓包里页面默认查近 30 天
         out: List[StockItem] = []
-        for page in range(1, MAX_PAGES + 1):
-            data = self.gw.data("POST", "/ops/centerStore/findStockArticleWaybillList", {
-                "noType": 1, "noList": waybill_nos, "timeType": 1,
-                "beginTime": f"{begin} 00:00:00", "endTime": f"{end} 23:59:59",
-                "pageNum": page, "pageSize": PAGE_SIZE})
-            out += [_map(it) for it in data.get("list") or []]
-            if page >= int(data.get("pages") or 0):
-                break
+        seen = set()
+        for group in chunks(waybill_nos, QUERY_CHUNK):       # 分批查，避免一次塞太多被 DMS 截断
+            for page in range(1, MAX_PAGES + 1):
+                data = self.gw.data("POST", "/ops/centerStore/findStockArticleWaybillList", {
+                    "noType": 1, "noList": group, "timeType": 1,
+                    "beginTime": f"{begin} 00:00:00", "endTime": f"{end} 23:59:59",
+                    "pageNum": page, "pageSize": PAGE_SIZE})
+                for it in data.get("list") or []:
+                    if str(it["id"]) not in seen:
+                        seen.add(str(it["id"]))
+                        out.append(_map(it))
+                if page >= int(data.get("pages") or 0):
+                    break
         return out
 
     def give_order(self, ids: List[str], command: int, operator: str) -> Dict[str, str]:
@@ -70,7 +77,7 @@ class MockStock:
     def __init__(self):
         self.items = _seed()
 
-    def list_stock(self, waybill_nos: List[str]) -> List[StockItem]:
+    def list_stock(self, waybill_nos: List[str], days: int = 30) -> List[StockItem]:
         return [copy.deepcopy(x) for x in self.items.values() if not waybill_nos or x.waybill_no in waybill_nos]
 
     def give_order(self, ids: List[str], command: int, operator: str) -> Dict[str, str]:

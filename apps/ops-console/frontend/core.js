@@ -30,6 +30,41 @@ function showResults(label, res) {
 }
 function closeModal() { $("#modalRoot").innerHTML = ""; }
 
+/* ---------------- 运单号输入 ---------------- */
+// 换行、空格、制表符（从 Excel 粘贴）、中英文逗号、顿号、分号都能分隔；去重，保持顺序。和后端 core/parse.py 一致。
+function parseWaybills(text) { return [...new Set(String(text || "").split(/[\s,，、;；]+/).map(x => x.trim()).filter(Boolean))]; }
+// 输入了 N 个，哪些没查到：返回提示 HTML（都查到了返回空串）
+function missingNotice(typed, foundNos, hint) {
+  const have = new Set(foundNos), miss = typed.filter(x => !have.has(x));
+  if (!typed.length || !miss.length) return "";
+  return `<div class="notice">输入 ${typed.length} 个运单号，<b>${miss.length} 个没查到</b>：<code>${miss.slice(0, 30).map(esc).join("</code> <code>")}</code>${miss.length > 30 ? ` …等共 ${miss.length} 个` : ""}
+    <button class="btn sm" data-copy="${esc(miss.join("\n"))}">复制没查到的</button><br><small>${hint}</small></div>`;
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-copy]");
+  if (b) navigator.clipboard?.writeText(b.dataset.copy).then(() => toast("已复制"), () => toast("复制失败，请手动选中", true));
+});
+
+/* ---------------- 拖动调整大小 ---------------- */
+// 左侧菜单：拖中间的分隔条；弹出的侧栏：拖它的左边缘。卡片 / 输入框用浏览器自带的右下角拖动。
+(function () {
+  const store = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch { return null; } };
+  const w = Number(store("opsNavW")); if (w >= 140 && w <= 520) document.documentElement.style.setProperty("--navw", w + "px");
+  const drag = (e, get, set, done) => {
+    e.preventDefault(); document.body.classList.add("dragging");
+    const move = ev => set(ev), up = () => { document.removeEventListener("mousemove", move); document.removeEventListener("mouseup", up); document.body.classList.remove("dragging"); done && done(); };
+    document.addEventListener("mousemove", move); document.addEventListener("mouseup", up);
+  };
+  document.addEventListener("mousedown", e => {
+    const g = e.target.closest("#navGrip");
+    if (g) { const nav = $("#nav"); const x0 = e.clientX, w0 = nav.getBoundingClientRect().width; let cur = w0;
+      return drag(e, null, ev => { cur = Math.max(140, Math.min(520, w0 + ev.clientX - x0)); document.documentElement.style.setProperty("--navw", cur + "px"); }, () => store("opsNavW", Math.round(cur))); }
+    const d = e.target.closest(".drawer");
+    if (d && e.clientX - d.getBoundingClientRect().left < 8) { const x0 = e.clientX, w0 = d.getBoundingClientRect().width;
+      return drag(e, null, ev => { d.style.width = Math.max(320, Math.min(window.innerWidth - 40, w0 + x0 - ev.clientX)) + "px"; }); }
+  });
+})();
+
 /* ---------------- 模块注册 ---------------- */
 const Modules = {
   _r: {},
@@ -61,7 +96,7 @@ function crumb(leaf) {
 
 function go() {
   const id = (location.hash.match(/^#\/([\w-]+)/) || [])[1];
-  const first = Object.values(LEAVES).find(l => l.implemented);
+  const first = Object.values(LEAVES).find(l => l.default && l.implemented) || Object.values(LEAVES).find(l => l.implemented);
   const leaf = LEAVES[id] || first;
   if (!leaf) return;
   renderNav(leaf.feature);

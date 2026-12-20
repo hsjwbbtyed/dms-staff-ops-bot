@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Header
 
 from ...core.errors import guard
+from ...core.parse import parse_waybills
 from .backend import DmsProblems, MockProblems
 from .models import CloseIn
 from .service import ProblemService
@@ -11,9 +12,8 @@ def build(mode: str, gateway=None) -> APIRouter:
     r = APIRouter(prefix="/api", tags=["问题件工作台"])
 
     @r.get("/problems")
-    def list_problems(waybills: str = None, status: str = None):
-        nos = [x.strip() for x in (waybills or "").replace("\n", ",").split(",") if x.strip()] or None
-        return guard(svc.list_problems, nos, status)
+    def list_problems(waybills: str = None, status: str = None, days: int = 30):
+        return guard(svc.list_problems, parse_waybills(waybills) or None, status, days)
 
     @r.get("/close-defaults")
     def close_defaults():

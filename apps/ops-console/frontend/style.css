@@ -95,3 +95,17 @@ label.radio input{accent-color:var(--brand);width:16px;height:16px;margin:0}
 .warn{color:var(--warn);cursor:help}
 @media (max-width:760px){.layout{flex-direction:column}.sidenav{width:auto;height:auto;position:static;border-right:0;border-bottom:1px solid var(--line)}.crumb .route{margin-left:0}}
 .result-list .bad,b.bad{color:var(--bad)}
+
+/* ---- 可拖动调整大小 ---- */
+.card{resize:both;overflow:auto;min-height:56px;max-width:100%}
+textarea{resize:vertical;min-height:56px}
+.sidenav{width:var(--navw,230px)}
+.navgrip{flex:none;width:6px;cursor:col-resize;background:transparent;position:sticky;top:48px;height:calc(100vh - 48px);margin-left:-3px;z-index:3}
+.navgrip:hover,body.dragging .navgrip{background:color-mix(in srgb,var(--brand) 35%,transparent)}
+.drawer{position:relative}
+.drawer::before{content:"";position:absolute;left:0;top:0;bottom:0;width:6px;cursor:col-resize}
+.drawer:hover::before{background:color-mix(in srgb,var(--brand) 30%,transparent)}
+body.dragging{user-select:none;cursor:col-resize}
+.btn.sm{padding:3px 10px;font-size:12px;margin-left:6px}
+.notice code{background:var(--line);padding:0 5px;border-radius:4px;font-size:12px;margin-right:2px}
+@media (max-width:760px){.navgrip{display:none}.sidenav{width:auto}}

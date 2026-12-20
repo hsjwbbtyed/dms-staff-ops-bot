@@ -24,12 +24,12 @@ class RedeliveryService:
     def __init__(self, backend):
         self.backend = backend
 
-    def list_stock(self, waybill_nos: List[str]):
+    def list_stock(self, waybill_nos: List[str], days: int = 30):
         if not waybill_nos:
             raise BusinessError("请输入运单号")
         if len(waybill_nos) > MAX_BATCH:
             raise BusinessError(f"一次最多查 {MAX_BATCH} 个运单号")
-        rows = self.backend.list_stock(waybill_nos)
+        rows = self.backend.list_stock(waybill_nos, max(1, min(int(days), 365)))
         return [dict(r.model_dump(), sop_warning=sop_warning(r.problem_name)) for r in rows]
 
     def give_order(self, ids: List[str], command: int, operator: str, source: str) -> Dict[str, str]:

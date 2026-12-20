@@ -15,8 +15,10 @@ from typing import Dict, List
 from app.core.dms import DmsAuthError, DmsError
 
 from ...core.dms import DmsGateway
+from ...core.parse import chunks
 from .models import ProblemItem
 
+QUERY_CHUNK = 50          # 一次最多给 DMS 多少个运单号
 APP_ROOT = Path(__file__).resolve().parents[3]          # apps/ops-console
 
 # DMS 关单弹窗里的选项（截图）。演示模式的编码是假的；真实编码在 data/close_reasons.json 里补。
@@ -47,7 +49,7 @@ class MockProblems:
     def __init__(self):
         self._problems: Dict[int, ProblemItem] = {p.id: p for p in _seed_problems()}
 
-    def list_problems(self, waybill_nos=None, status_name=None):
+    def list_problems(self, waybill_nos=None, status_name=None, days=30):
         res = []
         for p in self._problems.values():
             if waybill_nos and p.waybill_no not in waybill_nos: continue
@@ -80,30 +82,37 @@ class DmsProblems:
         self.gw = gw
         self.reasons_file = Path(reasons_file or os.environ.get("CLOSE_REASONS_FILE", APP_ROOT / "data" / "close_reasons.json"))
 
-    def list_problems(self, waybill_nos=None, status_name=None):
+    def list_problems(self, waybill_nos=None, status_name=None, days=30):
+        """运单号分批（每批 50 个）查询再合并，避免一次塞太多被 DMS 截断；时间范围默认近 30 天，可调大。"""
         end = datetime.date.today()
-        begin = end - datetime.timedelta(days=30)
-        body = {
-            "orderNumberType": 1, "orderNumberList": waybill_nos or [], "numberCodeList": [],
-            "createGroupIdList": [], "dutyGroupList": [], "dutyGroupCategory": 0, "handleResultList": [],
-            "arbitrationHandlerIdList": [], "assigneeGroupList": [], "handleCommandList": [],
-            "beginTime": f"{begin} 00:00:00", "endTime": f"{end} 23:59:59", "timeType": 1, "sort": 4,
-        }
+        begin = end - datetime.timedelta(days=days)
+        groups = list(chunks(waybill_nos, QUERY_CHUNK)) if waybill_nos else [[]]
         out: List[ProblemItem] = []
-        for page in range(1, 11):                       # 最多 10 页 × 50 条
-            data = self.gw.data("POST", f"/epss/web/work/all/page?pageNum={page}&pageSize=50", body)
-            for it in data.get("list") or []:
-                i18n = it.get("i18nFields") or {}
-                p = ProblemItem(
-                    id=it["id"], waybill_no=it.get("waybillNo", ""),
-                    type_name=i18n.get("numberCodeI18nName") or str(it.get("numberCode")),
-                    sub_type_name=i18n.get("subNumberCodeI18nName"),
-                    status_name=i18n.get("statusI18nName") or str(it.get("status")),
-                    command_name=i18n.get("handleCommandI18nName"), create_date=it.get("createDate"))
-                if not status_name or p.status_name == status_name:
-                    out.append(p)
-            if page >= int(data.get("pages") or 0):
-                break
+        seen = set()
+        for group in groups:
+            body = {
+                "orderNumberType": 1, "orderNumberList": group, "numberCodeList": [],
+                "createGroupIdList": [], "dutyGroupList": [], "dutyGroupCategory": 0, "handleResultList": [],
+                "arbitrationHandlerIdList": [], "assigneeGroupList": [], "handleCommandList": [],
+                "beginTime": f"{begin} 00:00:00", "endTime": f"{end} 23:59:59", "timeType": 1, "sort": 4,
+            }
+            for page in range(1, 11):                       # 每批最多 10 页 × 50 条
+                data = self.gw.data("POST", f"/epss/web/work/all/page?pageNum={page}&pageSize=50", body)
+                for it in data.get("list") or []:
+                    if it["id"] in seen:
+                        continue
+                    seen.add(it["id"])
+                    i18n = it.get("i18nFields") or {}
+                    p = ProblemItem(
+                        id=it["id"], waybill_no=it.get("waybillNo", ""),
+                        type_name=i18n.get("numberCodeI18nName") or str(it.get("numberCode")),
+                        sub_type_name=i18n.get("subNumberCodeI18nName"),
+                        status_name=i18n.get("statusI18nName") or str(it.get("status")),
+                        command_name=i18n.get("handleCommandI18nName"), create_date=it.get("createDate"))
+                    if not status_name or p.status_name == status_name:
+                        out.append(p)
+                if page >= int(data.get("pages") or 0):
+                    break
         return out
 
     def list_close_reasons(self):

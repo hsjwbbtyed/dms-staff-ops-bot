@@ -1,6 +1,6 @@
 /* 功能模块：退回站点管理 · 下达指令（目前只有「重派」）。依赖 core.js。 */
 (function () {
-let st = {rows: [], selected: new Set(), waybills: "", commands: []};
+let st = {rows: [], selected: new Set(), waybills: "", days: 30, commands: []};
 
 async function render(root) {
   try { st.commands = await api("/redelivery/commands"); } catch (e) { return toast(e.message, true); }
@@ -8,8 +8,10 @@ async function render(root) {
     <div class="card">
       <div class="filters">
         <label class="f" style="grid-column:1/-1">运单号（多个用逗号、空格或换行分隔，最多 200 个）
-          <textarea id="rWb" rows="3" placeholder="GFUS0108...">${esc(st.waybills)}</textarea></label>
+          <textarea id="rWb" rows="4" placeholder="GFUS0108...">${esc(st.waybills)}</textarea></label>
+        <label class="f">时间范围<select id="rDays">${[[7, "最近 7 天"], [30, "最近 30 天"], [90, "最近 90 天"], [180, "最近 180 天"], [365, "最近 1 年"]].map(([d, n]) => `<option value="${d}" ${st.days === d ? "selected" : ""}>${n}</option>`).join("")}</select></label>
       </div>
+      <div id="rMiss"></div>
       <div class="toolbar">
         <button class="btn primary" id="rSearch">查询</button><button class="btn" id="rReset">清空</button>
         <span style="flex:1"></span>
@@ -20,7 +22,7 @@ async function render(root) {
       <thead><tr><th><input type="checkbox" id="rAll"></th><th>运单号</th><th>状态</th><th>问题类型</th><th>当前指令</th>
         <th>指令人 / 时间</th><th>站点</th><th>转运中心</th><th>库位</th><th>联系收件人</th><th>收件人反馈</th><th>退回时间</th></tr></thead>
       <tbody id="rBody"></tbody></table><div id="rEmpty" class="empty">输入运单号后查询</div></div>`;
-  $("#rSearch").onclick = () => { st.waybills = $("#rWb").value; load(); };
+  $("#rSearch").onclick = () => { st.waybills = $("#rWb").value; st.days = Number($("#rDays").value); load(); };
   $("#rReset").onclick = () => { st = {...st, rows: [], selected: new Set(), waybills: ""}; render(root); };
   $("#rOrder").onclick = openOrder;
   $("#rAll").onchange = e => { st.selected = e.target.checked ? new Set(st.rows.map(r => r.id)) : new Set(); draw(); };
@@ -29,7 +31,9 @@ async function render(root) {
 
 async function load() {
   try {
-    st.rows = await api("/redelivery/stock?waybills=" + encodeURIComponent(st.waybills));
+    st.rows = await api("/redelivery/stock?days=" + st.days + "&waybills=" + encodeURIComponent(st.waybills));
+    $("#rMiss").innerHTML = missingNotice(parseWaybills(st.waybills), st.rows.map(r => r.waybill_no),
+      "这页查的是<b>库内的退回件</b>（退回站点管理）：不在库里、或超出时间范围的单号查不到。要查「问题件」请到左边的<b>问题件工作台</b>。");
     st.selected = new Set([...st.selected].filter(i => st.rows.some(r => r.id === i)));
     draw();
     if (!st.rows.length) $("#rEmpty").textContent = "没有查到库内件（默认查近 30 天）";

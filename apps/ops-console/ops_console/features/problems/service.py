@@ -9,8 +9,8 @@ class ProblemService:
     def __init__(self, backend):
         self.backend = backend
 
-    def list_problems(self, waybill_nos=None, status_name=None):
-        return self.backend.list_problems(waybill_nos, status_name)
+    def list_problems(self, waybill_nos=None, status_name=None, days=30):
+        return self.backend.list_problems(waybill_nos, status_name, max(1, min(int(days), 365)))
 
     def reasons(self):
         return self.backend.list_close_reasons()
