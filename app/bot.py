@@ -69,7 +69,7 @@ _CUR_WHO: contextvars.ContextVar[tuple] = contextvars.ContextVar("cur_who", defa
 _KEY = {BULK_RESIGN: "status", STATUS: "status", RESET: "reset", GRANT: "grant", FLEET: "fleet", FLEET_BATCH: "fleet", FLEET_REMOVE: "fleet", FLEET_MULTI: "fleet", FLEET_SWAP: "fleet", DRIVER_FIRST: "fleet", MULTI: "fleet", QUERY: "query", QUERY_ORG: "query", QUERY_SITE: "query", UNDO: "fleet",
         CHANGE_PHONE: "change_phone", CHANGE_PHONE_CONFIRM: "change_phone", CREATE: "create", CREATE_EXT: "create", CREATE_EMP: "create"}
 # a command word with nothing after it ("转车队", "离职", "查") opens the same form card as its menu button
-_BARE_FORM = {(BULK_RESIGN, False): "bulk_resign", (CREATE_EMP, False): "create_emp", (QUERY, False): "query", (FLEET, False): "fleet", (FLEET_REMOVE, False): "fleet", (FLEET_SWAP, False): "fleet_swap",
+_BARE_FORM = {(CREATE_EMP, False): "create_emp", (QUERY, False): "query", (FLEET, False): "fleet", (FLEET_REMOVE, False): "fleet", (FLEET_SWAP, False): "fleet_swap",
               (STATUS, False): "status", (RESET, False): "reset", (CHANGE_PHONE, False): "change_phone",
               (GRANT, False): "grant", (GRANT, True): "grant_rm", (CREATE, False): "create"}
 _ACT_KEY = {"change_phone": "change_phone", "staff_pick": "fleet", "grant_pick": "grant", "grant_multi": "grant", "grant_rm": "grant", "undo": "fleet", "reset": "reset", "grant": "grant", "fleet": "fleet", "fleet_batch": "fleet", "internal_post": "fleet", "status_batch": "status", "fleet_rm": "fleet", "fleet_multi": "fleet", "fleet_swap": "fleet", "swap_batch": "fleet", "driver_first": "fleet", "multi": "fleet", "multi_batch": "fleet",
@@ -252,7 +252,7 @@ class StaffOpsBot:
         c = self.cfg
         on = {k for k, f in (("query", c.query), ("query_site", c.query), ("fleet", c.fleet), ("fleet_swap", c.fleet), ("driver_first", c.fleet), ("undo", c.fleet), ("grant", c.grant), ("grant_rm", c.grant), ("reset", c.reset),
                              ("status", c.status), ("change_phone", c.change_phone), ("create", c.create), ("create_ext", c.create), ("create_emp", c.create), ("create_hub", c.create),
-                             ("bulk_resign", c.status)) if f.enabled}
+                             ) if f.enabled}
         if open_id and not self._sender_allowed(open_id):          # everyone else sees only what is open to them
             opened = set(c.open_features) - NEVER_OPEN
             if "query" in opened:
@@ -262,8 +262,6 @@ class StaffOpsBot:
             on &= (opened - IT_ONLY) | (IT_ONLY if self._it_member(open_id) else set())
             if self._reset_person(open_id):
                 on |= {"reset"} & {k for k, f in (("reset", c.reset),) if f.enabled}
-        if open_id and not self._create_admin(open_id):            # 批量离职: many people at once, the owner / IT group / admins only
-            on.discard("bulk_resign")
         if open_id:                                                # 创建账号 / 创建外部员工: the owner and the IT group only
             on -= self.CREATE_KEYS
             if self._create_admin(open_id):
@@ -440,6 +438,17 @@ class StaffOpsBot:
                 vals[name] = " ".join(raw.split())
         if not self.limiter.allow(clicker):
             return toast("error", "操作过于频繁，请稍后再试。")
+        if key == "status":                       # one form: a number = one person; no number + the three bulk fields = a batch (admins)
+            if not vals.get("phone"):
+                if not (vals.get("kind") and vals.get("org") and vals.get("prefix")):
+                    return toast("error", "请填手机号或工号（处理一个人）；批量就把员工类型、所属组织、姓名开头三项都填上。")
+                if vals["op"] != "离职":
+                    return toast("error", "批量只支持离职；复职请填手机号或工号，一个一个来。")
+                if not self._create_admin(clicker):
+                    return toast("error", "批量离职只有管理员可以用。")
+                tpl = "批量离职 类型={kind} 组织={org} 姓名开头={prefix}"
+            else:
+                tpl = "{op} {phone}"
         text = " ".join(tpl.format(**vals).split()) if key != "query" else tpl.format(**vals)
         ctx = Ctx(clicker, chat_id, card_msg, private=bool(value.get("private")))
         if key == "query":                      # words without a number (BPT-KRV) are 车队名称: "does this fleet exist?"
@@ -826,7 +835,7 @@ class StaffOpsBot:
         return {"query": self.cfg.query, "query_site": self.cfg.query, "fleet": self.cfg.fleet, "fleet_swap": self.cfg.fleet, "driver_first": self.cfg.fleet, "undo": self.cfg.fleet,
                 "grant": self.cfg.grant, "grant_rm": self.cfg.grant, "reset": self.cfg.reset, "status": self.cfg.status,
                 "change_phone": self.cfg.change_phone, "create": self.cfg.create, "create_ext": self.cfg.create, "create_emp": self.cfg.create, "create_hub": self.cfg.create,
-                "bulk_resign": self.cfg.status}[key]
+                }[key]
 
     def _safe_reply(self, message_id: str, text: str) -> None:
         try:
@@ -1141,8 +1150,6 @@ class StaffOpsBot:
                                                        "如：改手机号 <旧号> <新号>。")
             key = _BARE_FORM.get((r.feature, bool(r.remove))) or _BARE_FORM.get((r.feature, False))
             bare = re.sub(r"@_user_\d+|\s", "", text)
-            if key == "bulk_resign" and not self._create_admin(ctx.requester):
-                return self.lark.reply(ctx.message_id, ADMIN_ONLY)
             if key and (self._grant_room(ctx.private, ctx.requester) or not key.startswith("grant")) and len(bare) <= 12 and not re.search(r"[\d*]", bare) and not (
                     r.phone or r.job or r.name or r.phones or r.words or r.email or r.targets or r.rest or r.site):
                 self.lark.react(ctx.message_id, self.cfg.ack_emoji)               # just the command word, nothing else: open its form card
@@ -1191,7 +1198,7 @@ class StaffOpsBot:
                     return self.lark.reply(ctx.message_id, ADMIN_ONLY)
                 if not (r.site and r.rest and r.words):                      # a filter is missing: the form, not an error line
                     self.lark.react(ctx.message_id, self.cfg.ack_emoji)
-                    return self._send_form(ctx.chat_id, ctx.message_id, ctx.requester, "bulk_resign", ctx.private)
+                    return self._send_form(ctx.chat_id, ctx.message_id, ctx.requester, "status", ctx.private)
                 self._submit(self._slow_pool, self._prepare_bulk_resign, ctx, r)        # reads every worker's detail: not on the 3-second path
                 return
             if r.feature == CREATE_EMP:

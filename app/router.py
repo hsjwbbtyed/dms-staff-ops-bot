@@ -254,7 +254,7 @@ MENU_ITEMS = {
     "query": ("查询某人 / 车队 · Look up a person or fleet", "查 <手机号或6位工号>\n查 <姓名>（如 查 John Smith / 查 李小红）\n这个号码是谁 <手机号>\n谁 <手机号或工号>（也可以写在号码后面）\n查车队 <车队名>"),
     "query_site": ("查某站点下的所有车队 · Fleets of a site", "查站点车队 <站点名>（如 查站点车队 DFW01）\n<站点名> 下的车队 / DFW01 有哪些车队 / list fleets under DFW01\n只读，列出这个站点下面所有的车队"),
     "fleet": ("添加 / 移除岗位 · Add / remove a post", "添加 <手机号> <组织或车队> <岗位>\n移除 <手机号> <组织或车队> <岗位>\n顺序不限，一条里可以同时加和移除"),
-    "driver_first": ("Driver 岗位置顶 · Move the Driver post to the top", "driver置顶 <手机号或员工ID> <组织>\n把他在这个组织下的 Driver 岗位排到第一个，其他岗位原样排在后面；有快照，可以「撤回」"),
+    "driver_first": ("Driver 岗位置顶 · Move the Driver post to the top", "driver置顶 <手机号或员工ID> [组织]\n把他在这个组织下的 Driver 岗位排到第一个（他只有一个组织时可以不写组织），其他岗位原样排在后面；有快照，可以「撤回」"),
     "fleet_swap": ("换车队（岗位不变）· Change fleet (post stays)", "换车队 <手机号> <新车队>\n原车队自动识别；他挂着多个车队时把要换掉的也写上"),
     "grant": ("菜单权限：加 / 减（仅私聊、仅管理员）· Menu assign: add / remove (DM only, admins only)", "加权限 7725550001 路区集包\n加权限 7725550001 7725550002 站点签入（多人同一个菜单）\n只写菜单名就行：不用写站点、不用写菜单系统（站点PDA 等），机器人翻遍所有菜单系统的整棵树去找；找到多个只列出来让你选，不会乱授予"),
     "create_hub": ("创建账号 · Create account", "创建账号 → 选类别：临时工 / 内部员工（正式）/ 外部员工（司机）\n也可以直接发：新增临时工、创建内部员工、创建外部员工（只发这几个词会弹对应的表单）"),
@@ -262,8 +262,7 @@ MENU_ITEMS = {
     "create_emp": ("创建内部员工（正式员工）· Create internal employee", "创建内部员工 <工号> <手机号> <组织/车队> <岗位> <部门>\n姓名和邮箱从公司人事系统按工号带出（如 GU700043）；创建后不能撤回"),
     "create_ext": ("创建外部员工（司机）· Create external staff (driver)", "创建外部员工\n机器人发一张卡片：填姓名、手机号、邮箱、车队，再点选岗位；初始密码发到该邮箱；创建后不能撤回"),
     "reset": ("重置密码 · Reset password", "重置 <手机号> <邮箱>\n内部员工：重置 内部 <手机号>"),
-    "bulk_resign": ("批量离职（按条件，管理员）· Bulk resign by filters (admins)", "批量离职 类型=临时工 组织=EWR Sorting Management 姓名开头=EWR\n三个条件：员工类型、所属组织、姓名开头；机器人自己查出名单，先弹确认卡，不用输手机号\n只处理内部员工里在职的人；所属组织还有别的组织的人不处理"),
-    "status": ("离职 / 复职 · Resign / reactivate", "离职 <手机号>\n复职 <手机号>"),
+    "status": ("离职 / 复职 · Resign / reactivate", "离职 <手机号或工号>\n复职 <手机号或工号>\n批量离职（管理员）：批量离职 类型=临时工 组织=EWR Sorting Management 姓名开头=EWR（表单里不填手机号、填下面三项就是批量）"),
     "change_phone": ("改司机手机号 · Change a driver's phone", "改手机号 <旧号> <新号>\n之后回复：验证码 <码>"),
     "recall_msg": ("撤回机器人发的消息 · Delete the bot's messages", "撤回消息\n撤回消息 3\n引用某条机器人消息，再发：撤回消息\n（只删消息，不会撤销已改的 DMS 数据；要撤销修改用「撤回 手机号」）"),
     "undo": ("撤回上一步修改 · Undo the last change", "撤回 [<手机号>]\n可连续撤回"),
@@ -275,11 +274,6 @@ MENU_FORMS = {
     "query": ("查询某人 · Look up a person", [("id", "手机号、员工号、姓名或车队名称 · Phone, employee ID, name or fleet name",
               "如 7725550001 / 700001 / John Smith / 李小红 / BPT-KRV；号码可多个，用空格隔开，最多 10 个 · e.g. 7725550001 / 700001 / John Smith / BPT-KRV; several numbers separated by spaces, max 10")], "查 {id}"),
     "query_site": ("查某站点下的所有车队 · Fleets of a site", [("site", "站点名称 · Site name", "如 DFW01 · e.g. DFW01")], "查站点车队 {site}"),
-    "bulk_resign": ("批量离职（按条件）· Bulk resign by filters", [
-        ("kind", "员工类型 · Employee type", (("临时工 Temp worker", "临时工"), ("正式员工 Regular employee", "正式员工"))),
-        ("org", "所属组织 · Organisation", "如 EWR Sorting Management · e.g. EWR Sorting Management（人的所属组织只有这一个才处理）"),
-        ("prefix", "姓名开头 · Name starts with", "如 EWR · e.g. EWR（至少 2 个字符，不分大小写）")],
-        "批量离职 类型={kind} 组织={org} 姓名开头={prefix}"),
     "create_emp": ("创建内部员工 · Create internal employee", [("job", "工号 · Employee number", "如 GU700043 · e.g. GU700043"),
                    ("phone", "手机号 · Phone", "如 7725550001 · e.g. 7725550001"),
                    ("org", "组织 / 车队 · Organisation / fleet", "如 DFW01 · e.g. DFW01"),
@@ -291,7 +285,7 @@ MENU_FORMS = {
                               ("org", "组织或车队 · Organisation or fleet", "如 LDJ-M88 · e.g. LDJ-M88"),
                               ("post", "岗位 · Post", "如 Driver · e.g. Driver")], "{op} {scope} {phone} {org} {post}"),
     "driver_first": ("Driver 岗位置顶 · Driver post first", [("phone", "手机号或员工ID · Phone or employee ID", "外部员工（司机）· the external employee"),
-                     ("org", "组织或车队 · Organisation or fleet", "如 LDJ-M88 · e.g. LDJ-M88")], "driver置顶 {phone} {org}"),
+                     ("org", "组织或车队（他只有一个组织可不填）· Organisation or fleet (optional if he has just one)", "如 LDJ-M88 · e.g. LDJ-M88")], "driver置顶 {phone} {org}"),
     "fleet_swap": ("换车队（岗位不变）· Change fleet (post stays)", [("phone", "手机号或员工ID · Phone or employee ID", "外部员工的手机号或员工ID · the external employee's phone or employee ID"),
                    ("new", "新车队 · New fleet", "只写新车队，原车队自动识别 · only the new fleet; the old one is detected")],
                    "换车队 {phone} {new}"),
@@ -302,8 +296,13 @@ MENU_FORMS = {
                              ("dept", "部门 · Department", "如 NE Team · e.g. NE Team"),
                              ("phones", "手机号（一个号一个账号，最多 5 个）· Phones (one account each, max 5)", "多个用空格或逗号隔开 · separate with spaces or commas"),
                              ("email", "接收初始密码的邮箱 · Email that receives the initial password", "gmail / outlook 等 · gmail / outlook etc.")], "创建 {org} {post} {dept} {phones} {email}"),
+    # ONE form: a phone number / employee number = that one person; no number but the three filters = everybody that matches (admins only)
     "status": ("离职 / 复职 · Resign / reactivate", [("op", "要做什么 · Action", (("离职 Resign", "离职"), ("复职 Reactivate", "复职"))),
-                                           ("phone", "手机号 · Phone", "员工手机号 · the employee's phone number")], "{op} {phone}"),
+                                           ("phone", "手机号或工号（给了就只处理这一个人）· Phone or employee number (one person)", "单个人：员工手机号或工号 · one person: phone or employee number"),
+                                           ("kind", "批量（不填手机号时用，管理员）：员工类型 · Bulk (no phone, admins): type",
+                                            (("不批量 · not a bulk", ""), ("临时工 Temp worker", "临时工"), ("正式员工 Regular employee", "正式员工"))),
+                                           ("org", "批量：所属组织或部门 · Bulk: organisation or department", "如 EWR Sorting Management · e.g. EWR Sorting Management"),
+                                           ("prefix", "批量：姓名开头 · Bulk: name starts with", "如 EWR（至少 2 个字符）· e.g. EWR (at least 2 characters)")], "{op} {phone}"),
     "reset": ("重置密码 · Reset password", [("phone", "手机号 · Phone", "员工手机号 · the employee's phone number"),
                                        ("email", "接收新密码的邮箱 · Email that receives the new password", "gmail / outlook 等外部邮箱 · an external mailbox such as gmail / outlook")],
               "重置 {phone} {email}"),
@@ -313,7 +312,7 @@ MENU_FORMS = {
     "recall_msg": ("撤回机器人发的消息 · Delete the bot's messages", [("n", "撤回几条（填数字，1 到 10）· How many to delete (1 to 10)",
                    "如 3：撤回机器人在本群最近发的 3 条消息 · e.g. 3: deletes the bot's last 3 messages in this chat")], "撤回消息 {n}"),
 }
-OPTIONAL_FIELDS = {"undo": {"phone"}, "create_emp": {"dept"}}       # create_emp: 部门 is a drop-down OR a typed box (checked in the bot)
+OPTIONAL_FIELDS = {"undo": {"phone"}, "create_emp": {"dept"}, "status": {"phone", "kind", "org", "prefix"}, "driver_first": {"org"}}       # create_emp: 部门 is a drop-down OR a typed box (checked in the bot)
 UNKNOWN = "没看懂这条指令。发「帮助」查看用法。"
 
 

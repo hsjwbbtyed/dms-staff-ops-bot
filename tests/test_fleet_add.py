@@ -1900,3 +1900,18 @@ def test_driver_first_has_a_menu_button_and_a_form_that_builds_the_command(tmp_p
     b2, lark2 = _bot(tmp_path, FakeFleetDms(), allowed=["ou_other"])
     b2._handle(CTX, "@_user_1 菜单")
     assert lark2.sent == [] or not any("Driver 岗位置顶" in str(c) for _t, c in lark2.sent)                 # not for people outside the bot-wide list
+
+
+def test_driver_first_without_an_organisation_uses_his_only_one_and_asks_when_he_has_several(tmp_path):
+    one = FakeFleetDms(groups=[{"groupId": 2, "postList": [112, 115]}])
+    b, lark = _bot(tmp_path, one)
+    b._handle(CTX, "@_user_1 driver置顶 7725550001")                                        # no organisation written
+    (msg_type, card), = lark.sent
+    body = card["elements"][0]["text"]["content"]
+    assert msg_type == "interactive" and "TEST-DSP" in body and "**修改后：Driver → DSP Manager**" in body and one.updates == []
+    assert card["elements"][1]["actions"][0]["value"]["gid"] == 2
+    b2, lark2 = _bot(tmp_path, FakeFleetDms(groups=[{"groupId": 2, "postList": [112, 115]}, {"groupId": 118, "postList": [259]}]))
+    b2._handle(CTX, "@_user_1 driver置顶 7725550001")                                       # two organisations: which one?
+    assert lark2.sent == [] and "在 2 个组织里" in lark2.replies[-1] and "TEST-DSP" in lark2.replies[-1] and "driver置顶 7725550001 <组织>" in lark2.replies[-1]
+    from app.router import MENU_FORMS, OPTIONAL_FIELDS
+    assert "org" in OPTIONAL_FIELDS["driver_first"] and MENU_FORMS["driver_first"][2] == "driver置顶 {phone} {org}"

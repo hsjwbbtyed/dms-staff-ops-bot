@@ -166,33 +166,37 @@ def test_the_type_filter_is_real_regular_employees_are_selected_only_when_asked_
     assert out.kind == DONE and fake.status["E7"] == "0"                                    # the 正式员工 E7 was never touched
 
 
-def test_menu_button_and_form_need_no_phone_and_only_admins_see_them(tmp_path):
-    import time
-    from app.router import MENU_FORMS
-    title, fields, tpl = MENU_FORMS["bulk_resign"]
-    assert [f[0] for f in fields] == ["kind", "org", "prefix"] and "手机" not in str(fields) and tpl.startswith("批量离职 类型={kind}")
+def test_one_resign_form_serves_a_single_person_and_a_batch(tmp_path):
+    from app.router import MENU_FORMS, MENU_ITEMS
+    assert "bulk_resign" not in MENU_ITEMS and "bulk_resign" not in MENU_FORMS                 # no separate button any more
+    title, fields, tpl = MENU_FORMS["status"]
+    assert [f[0] for f in fields] == ["op", "phone", "kind", "org", "prefix"]
     fake = FakeDms()
     b, lark = _bot(tmp_path, fake, allowed=["ou_1", "ou_2"])
+    seen = []
+    b._pool.submit = lambda fn, ctx, text: seen.append(text)
     b._handle(CTX, "@_user_1 菜单")
-    assert "批量离职" in str(lark.sent[-1][1])
-    b._handle(Ctx("ou_2", "oc_1", "om_2"), "@_user_1 菜单")                                  # in the bot list, not an admin
-    assert "批量离职" not in str(lark.sent[-1][1])
-    n = len(lark.sent)
-    b._handle(Ctx("ou_1", "oc_1", "om_3"), "@_user_1 批量离职")                               # bare words: the form, not an error
-    assert len(lark.sent) == n + 1 and "kind" in str(lark.sent[-1][1]) and "org" in str(lark.sent[-1][1])
-    b._handle(Ctx("ou_1", "oc_1", "om_4"), "@_user_1 批量离职 组织=EWR Sorting Management")      # a filter missing: also the form
-    assert len(lark.sent) == n + 2
-    b._handle(Ctx("ou_2", "oc_1", "om_5"), "@_user_1 批量离职")
-    assert lark.replies[-1] == "这个功能需要管理员权限。"
+    labels = [e["actions"][0]["text"]["content"] for e in lark.sent[-1][1]["elements"] if e["tag"] == "action"]
+    assert any("离职" in x for x in labels) and not any("批量离职" in x for x in labels)
+    b._send_form("oc_1", "om_f", "ou_1", "status", True)
+    submit = lark.sent[-1][1]["elements"][0]["elements"][-1]["value"]
 
-
-def test_the_name_is_looked_up_as_an_organisation_first_then_as_a_department(tmp_path):
-    s = svc(tmp_path, FakeDms())
-    assert s._find_scope("ewr sorting management") == ("dept", 77, ORG)                  # not an organisation in this DMS: a department
-    assert s._find_scope("DFW01") == ("group", 51, "DFW01")                              # a real organisation wins
-    assert s._find_scope("Nowhere") is None
-    s.dms.departments = lambda: [(1, "Twin", "x"), (2, "Twin", "y")]
-    assert s._find_scope("twin") == ("many", 2, "twin")                                  # two departments with one name: never guessed
+    def go(form, who="ou_1"):
+        ev = _click(submit, who=who)
+        ev.event.action.form_value = form
+        return b.on_card(ev).toast.content
+    assert "已提交" in go({"op": "离职", "phone": "7725550001", "kind": "", "org": "", "prefix": ""}) and seen[-1] == "离职 7725550001"      # a number: one person
+    assert "已提交" in go({"op": "离职", "phone": "7725550001", "kind": "临时工", "org": "A", "prefix": "EWR"}) and seen[-1] == "离职 7725550001"   # the number wins
+    assert "已提交" in go({"op": "离职", "phone": "", "kind": "临时工", "org": "EWR Sorting Management", "prefix": "EWR"})
+    assert seen[-1] == "批量离职 类型=临时工 组织=EWR Sorting Management 姓名开头=EWR"                     # no number + the three filters: a batch
+    assert "请填手机号" in go({"op": "离职", "phone": "", "kind": "临时工", "org": "", "prefix": ""})             # neither: asked for
+    assert "只支持离职" in go({"op": "复职", "phone": "", "kind": "临时工", "org": "A", "prefix": "EWR"})
+    b._send_form("oc_1", "om_g", "ou_2", "status", True)                                                  # a person who is in the bot list but not an admin
+    ev = _click(lark.sent[-1][1]["elements"][0]["elements"][-1]["value"], who="ou_2")
+    ev.event.action.form_value = {"op": "离职", "phone": "", "kind": "临时工", "org": "A", "prefix": "EWR"}
+    assert "管理员" in b.on_card(ev).toast.content
+    ev.event.action.form_value = {"op": "离职", "phone": "7725550001", "kind": "", "org": "", "prefix": ""}
+    assert "已提交" in b.on_card(ev).toast.content and seen[-1] == "离职 7725550001"                       # ... but one person is fine
 
 
 def test_bulk_resign_shows_a_progress_bar_that_ends_at_100_percent(tmp_path):
