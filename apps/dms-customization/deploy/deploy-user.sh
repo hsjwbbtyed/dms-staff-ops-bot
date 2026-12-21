@@ -24,6 +24,23 @@ if [ ! -x "$VENV/bin/python" ]; then python3 -m venv "$VENV" || die "建不了�
 "$VENV/bin/pip" install -q -r apps/dms-customization/requirements-server.txt 2>&1 | tail -3
 "$VENV/bin/python" -c "import fastapi, uvicorn, httpx" || die "依赖没装好"
 
+# 机器人用「令牌插件」自动登录续期时，运营台的虚拟环境里也要有这个插件（同一份，别另装别的版本）
+if grep -qs '^DMS_TOKEN_PLUGIN_CONFIG=' "$CONF/console.env" "$BOT_ENV" && ! "$VENV/bin/python" -c "import dms_token_plugin" 2>/dev/null; then
+  WHL=$(ls -t "$HOME"/dms-yg-token-plugin-*/*.whl "$HOME"/dms-yg-token-plugin-*/dist/*.whl 2>/dev/null | head -1)
+  if [ -n "$WHL" ]; then
+    "$VENV/bin/pip" install -q "$WHL" 2>&1 | tail -3
+  else
+    PKG=$(ls -d "$HOME"/dms-staff-ops-bot/venv/lib/python*/site-packages/dms_token_plugin "$HOME"/dms-staff-ops-bot/.venv/lib/python*/site-packages/dms_token_plugin 2>/dev/null | head -1)
+    if [ -n "$PKG" ]; then
+      mkdir -p "$CONF/plugin-link"; ln -sfn "$PKG" "$CONF/plugin-link/dms_token_plugin"
+      echo "$CONF/plugin-link" > "$("$VENV/bin/python" -c 'import site;print(site.getsitepackages()[0])')/dms-plugin-link.pth"
+    fi
+  fi
+  "$VENV/bin/python" -c "import dms_token_plugin" 2>&1 | tail -2
+  "$VENV/bin/python" -c "import dms_token_plugin" 2>/dev/null || die "令牌插件装不上：把上面这几行报错发给我（里面没有密钥）"
+  echo "令牌插件已装好"
+fi
+
 step "3/5 配置（DMS 凭证从机器人的 .env 复制，不显示内容）"
 mkdir -p "$CONF"; chmod 700 "$CONF"
 if [ ! -f "$CONF/console.env" ]; then
@@ -31,6 +48,10 @@ if [ ! -f "$CONF/console.env" ]; then
   : > "$CONF/console.env"; chmod 600 "$CONF/console.env"
   grep -E '^DMS_' "$BOT_ENV" >> "$CONF/console.env" || true
   echo "ADAPTER=dms" >> "$CONF/console.env"
+  for k in DMS_TOKEN_PLUGIN_CONFIG DMS_TOKEN_PLUGIN_TARGET; do
+    v=$(grep "^$k=" "$CONF/console.env" | head -1 | cut -d= -f2- | sed -e 's/^["'"'"']//' -e 's/["'"'"']$//')
+    case "$v" in ""|/*) ;; *) sed -i "s#^$k=.*#$k=$(cd "$(dirname "$BOT_ENV")" && cd "$(dirname "$v")" 2>/dev/null && pwd)/$(basename "$v")#" "$CONF/console.env";; esac
+  done
 fi
 chmod 600 "$CONF/console.env"
 if ! grep -q '^CONSOLE_ACCESS_KEY=' "$CONF/console.env"; then echo "CONSOLE_ACCESS_KEY=$(python3 -c 'import secrets;print(secrets.token_urlsafe(18))')" >> "$CONF/console.env"; fi
