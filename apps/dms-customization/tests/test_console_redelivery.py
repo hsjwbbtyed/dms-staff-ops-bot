@@ -96,3 +96,30 @@ def test_dms_without_credentials_never_calls():
     with pytest.raises(DmsAuthError):
         DmsStock(DmsGateway(c, has_auth=False)).give_order(["1"], 2, "it")
     assert calls == []
+
+
+def test_cancel_order_mock_clears_the_command_and_audits(client):
+    rows = client.get("/api/redelivery/stock", params={"waybills": f"{WB},{WB_DONE}"}).json()
+    ids = {r["waybill_no"]: r["id"] for r in rows}
+    res = client.post("/api/redelivery/cancel", headers={"X-Operator": "it-1"}, json={"ids": [ids[WB], ids[WB_DONE]]}).json()
+    assert res == {ids[WB]: "失败：没有可撤回的指令", ids[WB_DONE]: "成功"}
+    after = client.get("/api/redelivery/stock", params={"waybills": WB_DONE}).json()[0]
+    assert after["command"] is None and after["command_name"] is None
+    last = client.get("/api/audit").json()[0]
+    assert last["action"] == "cancel_order" and last["operator"] == "it-1"
+
+
+def test_cancel_order_validation(client):
+    assert client.post("/api/redelivery/cancel", json={"ids": []}).status_code == 400
+    assert client.post("/api/redelivery/cancel", json={"ids": [str(i) for i in range(201)]}).status_code == 400
+
+
+def test_cancel_order_request_shape_matches_the_HAR():
+    seen = []
+
+    def handler(req):
+        seen.append((req.method, req.url.path, json.loads(req.content)))
+        return httpx.Response(200, json={"code": 200, "msg": "success", "data": None, "srcMsg": None})
+
+    assert _dms(handler).cancel_order(["18798884"], "it") == {"18798884": "成功"}
+    assert seen == [("POST", "/prod-api/ops/centerStore/cancelAnOrder", {"idList": ["18798884"]})]

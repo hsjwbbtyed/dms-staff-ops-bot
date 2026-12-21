@@ -25,3 +25,7 @@ class StockItem(BaseModel):
 class OrderIn(BaseModel):
     ids: List[str]
     command: int
+
+
+class CancelIn(BaseModel):
+    ids: List[str]
