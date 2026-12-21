@@ -170,7 +170,7 @@ def test_one_resign_form_serves_a_single_person_and_a_batch(tmp_path):
     from app.router import MENU_FORMS, MENU_ITEMS
     assert "bulk_resign" not in MENU_ITEMS and "bulk_resign" not in MENU_FORMS                 # no separate button any more
     title, fields, tpl = MENU_FORMS["status"]
-    assert [f[0] for f in fields] == ["op", "phone", "kind", "org", "prefix"]
+    assert [f[0] for f in fields] == ["op", "phone"]                                             # ONE input box (+ the action drop-down)
     fake = FakeDms()
     b, lark = _bot(tmp_path, fake, allowed=["ou_1", "ou_2"])
     seen = []
@@ -185,17 +185,20 @@ def test_one_resign_form_serves_a_single_person_and_a_batch(tmp_path):
         ev = _click(submit, who=who)
         ev.event.action.form_value = form
         return b.on_card(ev).toast.content
-    assert "已提交" in go({"op": "离职", "phone": "7725550001", "kind": "", "org": "", "prefix": ""}) and seen[-1] == "离职 7725550001"      # a number: one person
-    assert "已提交" in go({"op": "离职", "phone": "7725550001", "kind": "临时工", "org": "A", "prefix": "EWR"}) and seen[-1] == "离职 7725550001"   # the number wins
-    assert "已提交" in go({"op": "离职", "phone": "", "kind": "临时工", "org": "EWR Sorting Management", "prefix": "EWR"})
-    assert seen[-1] == "批量离职 类型=临时工 组织=EWR Sorting Management 姓名开头=EWR"                     # no number + the three filters: a batch
-    assert "请填手机号" in go({"op": "离职", "phone": "", "kind": "临时工", "org": "", "prefix": ""})             # neither: asked for
-    assert "只支持离职" in go({"op": "复职", "phone": "", "kind": "临时工", "org": "A", "prefix": "EWR"})
+    assert "已提交" in go({"op": "离职", "phone": "7725550001"}) and seen[-1] == "离职 7725550001"                      # one number: one person
+    assert "已提交" in go({"op": "离职", "phone": "７７２５５５０００１，7725550002、GL700509\n501059；772 555 0003"})
+    assert seen[-1] == "离职 7725550001 7725550002 GL700509 501059 7725550003"                              # several, any separator, full-width too
+    from app.router import route
+    assert [t for _k, t in route("@_user_1 " + seen[-1]).targets] == ["7725550001", "7725550002", "GL700509", "501059", "7725550003"]
+    assert "已提交" in go({"op": "离职", "phone": "类型=临时工 组织=EWR Sorting Management 姓名开头=EWR"})
+    assert seen[-1] == "批量离职 类型=临时工 组织=EWR Sorting Management 姓名开头=EWR"                       # no number at all: the filters
+    assert "请填写" in go({"op": "离职", "phone": ""})                                                      # nothing: asked for
+    assert "复职请填" in go({"op": "复职", "phone": "类型=临时工 组织=A 姓名开头=EWR"})
     b._send_form("oc_1", "om_g", "ou_2", "status", True)                                                  # a person who is in the bot list but not an admin
     ev = _click(lark.sent[-1][1]["elements"][0]["elements"][-1]["value"], who="ou_2")
-    ev.event.action.form_value = {"op": "离职", "phone": "", "kind": "临时工", "org": "A", "prefix": "EWR"}
+    ev.event.action.form_value = {"op": "离职", "phone": "类型=临时工 组织=A 姓名开头=EWR"}
     assert "管理员" in b.on_card(ev).toast.content
-    ev.event.action.form_value = {"op": "离职", "phone": "7725550001", "kind": "", "org": "", "prefix": ""}
+    ev.event.action.form_value = {"op": "离职", "phone": "7725550001"}
     assert "已提交" in b.on_card(ev).toast.content and seen[-1] == "离职 7725550001"                       # ... but one person is fine
 
 

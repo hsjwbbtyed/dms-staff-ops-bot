@@ -5,6 +5,7 @@ import dataclasses
 import json
 import logging
 import re
+import unicodedata
 import threading
 import traceback
 import contextvars
@@ -428,17 +429,17 @@ class StaffOpsBot:
                 vals[name] = " ".join(raw.split())
         if not self.limiter.allow(clicker):
             return toast("error", "操作过于频繁，请稍后再试。")
-        if key == "status":                       # one form: a number = one person; no number + the three bulk fields = a batch (admins)
-            if not vals.get("phone"):
-                if not (vals.get("kind") and vals.get("org") and vals.get("prefix")):
-                    return toast("error", "请填手机号或工号（处理一个人）；批量就把员工类型、所属组织、姓名开头三项都填上。")
+        if key == "status":                       # ONE box: one number = one person, several = a batch; filters without a number = bulk resign
+            who = _squash(unicodedata.normalize("NFKC", str((form or {}).get("phone") or "")).replace("，", " ").replace("、", " ")
+                          .replace(";", " ").replace("；", " ").replace(",", " "))
+            if not any(ch.isdigit() for ch in who):             # no number at all: "类型=临时工 组织=EWR Sorting Management 姓名开头=EWR"
                 if vals["op"] != "离职":
-                    return toast("error", "批量只支持离职；复职请填手机号或工号，一个一个来。")
+                    return toast("error", "复职请填手机号或工号。")
                 if not self._create_admin(clicker):
-                    return toast("error", "批量离职只有管理员可以用。")
-                tpl = "批量离职 类型={kind} 组织={org} 姓名开头={prefix}"
+                    return toast("error", "按条件批量离职只有管理员可以用。")
+                tpl = "批量离职 " + " ".join(who.split())
             else:
-                tpl = "{op} {phone}"
+                tpl = "{op} " + " ".join(who.split()).replace("{", "").replace("}", "")
         text = " ".join(tpl.format(**vals).split()) if key != "query" else tpl.format(**vals)
         ctx = Ctx(clicker, chat_id, card_msg, private=bool(value.get("private")))
         if key == "query":                      # words without a number (BPT-KRV) are 车队名称: "does this fleet exist?"
