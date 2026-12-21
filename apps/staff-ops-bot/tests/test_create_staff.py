@@ -16,7 +16,8 @@ from tests.helpers import FakeLark, sent_text
 
 CTX = Ctx("ou_1", "oc_1", "om_1")
 GROUPS = [{"groupId": 1390, "groupName": "TAL-AMG", "type": 2}, {"groupId": 2444, "groupName": "TAL-BPN", "type": 2}]
-POSTS = {1390: [(168, "DSP Sorter", "000210"), (266, "Driver Sorter", "000315")], 2444: [(168, "DSP Sorter", "000210")]}
+POSTS = {1390: [(168, "DSP Sorter", "000210"), (266, "Driver Sorter", "000315"), (400, "PDA仅签到、签退功能", "000400"),
+                (401, "Station Sorter 站点分拣专员", "000401")], 2444: [(168, "DSP Sorter", "000210")]}
 DEPTS = {"data": [{"deptId": 83, "deptName": "Ops", "children": [{"deptId": 86, "deptName": "NE Team", "children": []}]}]}
 EMAIL = "someone@gmail.com"
 
@@ -221,3 +222,43 @@ def test_create_is_only_for_the_owner_and_the_it_group_not_everyone_in_the_bot_w
         b._handle(Ctx(who, "oc_any", "om_c" + who), cmd)
         assert bool(lark.sent) == ok and (ok or lark.replies == ["这个功能需要管理员权限。"]), (who, lark.replies)
     assert fake.created == []
+
+
+def test_the_new_form_takes_name_country_optional_mailbox_and_several_posts(tmp_path):
+    fake = FakeCreateDms()
+    s, _ = svc(tmp_path, fake)
+    out, plan = s.prepare_form("John  Smith", "7725550001", "", "CA", "NE Team", "tal-amg", "DSP Sorter, Driver Sorter", CTX)
+    assert out.kind == CONFIRM and (plan.name, plan.country, plan.email) == ("John Smith", "CA", "")
+    assert [plan.post_id] + [i for i, _n in plan.more_posts] == [168, 266] and plan.dept_id == 86
+    done = s.execute(plan.group.group_id, plan.post_id, plan.dept_id, list(plan.phones), "", False, CTX, name=plan.name,
+                     country=plan.country, more_post_ids=tuple(i for i, _n in plan.more_posts))
+    assert done.kind == DONE and "没填邮箱" in done.text and fake.sent == []             # no mailbox: no password mail
+    body, = fake.created
+    assert body["userName"] == "John Smith" and body["country"] == "CA" and "email" not in body
+    assert body["baseUserGroupsDTOList"] == [{"groupId": 1390, "postList": [168, 266]}]
+    out, plan = s.prepare_form("A B", "7725550003", EMAIL, "XX", "NE Team", "TAL-AMG", "DSP Sorter", CTX)
+    assert plan.country == "US"                                                          # an unknown country falls back
+    s.execute(plan.group.group_id, plan.post_id, plan.dept_id, ["7725550003"], EMAIL, False, CTX, name="A B")
+    assert fake.created[-1]["email"] == EMAIL and fake.sent and fake.sent[-1]["email"] == EMAIL
+
+
+def test_the_form_refuses_a_bad_name_phone_dept_org_or_an_existing_phone(tmp_path):
+    s, _ = svc(tmp_path, FakeCreateDms(existing=["7725550009"]))
+    assert s.prepare_form("", "7725550001", "", "US", "NE Team", "TAL-AMG", "DSP Sorter", CTX)[0].kind == INVALID
+    assert s.prepare_form("A<b>", "7725550001", "", "US", "NE Team", "TAL-AMG", "DSP Sorter", CTX)[0].kind == INVALID
+    assert s.prepare_form("A B", "abc", "", "US", "NE Team", "TAL-AMG", "DSP Sorter", CTX)[0].kind == INVALID
+    assert s.prepare_form("A B", "7725550001", "x@evil.com", "US", "NE Team", "TAL-AMG", "DSP Sorter", CTX)[0].kind == INVALID
+    assert s.prepare_form("A B", "7725550001", "", "US", "Nowhere", "TAL-AMG", "DSP Sorter", CTX)[1] is None
+    assert s.prepare_form("A B", "7725550001", "", "US", "NE Team", "NO-SUCH", "DSP Sorter", CTX)[1] is None
+    assert s.prepare_form("A B", "7725550001", "", "US", "NE Team", "TAL-AMG", "nonexistent post", CTX)[1] is None
+    out, plan = s.prepare_form("A B", "7725550009", "", "US", "NE Team", "TAL-AMG", "DSP Sorter", CTX)
+    assert plan is None and "已有账号" in out.text
+
+
+def test_posts_are_found_by_words_scattered_in_the_name(tmp_path):
+    s, _ = svc(tmp_path, FakeCreateDms())
+    for typed in ("签到，签退", "签到 签退", "签到、签退", "签到和签退", "签到签退", "pda 签到"):
+        out, plan = s.prepare_form("A B", "7725550001", "", "US", "NE Team", "TAL-AMG", typed, CTX)
+        assert out.kind == CONFIRM and plan.post_name == "PDA仅签到、签退功能" and not plan.more_posts, typed
+    out, plan = s.prepare_form("A B", "7725550001", "", "US", "NE Team", "TAL-AMG", "sorter", CTX)      # two posts have "sorter": asks, never picks
+    assert plan is None and "匹配到多个" in out.text

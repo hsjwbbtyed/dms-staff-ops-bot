@@ -13,6 +13,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from ..core.audit import Audit
+from ..core.textkey import norm_key
 from ..core.dms import STATUS_NAME, DmsAuthError, DmsClient, DmsError, Staff, digits, same_phone
 from ..core.outcome import DONE, ESCALATE, INVALID, NOTFOUND, TOKEN_HELP, Ctx, Outcome
 from ..core.security import mask_phone
@@ -24,6 +25,8 @@ FEATURE = "query"
 MIN_DIGITS = 6               # a query number may have any length from here (people make up longer test numbers)
 MAX_MATCHES = 3              # sections per card
 MAX_NAMES = 30               # menu names listed per system
+MENU_VIEW_SYSTEMS = ("业务系统", "站点PDA")      # the 菜单权限 view: only these two systems for now
+MAX_TREE_LINES = 90          # per system, so a card stays readable and well under Feishu's size limit
 TREE_TTL_S = 600             # menu trees are big (13 systems): keep the id->name map for a while
 
 
@@ -101,6 +104,70 @@ class QueryService:
             lines.append(f"**{system}**（{len(ms)} 项）：{shown}")
         return "\n".join(lines)
 
+    # ------------------------------------------------------------------ menu tree (the 查看菜单权限 button)
+    @staticmethod
+    def _render_tree(nodes: list[dict], have: set[int], depth: int = 0) -> list[str]:
+        """The ticked part of a menu tree as indented lines. A branch whose every leaf is ticked is one line (☑ … 全部);
+        a partly ticked one is ◪ with its ticked children below it. Untouched branches are left out."""
+        def leaves(n: dict) -> list[int]:
+            kids = n.get("children") or []
+            return [int(n["menuId"])] if not kids else [x for k in kids for x in leaves(k)]
+        lines: list[str] = []
+        for n in nodes or []:
+            ls = leaves(n)
+            on = sum(1 for x in ls if x in have)
+            name = str(n.get("menuName") or n.get("menuId"))
+            pad = "　" * depth
+            if on == 0:
+                continue
+            if not n.get("children"):
+                lines.append(f"{pad}☑ {name}")
+            elif on == len(ls):
+                lines.append(f"{pad}☑ {name}（全部 {len(ls)} 项）")
+            else:
+                lines.append(f"{pad}◪ {name}（{on}/{len(ls)}）")
+                lines += QueryService._render_tree(n.get("children") or [], have, depth + 1)
+        return lines
+
+    def menus_view(self, user_id_str: str) -> list[tuple[str, str]]:
+        """[(system label, text)] for 业务系统 and 站点PDA: what this person has ticked, as a tree. Raises DmsAuthError."""
+        try:
+            items = self.dms.user_bind_menus(user_id_str)
+        except DmsAuthError:
+            raise
+        except DmsError:
+            items = None
+        if items is None:
+            return [("菜单权限", "读取失败，请到 DMS 页面查看")]
+        have: set[int] = set()
+        for it in items:
+            try:
+                have.add(int(it.get("menuId") if isinstance(it, dict) else it))
+            except (TypeError, ValueError):
+                continue
+        out: list[tuple[str, str]] = []
+        systems = {norm_key(label): (key, label) for key, label in self.dms.menu_systems()}
+        for want in MENU_VIEW_SYSTEMS:
+            hit = systems.get(norm_key(want))
+            if not hit:
+                out.append((want, "DMS 里没找到这个系统"))
+                continue
+            lines = self._render_tree(self.dms.menu_tree(hit[0]), have)
+            if len(lines) > MAX_TREE_LINES:
+                lines = lines[:MAX_TREE_LINES] + [f"…（还有 {len(lines) - MAX_TREE_LINES} 行，请到 DMS 页面查看）"]
+            out.append((hit[1], "\n".join(lines) if lines else "无"))
+        return out
+
+    def menus_card(self, user_id_str: str, who: str) -> dict:
+        els: list[dict] = []
+        for i, (label, text) in enumerate(self.menus_view(user_id_str)):
+            if i:
+                els.append({"tag": "hr"})
+            els.append({"tag": "div", "text": {"tag": "lark_md", "content": f"**{label}**\n{text}"}})
+        els.append({"tag": "note", "elements": [{"tag": "plain_text", "content": "☑ 全选　◪ 部分勾选（括号里是已勾/总数）；只列已勾选的，没勾的不显示。"}]})
+        return {"config": {"wide_screen_mode": True},
+                "header": {"title": {"tag": "plain_text", "content": f"菜单权限 · {who}"}, "template": "blue"}, "elements": els}
+
     # ------------------------------------------------------------------ lookup
     @staticmethod
     def _mask_name(name: str) -> str:
@@ -121,7 +188,7 @@ class QueryService:
         head = "\n".join(lines)
         body = f"**站点 / 组织与岗位**\n{self._fleet._current(detail)}"
         if internal:
-            body += f"\n\n**菜单权限**\n{self._menus_text(staff.user_id_str)}"
+            body += "\n\n**菜单权限**：点下面的按钮查看（业务系统 / 站点PDA）"
         return f"{head}\n\n{body}"
 
     @staticmethod
@@ -178,6 +245,7 @@ class QueryService:
         base = self._base(ctx, phone=phone)
         sections: list[str] = []
         users: list[str] = []
+        who: list[tuple[str, str]] = []                  # (工号, user_id_str) of the internal people shown: one 查看菜单权限 button each
         try:
             for kind, staff in self._find(phone):
                 detail = self.dms.get_detail(staff.user_id_str)
@@ -186,6 +254,8 @@ class QueryService:
                 users.append(staff.user_no)
                 if len(sections) < MAX_MATCHES:
                     sections.append(self._section(kind, staff, detail, phone, full))
+                    if kind == "internal":
+                        who.append((staff.job_number or staff.user_no, staff.user_id_str))
         except DmsAuthError as e:
             self.audit.log(event="auth_error", detail=str(e), **base)
             return Outcome(ESCALATE, "DMS 登录已失效，已通知管理员，请稍后再试。", f"DMS token 失效/无权限：{e}\n{TOKEN_HELP}"), None
@@ -199,7 +269,7 @@ class QueryService:
                 return Outcome(NOTFOUND, f"工号 {job} 没查到（内部员工、外部员工里都没有）。"), None
             return Outcome(NOTFOUND, f"{phone} 不存在（外部和内部员工里都查不到），请核对手机号后重发。"), None
         self.audit.log(event="queried", target_user_no=",".join(users), detail=f"matches={len(users)}", **base)
-        return Outcome(DONE, f"{phone} 查到 {len(users)} 人"), _card(sections, len(users))
+        return Outcome(DONE, f"{phone} 查到 {len(users)} 人"), _card(sections, len(users), menus=_menu_buttons(who, ctx))
 
 
     # ------------------------------------------------------------------ DSP 归属
@@ -281,6 +351,7 @@ class QueryService:
         sections: list[str] = []
         users: list[str] = []
         maybe_more = False
+        who: list[tuple[str, str]] = []
         try:
             for staff in self.dms.search_external_by_name(name):
                 detail = self.dms.get_detail(staff.user_id_str)
@@ -299,6 +370,7 @@ class QueryService:
                 users.append(staff.user_no)
                 if len(sections) < MAX_MATCHES:
                     sections.append(self._section("internal", staff, detail, "", full))
+                    who.append((staff.job_number or staff.user_no, staff.user_id_str))
         except DmsAuthError as e:
             self.audit.log(event="auth_error", detail=str(e), **base)
             return Outcome(ESCALATE, "DMS 登录已失效，已通知管理员，请稍后再试。", f"DMS token 失效/无权限：{e}\n{TOKEN_HELP}"), None
@@ -311,7 +383,7 @@ class QueryService:
             return Outcome(NOTFOUND, f"外部、内部员工里都没有叫「{name}」的人（外部员工要写完整姓名，内部员工可以写一部分；大小写不限）。"
                                      "也可以直接用手机号或工号查。"), None
         self.audit.log(event="queried", target_user_no=",".join(users), detail=f"by name, matches={len(users)}", **base)
-        card = _card(sections, len(users))
+        card = _card(sections, len(users), menus=_menu_buttons(who, ctx))
         if maybe_more or len(users) > MAX_MATCHES:
             card["elements"].append({"tag": "note", "elements": [{"tag": "plain_text", "content":
                                      "名字比较常见，可能还有别人没显示；请写完整姓名，或直接用手机号 / 工号查。"}]})
@@ -321,12 +393,15 @@ class QueryService:
         base = self._base(ctx, phone=job)
         sections: list[str] = []
         users: list[str] = []
+        who: list[tuple[str, str]] = []
         try:
             for kind, staff in self._find_job(job):
                 detail = self.dms.get_detail(staff.user_id_str)
                 users.append(staff.user_no)
                 if len(sections) < MAX_MATCHES:
                     sections.append(self._section(kind, staff, detail, "", full))
+                    if kind == "internal":
+                        who.append((staff.job_number or staff.user_no, staff.user_id_str))
         except DmsAuthError as e:
             self.audit.log(event="auth_error", detail=str(e), **base)
             return Outcome(ESCALATE, "DMS 登录已失效，已通知管理员，请稍后再试。", f"DMS token 失效/无权限：{e}\n{TOKEN_HELP}"), None
@@ -338,14 +413,21 @@ class QueryService:
             self.audit.log(event="not_found", detail="employee number", **base)
             return Outcome(NOTFOUND, f"工号 {job} 没查到（内部员工、外部员工里都没有）。"), None
         self.audit.log(event="queried", target_user_no=",".join(users), detail=f"by employee number, matches={len(users)}", **base)
-        return Outcome(DONE, f"员工号 {job} 查到 {len(users)} 人"), _card(sections, len(users))
+        return Outcome(DONE, f"员工号 {job} 查到 {len(users)} 人"), _card(sections, len(users), menus=_menu_buttons(who, ctx))
 
 
 def _norm_name(x: str) -> str:
     return " ".join(str(x or "").split()).casefold()
 
 
-def _card(sections: list[str], total: int, title: str = "员工权限查询") -> dict:
+def _menu_buttons(who: list[tuple[str, str]], ctx: Ctx) -> list[dict]:
+    """One 查看菜单权限 button per internal person on the card. The click is checked again in the bot (asker only, access, TTL)."""
+    return [{"tag": "button", "type": "default", "text": {"tag": "plain_text", "content": f"查看菜单权限 · {job}"},
+             "value": {"act": "query_menus", "requester": ctx.requester, "uid": uid, "who": job, "ts": int(time.time())}}
+            for job, uid in who[:MAX_MATCHES]]
+
+
+def _card(sections: list[str], total: int, title: str = "员工权限查询", menus: list[dict] | None = None) -> dict:
     elements: list[dict] = []
     for i, s in enumerate(sections):
         if i:
@@ -353,6 +435,8 @@ def _card(sections: list[str], total: int, title: str = "员工权限查询") ->
         elements.append({"tag": "div", "text": {"tag": "lark_md", "content": s}})
     if total > len(sections):
         elements.append({"tag": "note", "elements": [{"tag": "plain_text", "content": f"另有 {total - len(sections)} 人未显示"}]})
+    if menus:
+        elements.append({"tag": "action", "actions": menus})
     return {"config": {"wide_screen_mode": True},
             "header": {"title": {"tag": "plain_text", "content": title}, "template": "blue"},
             "elements": elements}

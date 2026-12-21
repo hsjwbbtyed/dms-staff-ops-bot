@@ -345,6 +345,17 @@ class FleetService:
             return None, "", bad
         return group, " ".join(w for i, w in enumerate(words) if i != pos[1]), None
 
+    _POST_SPLIT = re.compile(r"[\s,，、;；/&+和及与]+")
+
+    @classmethod
+    def post_word_hits(cls, posts, text: str) -> list[tuple[int, str]]:
+        """Posts whose name contains EVERY piece of what was typed (pieces split at spaces, commas, 、 / 和; case, width and
+        punctuation ignored). Needs at least two pieces: one piece is the plain "part of a name" rule above."""
+        pieces = [k for k in (norm_key(t) for t in cls._POST_SPLIT.split(text)) if k]
+        if len(pieces) < 2:
+            return []
+        return [(pid, name) for pid, name, _c in posts if all(k in norm_key(name) for k in pieces)]
+
     def _find_post(self, group: Group, text: str) -> tuple[tuple[int, str] | None, Outcome | None]:
         if not text.strip():
             return None, Outcome(INVALID, f"没有写岗位。{USAGE}")
@@ -362,6 +373,12 @@ class FleetService:
         if len(loose) > 1:                                # several fit: one button each (a tap re-runs the command with that exact name)
             return None, FleetSuggest(INVALID, f"岗位「{text}」匹配到多个，请写得更完整一些：{'、'.join(n for _, n in loose)}",
                                       options=tuple(n for _, n in loose[:MAX_SUGGEST]), word=text, label="岗位")
+        words = self.post_word_hits(posts, text)           # "签到，签退" -> "PDA仅签到、签退功能": every typed piece is somewhere in the name
+        if len(words) == 1:
+            return words[0], None
+        if len(words) > 1:
+            return None, FleetSuggest(INVALID, f"岗位「{text}」匹配到多个，请写得更完整一些：{'、'.join(n for _, n in words)}",
+                                      options=tuple(n for _, n in words[:MAX_SUGGEST]), word=text, label="岗位")
         names = "、".join(n for _, n, _c in posts[:60]) or "（无）"
         if len(posts) > 60:
             names += f"…等共 {len(posts)} 个"

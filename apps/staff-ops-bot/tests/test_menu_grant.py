@@ -577,12 +577,14 @@ def test_a_name_that_does_not_match_sends_the_card_back_with_the_other_fields_ke
     b = StaffOpsBot(cfg, c, Audit(str(tmp_path / "d.db")), lark)
     seen = []
     b._handle = lambda ctx, text: seen.append(text)
-    b.create.prepare = lambda *a, **k: (Outcome(NOTFOUND, "没有找到组织/车队「TAL-XX」。 你是不是想写：TAL-AMG？"), None)
-    b._create_from_form("oc_1", "m", "ou_1", True, {"org": "TAL-XX", "post": "sorter", "dept": "86", "phones": "7725550001", "email": "a@gmail.com"})
+    b.create.prepare_form = lambda *a, **k: (Outcome(NOTFOUND, "没有找到组织/车队「TAL-XX」。 你是不是想写：TAL-AMG？"), None)
+    b._create_from_form("oc_1", "m", "ou_1", True, {"name": "John Smith", "phone": "7725550001", "email": "a@gmail.com", "country": "CA",
+                                                    "dept": "86", "org": "TAL-XX", "post": "sorter"})
     assert seen == []                                                          # nothing was handed on
     els = lark.sent[-1][1]["elements"][0]["elements"]
     kept = {e["name"]: e.get("default_value") or e.get("initial_option") for e in els if "name" in e and e["name"] not in ("submit", "dept_text")}
-    assert kept == {"org": "TAL-XX", "post": "sorter", "dept": "86", "phones": "7725550001", "email": "a@gmail.com"}
+    assert kept == {"name": "John Smith", "phone": "7725550001", "email": "a@gmail.com", "country": "CA",
+                    "dept": "86", "org": "TAL-XX", "post": "sorter"}
     assert "你是不是想写：TAL-AMG" in lark.sent[-1][1]["elements"][1]["elements"][0]["content"]
 
 
@@ -628,7 +630,7 @@ def test_a_typed_department_wins_over_the_dropdown_and_one_of_them_is_required(t
     got = []
     b._submit = lambda pool, fn, *a: got.append(a[-1])
     ev = lambda form: NS(event=NS(action=NS(value=val, form_value=form), operator=NS(open_id="ou_1"), context=NS(open_chat_id="oc_1", open_message_id="c")))
-    base = {"org": "TAL-AMG", "post": "sorter", "phones": "7725550001", "email": "a@gofo.com"}
+    base = {"name": "John Smith", "phone": "7725550001", "country": "US", "org": "TAL-AMG", "post": "sorter"}
     assert "部门" in b.on_card(ev({**base, "dept": "", "dept_text": ""})).toast.content            # neither: refused
     b.on_card(ev({**base, "dept": "12", "dept_text": "JFK"}))
     assert got[-1]["dept"] == "JFK"                                                                # the typed one

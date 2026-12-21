@@ -1,4 +1,5 @@
 import json
+import time
 from types import SimpleNamespace as NS
 
 import httpx
@@ -102,28 +103,51 @@ def test_external_driver_card_shows_organisations_and_posts(tmp_path):
     assert "· 车队 LDJ-M88：Driver、DSP Driver Lead" in t and "菜单权限" not in t     # drivers have no menu section
 
 
-def test_internal_staff_card_shows_menus_by_name_and_other_systems(tmp_path):
-    fake = FakeQueryDms(menus=[16790, 16789, 99999])                                # 99999: in no system's tree
-    out, card = svc(tmp_path, fake).run("7725550002", CTX)
+def test_internal_staff_card_points_to_the_menu_button_and_has_one_button_per_internal_person(tmp_path):
+    out, card = svc(tmp_path, FakeQueryDms()).run("7725550002", CTX)
     t = text_of(card)
     assert "内部员工" in t and "类型**：临时工" in t and "· 站点 LDJ01：站点路区集包" in t
-    assert "**站点PDA**（2 项）：入库、入库/站点签入" in t and "另有 1 项没有名称" in t and "按钮级权限或已停用的菜单" in t
+    assert "点下面的按钮查看（业务系统 / 站点PDA）" in t and "站点签入" not in t          # the tree is NOT dumped on the first card
+    btn, = [a for e in card["elements"] if e["tag"] == "action" for a in e["actions"]]
+    assert btn["value"]["act"] == "query_menus" and btn["value"]["uid"] == "I1" and btn["value"]["requester"] == CTX.requester
+    out, card = svc(tmp_path, FakeQueryDms()).run("7725550001", CTX)                    # a driver: no menus, no button
+    assert not any(e["tag"] == "action" for e in card["elements"])
 
 
-def test_menu_names_come_from_the_response_when_dms_sends_dicts_and_trees_are_cached(tmp_path):
-    fake = FakeQueryDms(menu_shape="dicts")
+def test_menu_view_shows_the_ticked_tree_of_the_two_systems(tmp_path):
+    # 入库 has 3 children: 集包签入(leaf), 站点签入(leaf), 到达 -> 一键卸车. ticked: 站点签入 + 一键卸车 (partial), 站点揽收 fully
+    fake = FakeQueryDms(menus=[16790, 16805, 16306])
     s = svc(tmp_path, fake)
-    s.run("7725550002", CTX)
-    first = fake.tree_calls
-    s.run("7725550002", CTX)
-    assert fake.tree_calls == first                                                  # second query reuses the id->name map
-    assert FakeQueryDms(menus=[]).menus == [] and "无" in text_of(svc(tmp_path, FakeQueryDms(menus=[])).run("7725550002", CTX)[1])
+    (l1, t1), (l2, t2) = s.menus_view("I1")
+    assert (l1, l2) == ("业务系统", "站点PDA") and t1 == "无"
+    assert "☑ 站点揽收（全部 1 项）" in t2 and "◪ 入库（2/3）" in t2 and "　☑ 站点签入" in t2
+    assert "　◪ 到达" not in t2 and "　☑ 到达（全部 1 项）" in t2 and "集包签入\n" not in t2.split("入库")[1]
+    card = s.menus_card("I1", "2002")
+    assert "菜单权限 · 2002" in card["header"]["title"]["content"]
+    assert s.menus_view("I1")[1][1] == t2                                                # stable
 
 
-def test_menu_read_failure_does_not_hide_the_rest(tmp_path):
-    out, card = svc(tmp_path, FakeQueryDms(fail_menus=True)).run("7725550002", CTX)
-    t = text_of(card)
-    assert out.kind == DONE and "读取失败，请到 DMS 页面查看" in t and "站点路区集包" in t
+def test_menu_view_read_failure_says_so(tmp_path):
+    (label, text), = svc(tmp_path, FakeQueryDms(fail_menus=True)).menus_view("I1")
+    assert "读取失败" in text
+
+
+def test_menu_button_is_requester_only_and_goes_through_access(tmp_path):
+    cfg = Config(query=FeatureCfg(True, False, ["oc_1"], []), bot_allowed_open_ids=["ou_1"])
+    lark = FakeLark()
+    b = StaffOpsBot(cfg, FakeQueryDms().client(), Audit(str(tmp_path / "m.db")), lark)
+    got = []
+    b._submit = lambda pool, fn, *a: got.append(a)
+    from types import SimpleNamespace as NS
+    val = {"act": "query_menus", "requester": "ou_1", "uid": "I1", "who": "2002", "ts": int(time.time())}
+    ev = lambda who, chat="oc_1": NS(event=NS(action=NS(value=val, form_value=None), operator=NS(open_id=who),
+                                              context=NS(open_chat_id=chat, open_message_id="c")))
+    assert "发起人" in b.on_card(ev("ou_2")).toast.content and not got                    # somebody else
+    assert b.on_card(ev("ou_1", "oc_other")).toast.type == "error" and not got            # a chat the feature is not open in
+    assert b.on_card(ev("ou_1")).toast.type == "info" and got                             # the asker
+    assert b.on_card(ev("ou_1")).toast.type == "info" and len(got) == 1                   # a second click does not send a second card
+    b._send_query_menus("oc_1", "m", "ou_1", "I1", "2002")
+    assert lark.sent[-1][1]["header"]["title"]["content"] == "菜单权限 · 2002"
 
 
 def test_fuzzy_neighbour_with_another_phone_is_not_shown(tmp_path):

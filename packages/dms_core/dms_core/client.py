@@ -623,12 +623,15 @@ class DmsClient:
             raise DmsError(None, "getUserNo returned nothing")
         return no
 
-    def add_internal_temp(self, user_no: str, phone: str, group_dtos: list[dict], dept_ids: list[int]) -> str:
-        """Create an internal 临时工 (userMold "1"); the name is the phone number, as the 新增 page does with only a phone.
-        Returns the encrypted userId (what sendUserPwd wants)."""
-        body = self._call("POST", "/bas-baseapi/pc/user-info/internalStaffInformalUserAdd", retry_limited=1, json={
-            "userNo": user_no, "userName": phone, "status": "0", "userMold": "1", "openLogin": 0, "userType": "00",
-            "country": "US", "depts": list(dept_ids), "phoneNumber": phone, "baseUserGroupsDTOList": group_dtos})
+    def add_internal_temp(self, user_no: str, phone: str, group_dtos: list[dict], dept_ids: list[int],
+                          name: str = "", email: str = "", country: str = "US") -> str:
+        """Create an internal 临时工 (userMold "1"). The page's 姓名 / 邮箱 / 国家编码 go in when given; with only a phone the name
+        is the phone number (as the 新增 page does). Returns the encrypted userId (what sendUserPwd wants)."""
+        payload = {"userNo": user_no, "userName": name or phone, "status": "0", "userMold": "1", "openLogin": 0, "userType": "00",
+                   "country": country or "US", "depts": list(dept_ids), "phoneNumber": phone, "baseUserGroupsDTOList": group_dtos}
+        if email:
+            payload["email"] = email
+        body = self._call("POST", "/bas-baseapi/pc/user-info/internalStaffInformalUserAdd", retry_limited=1, json=payload)
         uid = str((body.get("data") or {}).get("userId") or "")
         if not uid:
             raise DmsError(body.get("code"), f"create returned no userId: {body.get('data')!r}")

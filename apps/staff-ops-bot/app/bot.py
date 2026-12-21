@@ -21,7 +21,7 @@ from .config import Config, FeatureCfg
 from .core.audit import Audit
 from .core.card import CANCEL_ACT, cancelled_card
 from .core.chats import ChatRegistry
-from .core.dms import INTERNAL, STATUS_NAME, DmsClient
+from .core.dms import INTERNAL, STATUS_NAME, DmsAuthError, DmsClient
 from .core.lark import SILENT, Lark
 from .core.sentlog import SentLog
 from .core.outcome import CHOOSE, CONFIRM, DENIED, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, TOKEN_HELP, Ctx, Outcome
@@ -498,19 +498,25 @@ class StaffOpsBot:
                 return el
 
             def build(dropdown: bool) -> dict:
-                els = [inp("org", "组织 / 车队 · Organisation / fleet", "车队或站点的名字，如 TAL-AMG（不分大小写）· fleet or site name, e.g. TAL-AMG (case-insensitive)"),
-                       inp("post", "岗位 · Post", "如 DSP Sorter（写一部分也行）· e.g. DSP Sorter (part of the name is fine)"),
+                country = {"tag": "select_static", "name": "country", "required": True,
+                           "placeholder": {"tag": "plain_text", "content": "国家编码 · Country code"},
+                           "initial_option": keep.get("country") if keep.get("country") in {v for _t, v in self.create.COUNTRIES} else "US",
+                           "options": [{"text": {"tag": "plain_text", "content": t}, "value": v} for t, v in self.create.COUNTRIES]}
+                els = [inp("name", "姓名 · Name", "临时工的姓名，如 John Smith · the worker's name, e.g. John Smith"),
+                       inp("phone", "手机 · Phone", "手机号，不限位数，如 7725550001 · any length, e.g. 7725550001"),
+                       opt_inp("email", "邮箱（可不填）· Email (optional)", "填了就把初始密码发到这个邮箱 · if given, the initial password is mailed there"),
+                       country,
                        dept_el(dropdown),
                        opt_inp("dept_text", "更具体的部门（可选）· A more specific department (optional)",
                                "要更具体就手写，如 JFK；不写就用上面选的 · type it if you need one deeper, e.g. JFK; empty = the pick above"),
-                       inp("phones", "手机号（多个用空格、逗号隔开，最多 5 个）· Phones (space/comma separated, max 5)", "如 · e.g. 7725550001 7725550002"),
-                       inp("email", "接收初始密码的邮箱 · Email that receives the initial password", "如 · e.g. name@gmail.com"),
+                       inp("org", "组织 / 车队 · Organisation / fleet", "车队或站点的名字，如 TAL-AMG（不分大小写）· fleet or site name, e.g. TAL-AMG (case-insensitive)"),
+                       inp("post", "岗位（可多个）· Post(s)", "写个大概就行，如 签到，签退 / DSP Sorter；多个用逗号隔开 · a rough name is fine; separate several with commas"),
                        {"tag": "button", "name": "submit", "action_type": "form_submit", "type": "primary",
                         "text": {"tag": "plain_text", "content": "提交 Submit"},
                         "value": {"act": "create_form", "requester": requester, "private": private, "qid": card_msg}}]
                 note = ((hint + "\n") if hint else "") + "提交后机器人先核对，会弹确认卡，你确认后才会真正创建；创建后不能撤回。" \
                     + "\nThe bot checks first and shows a confirm card; nothing is created until you confirm, and it cannot be undone." \
-                    + "\n熟悉的话也可以直接发指令 / Or type: 创建 <组织/车队> <岗位> <部门> <手机号…> <邮箱>"
+                    + "\n也可以直接发指令（不带姓名，账号名 = 手机号）/ Or type: 创建 <组织/车队> <岗位> <部门> <手机号…> <邮箱>"
                 if not dropdown and depts:
                     note += "\n（部门太多放不进卡片，请直接写部门名。Too many departments for the card: please type the department name.）"
                 return self._create_card(els, note)
@@ -584,10 +590,10 @@ class StaffOpsBot:
         denied = self._access(fcfg, chat_id, clicker, _ACT_KEY.get("create", "create"))
         if denied or not fcfg.enabled or "create" not in self._features_on(clicker):
             return toast("error", denied or "该功能暂未开通，或你没有使用权限。")
-        vals = {k: " ".join(str((form or {}).get(k) or "").split())[:300] for k in ("org", "post", "dept", "dept_text", "phones", "email")}
+        vals = {k: " ".join(str((form or {}).get(k) or "").split())[:300] for k in ("name", "phone", "email", "country", "dept", "dept_text", "org", "post")}
         if vals["dept_text"]:                                # a typed, more specific department wins over the drop-down's region
             vals["dept"] = vals["dept_text"]
-        for k, label in (("org", "组织 / 车队"), ("post", "岗位"), ("dept", "部门（选一个，或在下面手写更具体的）"), ("phones", "手机号"), ("email", "邮箱")):
+        for k, label in (("name", "姓名"), ("phone", "手机"), ("dept", "部门（选一个，或在下面手写更具体的）"), ("org", "组织 / 车队"), ("post", "岗位")):
             if not vals[k]:
                 return toast("error", f"请填写「{label}」。")
         if not self.limiter.allow(clicker):
@@ -606,16 +612,15 @@ class StaffOpsBot:
                 if not dept_name:
                     return self._send_create_form(chat_id, card_msg, requester, private, keep={**keep, "dept": ""},
                                                   hint="这个部门已经不在 DMS 里了，请重新选一个。")
-            phones = " ".join(vals["phones"].replace("，", " ").replace(",", " ").replace("、", " ").split())
-            text = f"创建 {vals['org']} {vals['post']} {dept_name} {phones} {vals['email']}"
             ctx = Ctx(requester, chat_id, card_msg, private=private)
-            r = route(text)
-            if r and r.feature == CREATE:
-                out, plan = self.create.prepare(r.phones, r.words, r.email, ctx, dry=r.dry)
-                if out.kind in (INVALID, NOTFOUND) and plan is None:
+            out, plan = self.create.prepare_form(vals["name"], vals["phone"], vals["email"], vals["country"], dept_name,
+                                                 vals["org"], vals["post"], ctx)
+            if plan is None:
+                if out.kind in (INVALID, NOTFOUND):
                     return self._send_create_form(chat_id, card_msg, requester, private, keep=keep,
-                                                  hint="⚠️ " + out.text.strip().splitlines()[0][:300] + "\n请改正有问题的那一项再提交，其他项已经帮你保留。")
-            self._handle(ctx, text)
+                                                  hint="⚠️ " + out.text.strip()[:300] + "\n请改正有问题的那一项再提交，其他项已经帮你保留。")
+                return self._deliver(out, ctx, None, what="创建临时工")
+            self._send_card(ctx, create_card(plan, ctx, self.cfg.create.dry_run, uuid.uuid4().hex))
         except Exception:  # noqa: BLE001
             log.exception("create form check failed")
             self._safe_reply(card_msg, "核对时出错了，请稍后再试，或直接发指令创建。")
@@ -1636,6 +1641,8 @@ class StaffOpsBot:
             value = {**value, "post": str(fv.get("post") or ""), "multi": str(fv.get("multi") or "0")}
         if act == "undo_open":
             return self._on_undo_open(value, clicker, chat_id, card_msg, toast)
+        if act == "query_menus":
+            return self._on_query_menus(value, clicker, chat_id, card_msg, toast)
         if act not in ("reset", "grant", "grant_pick", "grant_multi", "fleet", "fleet_rm", "fleet_multi", "fleet_swap", "driver_first", "multi", "multi_batch", "fleet_batch", "internal_post", "status", "status_batch", "undo", "create", "create_ext", "create_emp", "bulk_resign", "swap_batch", "staff_pick", "change_phone"):
             return toast("error", "未知操作")
         if clicker != value.get("requester"):
@@ -1682,6 +1689,41 @@ class StaffOpsBot:
             self._done.add(key)
         self._submit(self._pool, self._open_undo, chat_id, card_msg, clicker, value)
         return toast("info", "正在打开撤回确认卡…")
+
+    def _on_query_menus(self, value: dict, clicker: str, chat_id: str, card_msg: str, toast) -> P2CardActionTriggerResponse:
+        """The 查看菜单权限 button of a query card: read-only, asker only, same access rule as 查询."""
+        if clicker != value.get("requester"):
+            return toast("error", "只有发起人本人可以查看。")
+        denied = self._access(self.cfg.query, chat_id, clicker, "query")
+        if denied or not self.cfg.query.enabled:
+            return toast("error", denied or "该功能暂未开通。")
+        issued = float(value.get("ts") or 0)
+        if self.cfg.card_ttl_s > 0 and time.time() - issued > self.cfg.card_ttl_s:
+            return toast("error", "这张卡片已过期，请重新查询。")
+        uid = str(value.get("uid") or "")
+        if not uid:
+            return toast("error", "缺少查询对象，请重新查询。")
+        if not self.limiter.allow(clicker):
+            return toast("error", "操作过于频繁，请稍后再试。")
+        key = f"{card_msg}:menus:{uid}"
+        with self._lock:
+            if key in self._done:
+                return toast("info", "已经发出来了，请看下面。")
+            self._done.add(key)
+        self._submit(self._slow_pool, self._send_query_menus, chat_id, card_msg, clicker, uid, str(value.get("who") or ""))
+        return toast("info", "正在读取菜单权限…")
+
+    def _send_query_menus(self, chat_id: str, card_msg: str, requester: str, uid: str, who: str) -> None:
+        try:
+            card = self.query.menus_card(uid, who)
+            if not self.lark.send(chat_id, "interactive", card):
+                self._safe_reply(card_msg, "菜单权限卡片没能发出来（飞书拒绝了），请稍后再试。")
+        except DmsAuthError as e:
+            self.alerts.fault(f"⚠️ 查看菜单权限时 DMS 登录失效：{e}")
+            self._safe_reply(card_msg, "DMS 登录已失效，已通知管理员，请稍后再试。")
+        except Exception:  # noqa: BLE001
+            log.exception("menu view failed")
+            self._safe_reply(card_msg, "读取菜单权限时出错了，请稍后再试，或到 DMS 页面查看。")
 
     _OF = {"reset": ("reset_pwd", "重置密码"), "grant": ("menu_grant", "批量加菜单权限"), "grant_multi": ("menu_grant", "批量加多个菜单权限"), "fleet": ("fleet_add", "添加组织/岗位"),
            "fleet_rm": ("fleet_add", "移除岗位"), "fleet_multi": ("fleet_add", "修改岗位"), "fleet_swap": ("fleet_add", "换车队"), "swap_batch": ("fleet_add", "批量换车队"), "driver_first": ("fleet_add", "Driver 置顶"), "multi": ("multi_delivery", "多人派送"), "multi_batch": ("multi_delivery", "批量多人派送"), "fleet_batch": ("fleet_add", "批量添加/移除岗位"), "internal_post": ("fleet_add", "内部员工添加/移除岗位"),
@@ -1859,7 +1901,9 @@ class StaffOpsBot:
         try:
             out = self.create.execute(int(value["gid"]), int(value["pid"]), int(value["did"]),
                                       [str(x) for x in value.get("phones") or []], str(value.get("email", "")),
-                                      bool(value.get("dry")), ctx)
+                                      bool(value.get("dry")), ctx, name=str(value.get("name") or ""),
+                                      country=str(value.get("country") or "US"),
+                                      more_post_ids=tuple(int(x) for x in value.get("more") or []))
         except Exception:  # noqa: BLE001
             log.exception("create staff failed")
             out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "create_staff execute raised, see log")
