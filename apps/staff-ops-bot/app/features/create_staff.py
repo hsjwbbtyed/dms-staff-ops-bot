@@ -45,6 +45,8 @@ class Plan:
     phones: tuple[str, ...]          # the ones that will be created
     email: str
     exists: tuple[str, ...] = ()     # "<phone>：已有账号（工号 …）", skipped
+    name: str = ""                   # 姓名 (card form); empty = the account is named by its phone, as the typed command always did
+    country: str = ""                # 国家编码, e.g. "+1" (card form)
 
 
 class CreateService:
@@ -84,15 +86,23 @@ class CreateService:
 
     # ------------------------------------------------------------------ step 1
     def prepare(self, phones: tuple[str, ...], words: tuple[str, ...], email: str, ctx: Ctx,
-                dry: bool = False) -> tuple[Outcome, Plan | None]:
+                dry: bool = False, *, name: str = "", country: str = "") -> tuple[Outcome, Plan | None]:
+        """name / country come from the card form: one person per submit, 姓名 + 手机 + 国家编码, 邮箱 optional (the DMS 新增临时工 page).
+        The typed command has neither: the account is named by its phone and the mailbox is required."""
         dry = dry or self.dry_run
         base = self._base(ctx, dry)
-        if not phones or not words or not email:
+        form = bool(name)
+        if not phones or not words or (not email and not form):
             miss = "手机号" if not phones else "邮箱（收初始密码）" if not email else "组织、岗位和部门"
             return Outcome(INVALID, f"缺少{miss}。{USAGE}"), None
+        if form and len(phones) != 1:
+            return Outcome(INVALID, "表单一次创建一个人（姓名 + 手机号）。"), None
+        if country and not re.fullmatch(r"\+?\d{1,4}", country):
+            return Outcome(INVALID, f"国家编码「{country}」不对，要写成 +1 这样的区号。"), None
+        country = ("+" + country.lstrip("+")) if country else ""
         if len(phones) > MAX_ACCOUNTS:
             return Outcome(INVALID, f"一次最多创建 {MAX_ACCOUNTS} 个账号，你给了 {len(phones)} 个，请分批发。"), None
-        if not self._email_ok(email):
+        if email and not self._email_ok(email):
             self.audit.log(event="email_domain_denied", email=email, **base)
             return Outcome(INVALID, "邮箱域名不在允许范围内（允许：" + "、".join(
                 list(self.email_domains) + list(self.target_email_domains)) + "）。"), None
@@ -128,7 +138,7 @@ class CreateService:
             return Outcome(INVALID, "这些手机号都已经有账号了，没有创建：\n" + "\n".join(f"· {x}" for x in skipped)), None
         self.audit.log(event="prepared", detail=f"{group.name}/{post[1]}/{dept[1]} n={len(todo)} skipped={len(skipped)}", **base)
         return Outcome(CONFIRM, f"{group.name} · {post[1]}"), Plan(group, post[0], post[1], dept[0], dept[1], todo, email,
-                                                                     tuple(skipped))
+                                                                     tuple(skipped), name, country)
 
     def _auth(self, e: Exception, base: dict) -> Outcome:
         self.audit.log(event="auth_error", detail=str(e), **base)
@@ -136,10 +146,10 @@ class CreateService:
 
     # ------------------------------------------------------------------ step 2
     def execute(self, group_id: int, post_id: int, dept_id: int, phones: list[str], email: str, dry: bool,
-                ctx: Ctx) -> Outcome:
+                ctx: Ctx, name: str = "", country: str = "") -> Outcome:
         dry = dry or self.dry_run
         base = self._base(ctx, dry)
-        if not phones or len(phones) > MAX_ACCOUNTS or not self._email_ok(email):
+        if not phones or len(phones) > MAX_ACCOUNTS or (email and not self._email_ok(email)) or (not email and not name):
             return Outcome(INVALID, "请求内容不合法，没有创建任何账号，请重新发起。")
         done: list[str] = []
         try:
@@ -154,18 +164,22 @@ class CreateService:
             if dry:
                 self.audit.log(event="dry_run", detail=f"{what} n={len(todo)}", **base)
                 return Outcome(DRY, f"[试运行] 将在 {what} 创建 {len(todo)} 个账号（{'、'.join(todo) or '无'}），"
-                                    f"初始密码发到 {email}，未写入 DMS。")
+                                    f"{('初始密码发到 ' + email) if email else '没填邮箱，不发初始密码'}，未写入 DMS。")
             for i, phone in enumerate(todo):
                 self.audit.log(event="attempt", phone=phone, detail=what, **base)          # log BEFORE writing
                 try:
                     no = self.dms.next_user_no()
                     uid = self.dms.add_internal_temp(no, phone, [{"groupId": group.group_id, "postList": [post[0]]}],
-                                                     [dept[0]])
+                                                     [dept[0]], name=name, area_code=country, email=email if name else "")
                 except DmsAuthError:
                     raise
                 except DmsError as e:                   # DMS said no: stop here, the owner is told its own words
                     self.audit.log(event="dms_error", phone=phone, detail=str(e), **base)
                     return self._partial(done, todo[i:], skipped, f"创建 {phone} 时 DMS 拒绝：{e.msg or e}", str(e))
+                if not email:                                       # the form's 邮箱 is optional: nothing to send the password to
+                    self.audit.log(event="ok", phone=phone, target_user_no=no, detail=what + " (no email)", **base)
+                    done.append(f"{name or phone}（{phone}，工号 {no}，没填邮箱，未发初始密码）")
+                    continue
                 try:
                     self.dms.send_user_pwd(uid, email)
                 except DmsAuthError:
@@ -189,7 +203,7 @@ class CreateService:
             return Outcome(ESCALATE, "机器人内部错误，已转人工处理。" + (f"已创建：{'、'.join(done)}" if done else ""), repr(e))
         note = f"\n已跳过（已有账号）：{'、'.join(skipped)}" if skipped else ""
         return Outcome(DONE, f"已在 {what} 创建 {len(done)} 个账号：\n" + "\n".join(f"· {x}" for x in done)
-                       + f"\n初始密码已发到 {email}。{note}")
+                       + (f"\n初始密码已发到 {email}。" if email else "\n没填邮箱，没有发初始密码（需要的话到 DMS 里发）。") + note)
 
     def _partial(self, done: list[str], left: list[str], skipped: list[str], why: str, raw: str) -> Outcome:
         lines = [why]
@@ -206,8 +220,11 @@ class CreateService:
 def confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
     kind = {2: "车队", 3: "站点"}.get(plan.group.type, "组织")
     lines = [f"**组织**：{kind} {plan.group.name}", f"**岗位**：{plan.post_name}", f"**部门**：{plan.dept_name}",
-             f"**将创建 {len(plan.phones)} 个内部临时工账号**（账号名 = 手机号）：",
-             *[f"· {p}" for p in plan.phones], f"**初始密码发到**：{plan.email}"]
+             f"**将创建 {len(plan.phones)} 个内部临时工账号**（" + ("姓名见下" if plan.name else "账号名 = 手机号") + "）：",
+             *[f"· {(plan.name + '　') if plan.name else ''}{p}" for p in plan.phones]]
+    if plan.country:
+        lines.append(f"**国家编码**：{plan.country}")
+    lines.append(f"**初始密码发到**：{plan.email}" if plan.email else "**邮箱**：没填（不发初始密码）")
     if plan.exists:
         lines.append("**已有账号，不会创建**：\n" + "\n".join(f"· {x}" for x in plan.exists))
     tail = "⚠️ 创建后无法撤回。确认后写入 DMS。"
@@ -221,5 +238,5 @@ def confirm_card(plan: Plan, ctx: Ctx, dry: bool, nonce: str) -> dict:
                     "tag": "button", "type": "danger", "text": {"tag": "plain_text", "content": "确认创建"},
                     "value": {"act": "create", "requester": ctx.requester, "gid": plan.group.group_id,
                               "pid": plan.post_id, "did": plan.dept_id, "phones": list(plan.phones),
-                              "email": plan.email, "dry": dry, "nonce": nonce}}]}]}
+                              "email": plan.email, "name": plan.name, "country": plan.country, "dry": dry, "nonce": nonce}}]}]}
     return with_cancel(card, ctx.requester, "create", nonce)
