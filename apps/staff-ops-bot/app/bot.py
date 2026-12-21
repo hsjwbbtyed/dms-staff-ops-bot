@@ -466,8 +466,7 @@ class StaffOpsBot:
 
     def _send_create_form(self, chat_id: str, card_msg: str, requester: str, private: bool,
                           keep: dict | None = None, hint: str = "") -> None:
-        keep = dict(keep or {})
-        keep.setdefault("country", "+1")                    # 国家编码 defaults to the US code
+        keep = keep or {}
         try:
             try:
                 depts = self._dept_options()
@@ -500,6 +499,8 @@ class StaffOpsBot:
 
             def build(dropdown: bool) -> dict:
                 # same fields and order as the DMS 新增临时工 page: 类型 临时工 / 在职状态 在职 / 员工工号 (DMS numbers it) are fixed
+                if "country" not in keep:
+                    keep = {**keep, "country": "+1"}
                 els = [{"tag": "div", "text": {"tag": "lark_md", "content": "类型：**临时工**　在职状态：**在职**　员工工号：创建时由 DMS 自动编号\nType: temp worker · Status: active · Employee no.: numbered by DMS"}},
                        inp("name", "姓名 · Name", "如 John Smith · e.g. John Smith"),
                        inp("phones", "手机 · Phone", "手机号 / 账号号码，不限位数，如 · any length, e.g. 7725550001"),
