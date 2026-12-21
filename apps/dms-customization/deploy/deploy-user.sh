@@ -69,7 +69,11 @@ while IFS= read -r line || [ -n "$line" ]; do
   case "$line" in *=*) ;; *) continue;; esac
   k="${line%%=*}"; v="${line#*=}"; k="$(printf '%s' "$k" | tr -d ' \t')"
   v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
-  case "$v" in \"*\") v="${v#\"}"; v="${v%\"}";; \'*\') v="${v#\'}"; v="${v%\'}";; esac
+  case "$v" in
+    \"*) v="${v#\"}"; v="${v%%\"*}";;                                   # "带引号的值"（引号后面的注释丢掉）
+    \'*) v="${v#\'}"; v="${v%%\'*}";;
+    *) v="$(printf '%s' "$v" | sed -E 's/[[:space:]]+#.*$//')";;         # 行尾「  # 注释」去掉，和机器人读 .env 的规则一致
+  esac
   case "$k" in ''|*[!A-Za-z0-9_]*) continue;; esac
   export "$k=$v"
 done < ~/.config/ops-console/console.env
