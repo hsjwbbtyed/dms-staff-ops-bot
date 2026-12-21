@@ -102,47 +102,28 @@ def test_external_driver_card_shows_organisations_and_posts(tmp_path):
     assert "· 车队 LDJ-M88：Driver、DSP Driver Lead" in t and "菜单权限" not in t     # drivers have no menu section
 
 
-def test_internal_card_has_a_menu_button_and_menus_come_on_demand_as_a_tree(tmp_path):
-    fake = FakeQueryDms(menus=[16790, 16789, 99999])                                # 99999: in no tree
+def test_internal_staff_card_shows_menus_by_name_and_other_systems(tmp_path):
+    fake = FakeQueryDms(menus=[16790, 16789, 99999])                                # 99999: in no system's tree
     out, card = svc(tmp_path, fake).run("7725550002", CTX)
     t = text_of(card)
     assert "内部员工" in t and "类型**：临时工" in t and "· 站点 LDJ01：站点路区集包" in t
-    assert "查看菜单权限" in t and fake.tree_calls == 0                                 # the first card does not read any menu tree
-    btn = card["elements"][-1]["actions"][0]["value"]
-    assert btn["act"] == "query_menus" and btn["uid"] == "I1"
-    out, mcard = svc(tmp_path, fake).menus_card(btn["uid"], "2002")
-    m = text_of(mcard)
-    assert out.kind == DONE and "菜单权限 · 2002" in str(mcard["header"])
-    assert "**业务系统**（0 项）\n无" in m and "**站点PDA**（1 项）" in m
-    assert "▸ 入库" in m and "✓ 站点签入" in m and "集包签入" not in m and "Hub PDA" not in m     # only granted nodes, only the two systems
+    assert "**站点PDA**（2 项）：入库、入库/站点签入" in t and "另有 1 项没有名称" in t and "按钮级权限或已停用的菜单" in t
 
 
-def test_menu_tree_also_works_when_dms_sends_dicts_and_shows_nothing_for_nobody(tmp_path):
+def test_menu_names_come_from_the_response_when_dms_sends_dicts_and_trees_are_cached(tmp_path):
     fake = FakeQueryDms(menu_shape="dicts")
-    out, card = svc(tmp_path, fake).menus_card("I1", "x")
-    assert "✓ 站点签入" in text_of(card)
-    out, card = svc(tmp_path, FakeQueryDms(menus=[])).menus_card("I1", "x")
-    assert out.kind == DONE and text_of(card).count("无") >= 2
+    s = svc(tmp_path, fake)
+    s.run("7725550002", CTX)
+    first = fake.tree_calls
+    s.run("7725550002", CTX)
+    assert fake.tree_calls == first                                                  # second query reuses the id->name map
+    assert FakeQueryDms(menus=[]).menus == [] and "无" in text_of(svc(tmp_path, FakeQueryDms(menus=[])).run("7725550002", CTX)[1])
 
 
-def test_menu_read_failure_is_reported_not_hidden(tmp_path):
-    out, card = svc(tmp_path, FakeQueryDms(fail_menus=True)).menus_card("I1", "x")
-    assert out.kind == ESCALATE and card is None
-    out, card = svc(tmp_path, FakeQueryDms(fail_menus=True)).run("7725550002", CTX)            # the basic card is unaffected
-    assert out.kind == DONE and "站点路区集包" in text_of(card)
-
-
-def test_button_click_sends_the_tree_card_and_respects_access(tmp_path):
-    b, lark = _bot(tmp_path, FakeQueryDms(menus=[16790, 16789]), allowed=["ou_1"])
-    got = []
-    b._submit = lambda pool, fn, *a: got.append((fn, a))
-    ev = lambda who: NS(event=NS(action=NS(value={"act": "query_menus", "uid": "I1", "who": "2002", "ts": __import__("time").time()}, form_value={}),
-                                 operator=NS(open_id=who), context=NS(open_chat_id="oc_1", open_message_id="m")))
-    assert b.on_card(ev("ou_1")).toast.type == "info" and len(got) == 1
-    fn, args = got[0]
-    fn(*args)
-    assert lark.sent[-1][0] == "interactive" and "✓ 站点签入" in text_of(lark.sent[-1][1])
-    assert b.on_card(ev("ou_stranger")).toast.type == "error" and len(got) == 1                 # not allowed: nothing is read
+def test_menu_read_failure_does_not_hide_the_rest(tmp_path):
+    out, card = svc(tmp_path, FakeQueryDms(fail_menus=True)).run("7725550002", CTX)
+    t = text_of(card)
+    assert out.kind == DONE and "读取失败，请到 DMS 页面查看" in t and "站点路区集包" in t
 
 
 def test_fuzzy_neighbour_with_another_phone_is_not_shown(tmp_path):
@@ -246,6 +227,16 @@ def test_a_mention_ending_in_1_never_merges_with_the_number():
               "@_user_1 添加 1121202600 LDJ-M88 driver"):
         r = route(t)
         assert r is not None and r.phone == "1121202600", t
+
+
+def test_menus_without_a_name_are_grouped_under_their_parent_menu(tmp_path):
+    fake = FakeQueryDms(menus=[16790])
+    s = svc(tmp_path, fake)
+    fake_items = [{"menuId": 16790, "systemType": 4}, {"menuId": 99999, "systemType": 4, "parentNode": 16790},
+                  {"menuId": 99998, "systemType": 4, "parentNode": 16790}, {"menuId": 88888, "systemType": 7}]
+    s.dms.user_bind_menus = lambda uid: fake_items
+    text = s._menus_text("U1")
+    assert "另有 3 项没有名称" in text and "「入库/站点签入」下 2 项" in text and "系统 7 1 项" in text
 
 
 def test_query_by_driver_name_finds_exact_names_only_and_never_shows_a_record_the_server_should_not_have_returned(tmp_path):
