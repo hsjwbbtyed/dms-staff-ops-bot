@@ -498,25 +498,19 @@ class StaffOpsBot:
                 return el
 
             def build(dropdown: bool) -> dict:
-                # same fields and order as the DMS 新增临时工 page: 类型 临时工 / 在职状态 在职 / 员工工号 (DMS numbers it) are fixed
-                if "country" not in keep:
-                    keep = {**keep, "country": "+1"}
-                els = [{"tag": "div", "text": {"tag": "lark_md", "content": "类型：**临时工**　在职状态：**在职**　员工工号：创建时由 DMS 自动编号\nType: temp worker · Status: active · Employee no.: numbered by DMS"}},
-                       inp("name", "姓名 · Name", "如 John Smith · e.g. John Smith"),
-                       inp("phones", "手机 · Phone", "手机号 / 账号号码，不限位数，如 · any length, e.g. 7725550001"),
-                       opt_inp("email", "邮箱（可不填）· Email (optional)", "收初始密码；不填就不发 · receives the initial password; empty = none is sent"),
-                       inp("country", "国家编码 · Country code", "如 +1 · e.g. +1"),
+                els = [inp("org", "组织 / 车队 · Organisation / fleet", "车队或站点的名字，如 TAL-AMG（不分大小写）· fleet or site name, e.g. TAL-AMG (case-insensitive)"),
+                       inp("post", "岗位 · Post", "如 DSP Sorter（写一部分也行）· e.g. DSP Sorter (part of the name is fine)"),
                        dept_el(dropdown),
                        opt_inp("dept_text", "更具体的部门（可选）· A more specific department (optional)",
                                "要更具体就手写，如 JFK；不写就用上面选的 · type it if you need one deeper, e.g. JFK; empty = the pick above"),
-                       inp("org", "授权 · 组织 / 车队 · Organisation / fleet", "车队或站点的名字，如 TAL-AMG（不分大小写）· fleet or site name, e.g. TAL-AMG (case-insensitive)"),
-                       inp("post", "授权 · 岗位 · Post", "如 DSP Sorter（写一部分也行）· e.g. DSP Sorter (part of the name is fine)"),
+                       inp("phones", "手机号（多个用空格、逗号隔开，最多 5 个）· Phones (space/comma separated, max 5)", "如 · e.g. 7725550001 7725550002"),
+                       inp("email", "接收初始密码的邮箱 · Email that receives the initial password", "如 · e.g. name@gmail.com"),
                        {"tag": "button", "name": "submit", "action_type": "form_submit", "type": "primary",
                         "text": {"tag": "plain_text", "content": "提交 Submit"},
                         "value": {"act": "create_form", "requester": requester, "private": private, "qid": card_msg}}]
                 note = ((hint + "\n") if hint else "") + "提交后机器人先核对，会弹确认卡，你确认后才会真正创建；创建后不能撤回。" \
                     + "\nThe bot checks first and shows a confirm card; nothing is created until you confirm, and it cannot be undone." \
-                    + "\n一次创建一个人；批量请直接发指令 / One person per card; for several, type: 创建 <组织/车队> <岗位> <部门> <手机号…> <邮箱>"
+                    + "\n熟悉的话也可以直接发指令 / Or type: 创建 <组织/车队> <岗位> <部门> <手机号…> <邮箱>"
                 if not dropdown and depts:
                     note += "\n（部门太多放不进卡片，请直接写部门名。Too many departments for the card: please type the department name.）"
                 return self._create_card(els, note)
@@ -590,11 +584,10 @@ class StaffOpsBot:
         denied = self._access(fcfg, chat_id, clicker, _ACT_KEY.get("create", "create"))
         if denied or not fcfg.enabled or "create" not in self._features_on(clicker):
             return toast("error", denied or "该功能暂未开通，或你没有使用权限。")
-        vals = {k: " ".join(str((form or {}).get(k) or "").split())[:300] for k in ("org", "post", "dept", "dept_text", "phones", "email", "name", "country")}
+        vals = {k: " ".join(str((form or {}).get(k) or "").split())[:300] for k in ("org", "post", "dept", "dept_text", "phones", "email")}
         if vals["dept_text"]:                                # a typed, more specific department wins over the drop-down's region
             vals["dept"] = vals["dept_text"]
-        for k, label in (("name", "姓名"), ("phones", "手机"), ("country", "国家编码"), ("dept", "部门（选一个，或在下面手写更具体的）"),
-                         ("org", "组织 / 车队"), ("post", "岗位")):
+        for k, label in (("org", "组织 / 车队"), ("post", "岗位"), ("dept", "部门（选一个，或在下面手写更具体的）"), ("phones", "手机号"), ("email", "邮箱")):
             if not vals[k]:
                 return toast("error", f"请填写「{label}」。")
         if not self.limiter.allow(clicker):
@@ -618,14 +611,10 @@ class StaffOpsBot:
             ctx = Ctx(requester, chat_id, card_msg, private=private)
             r = route(text)
             if r and r.feature == CREATE:
-                # the form goes straight to the service (name + country code are not part of the typed command), then the same confirm card
-                out, plan = self.create.prepare(r.phones, r.words, r.email, ctx, dry=r.dry, name=vals["name"], country=vals["country"])
+                out, plan = self.create.prepare(r.phones, r.words, r.email, ctx, dry=r.dry)
                 if out.kind in (INVALID, NOTFOUND) and plan is None:
                     return self._send_create_form(chat_id, card_msg, requester, private, keep=keep,
                                                   hint="⚠️ " + out.text.strip().splitlines()[0][:300] + "\n请改正有问题的那一项再提交，其他项已经帮你保留。")
-                if plan is not None:
-                    return self._send_card(ctx, create_card(plan, ctx, r.dry or self.cfg.create.dry_run, uuid.uuid4().hex))
-                return self._deliver(out, ctx, r, what="创建账号")
             self._handle(ctx, text)
         except Exception:  # noqa: BLE001
             log.exception("create form check failed")
@@ -1870,7 +1859,7 @@ class StaffOpsBot:
         try:
             out = self.create.execute(int(value["gid"]), int(value["pid"]), int(value["did"]),
                                       [str(x) for x in value.get("phones") or []], str(value.get("email", "")),
-                                      bool(value.get("dry")), ctx, name=str(value.get("name", "")), country=str(value.get("country", "")))
+                                      bool(value.get("dry")), ctx)
         except Exception:  # noqa: BLE001
             log.exception("create staff failed")
             out = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "create_staff execute raised, see log")

@@ -221,39 +221,3 @@ def test_create_is_only_for_the_owner_and_the_it_group_not_everyone_in_the_bot_w
         b._handle(Ctx(who, "oc_any", "om_c" + who), cmd)
         assert bool(lark.sent) == ok and (ok or lark.replies == ["这个功能需要管理员权限。"]), (who, lark.replies)
     assert fake.created == []
-
-
-def test_post_keywords_match_the_full_post_name_in_any_order():
-    from app.features.fleet_add import FleetService
-    posts = [(1, "PDA仅签到、签退功能", "a"), (2, "Station Sorter 站点分拣专员", "b"), (3, "Station Sorting Lead 站点分拣组长", "c")]
-    dms = NS(group_posts=lambda gid: posts)
-    fs = FleetService.__new__(FleetService)
-    fs.dms = dms
-    g = NS(group_id=1, name="AVP01")
-    for typed in ("签到", "签退", "签到 签退", "签到，签退", "签退、签到", "pda 签到"):
-        assert fs._find_post(g, typed)[0] == (1, "PDA仅签到、签退功能"), typed
-    assert fs._find_post(g, "Station 分拣")[1] is not None                  # sorter + lead: several, never picked silently
-    assert fs._find_post(g, "sorter 专员")[0] == (2, "Station Sorter 站点分拣专员")
-
-
-def test_form_fields_name_country_code_and_optional_email(tmp_path):
-    """The card follows the DMS 新增临时工 page: 姓名 + 手机 + 国家编码 + 部门 + 组织 + 岗位 required, 邮箱 optional."""
-    fake = FakeCreateDms()
-    s, _ = svc(tmp_path, fake)
-    out, plan = s.prepare(("7725550001",), ("TAL-AMG", "DSP", "Sorter", "NE", "Team"), "", CTX, name="John Smith", country="1")
-    assert out.kind == CONFIRM and (plan.name, plan.country, plan.email) == ("John Smith", "+1", "")     # no mailbox is fine on the form
-    out, _ = s.prepare(("7725550001",), ("TAL-AMG", "DSP", "Sorter", "NE", "Team"), "", CTX, name="John", country="USA")
-    assert out.kind == INVALID and "国家编码" in out.text
-    out, _ = s.prepare(("7725550001", "7725550002"), ("TAL-AMG", "DSP", "Sorter", "NE", "Team"), "", CTX, name="John", country="+1")
-    assert out.kind == INVALID and "一个人" in out.text
-    res = s.execute(1390, 168, 86, ["7725550001"], "", False, CTX, name="John Smith", country="+1")
-    assert res.kind == DONE and "没填邮箱" in res.text and fake.sent == []                           # nothing to mail the password to
-    assert fake.created[0]["userName"] == "John Smith" and fake.created[0]["areaCode"] == "+1" and "email" not in fake.created[0]
-    res = s.execute(1390, 168, 86, ["7725550002"], EMAIL, False, CTX, name="Ann Lee", country="+1")
-    assert fake.created[1]["email"] == EMAIL and fake.sent == [{"email": EMAIL, "userId": "UID2"}]
-    from app.features.create_staff import confirm_card
-    card = confirm_card(plan, CTX, False, "n")
-    text = card["elements"][0]["text"]["content"]
-    assert "John Smith" in text and "+1" in text and "没填" in text
-    v = card["elements"][1]["actions"][0]["value"]
-    assert v["name"] == "John Smith" and v["country"] == "+1"

@@ -357,11 +357,6 @@ class FleetService:
         # no exact name/code: accept a part of a name ("driver lead" -> "DSP Driver Lead") when it is unambiguous;
         # the confirm card shows the full name that was resolved
         loose = [(pid, name) for pid, name, _code in posts if _norm(text) in _norm(name)]
-        if not loose:
-            # keywords: "签到 签退" / "签到，签退" / "pda sorter" -> every keyword must appear somewhere in the name (any order)
-            kws = [_norm(w) for w in re.split(r"[\s,，、;；/]+", text) if _norm(w)]
-            if len(kws) > 1 or (kws and _norm(text) not in kws):
-                loose = [(pid, name) for pid, name, _code in posts if all(k in _norm(name) for k in kws)]
         if len(loose) == 1:
             return loose[0], None
         if len(loose) > 1:                                # several fit: one button each (a tap re-runs the command with that exact name)
