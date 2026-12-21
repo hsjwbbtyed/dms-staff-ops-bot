@@ -63,12 +63,22 @@ cat > "$HOME/start-dms-console.sh" <<'EOS'
 #!/usr/bin/env bash
 set -e
 cd ~/dms-src/apps/dms-customization
-set -a; . ~/.config/ops-console/console.env; set +a
+# 逐行读 KEY=VALUE，不当 shell 脚本执行：等号后有空格、密码里有 $ & ; 空格 都没问题，引号可有可无
+while IFS= read -r line || [ -n "$line" ]; do
+  case "$line" in ''|\#*) continue;; esac
+  case "$line" in *=*) ;; *) continue;; esac
+  k="${line%%=*}"; v="${line#*=}"; k="$(printf '%s' "$k" | tr -d ' \t')"
+  v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
+  case "$v" in \"*\") v="${v#\"}"; v="${v%\"}";; \'*\') v="${v#\'}"; v="${v%\'}";; esac
+  case "$k" in ''|*[!A-Za-z0-9_]*) continue;; esac
+  export "$k=$v"
+done < ~/.config/ops-console/console.env
 export PYTHONPATH=~/dms-src/packages/dms_core:$PWD
 export CONSOLE_AUDIT_DB=~/.config/ops-console/audit.db
 exec ~/dms-venv/bin/python -m uvicorn ops_console.main:app --host "${CONSOLE_HOST:-0.0.0.0}" --port "${PORT:-8000}" --proxy-headers
 EOS
 chmod +x "$HOME/start-dms-console.sh"
+printf '#!/usr/bin/env bash\ncd ~/dms-src && git pull --ff-only && bash apps/dms-customization/deploy/deploy-user.sh\n' > "$HOME/update-dms-console.sh"; chmod +x "$HOME/update-dms-console.sh"   # 以后更新只需：bash ~/update-dms-console.sh
 
 step "5/5 （重新）启动并检查"
 if [ -f "$HOME/dms-console.pid" ] && kill -0 "$(cat "$HOME/dms-console.pid")" 2>/dev/null; then
