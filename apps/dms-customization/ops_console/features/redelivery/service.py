@@ -43,3 +43,13 @@ class RedeliveryService:
         result = self.backend.give_order(ids, command, operator)
         audit.write(operator, source, "give_order", ids, {"command": command, "command_name": COMMANDS[command]}, result)
         return result
+
+    def cancel_order(self, ids: List[str], operator: str, source: str) -> Dict[str, str]:
+        ids = [str(i).strip() for i in ids if str(i).strip()]
+        if not ids:
+            raise BusinessError("请先勾选已下达指令的库内件")
+        if len(ids) > MAX_BATCH:
+            raise BusinessError(f"一次最多 {MAX_BATCH} 单")
+        result = self.backend.cancel_order(ids, operator)
+        audit.write(operator, source, "cancel_order", ids, {}, result)
+        return result

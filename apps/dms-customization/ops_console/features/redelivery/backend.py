@@ -4,6 +4,7 @@
   查询  POST /ops/centerStore/findStockArticleWaybillList
         {noType:1, noList:[运单号], timeType:1, beginTime, endTime, pageNum, pageSize}
   指令  POST /ops/centerStore/giveAnOrder  {idList:["<id>"], command:2}
+  撤回  POST /ops/centerStore/cancelAnOrder {idList:["<id>"]}   （HAR「撤回指令_log.har」：成功后列表里 handleCommand* 全部清空）
 """
 from __future__ import annotations
 
@@ -58,6 +59,10 @@ class DmsStock:
         self.gw.call("POST", "/ops/centerStore/giveAnOrder", {"idList": ids, "command": command})
         return {i: "成功" for i in ids}                   # DMS 只返回整体结果；可重新查询核对「当前指令」
 
+    def cancel_order(self, ids: List[str], operator: str) -> Dict[str, str]:
+        self.gw.call("POST", "/ops/centerStore/cancelAnOrder", {"idList": ids})
+        return {i: "成功" for i in ids}
+
 
 def _seed() -> Dict[str, StockItem]:
     rows = [("地址错误/不详", "上架", None), ("无法进入", "上架", None), ("商业地址关门", "上架", None),
@@ -91,5 +96,18 @@ class MockStock:
             else:
                 x.command, x.command_name, x.command_by = command, COMMANDS[command], operator
                 x.command_time = datetime.datetime.now().strftime("%m/%d/%Y %H:%M")
+                out[i] = "成功"
+        return out
+
+    def cancel_order(self, ids: List[str], operator: str) -> Dict[str, str]:
+        out = {}
+        for i in ids:
+            x = self.items.get(i)
+            if not x:
+                out[i] = "失败：库内件不存在"
+            elif not x.command:
+                out[i] = "失败：没有可撤回的指令"
+            else:
+                x.command = x.command_name = x.command_by = x.command_time = None
                 out[i] = "成功"
         return out

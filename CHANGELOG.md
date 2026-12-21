@@ -11,6 +11,13 @@ cd ~/dms-staff-ops-bot && git pull origin merge-staff-ops && sudo systemctl rest
 > 不要在这里写任何密钥、手机号、邮箱。
 
 
+
+## 2026-12-21（DMS 二次开发）
+
+### 新功能
+- 「指令下达与撤回」页：**撤回指令**。勾选已有指令的库内件 → 确认 → `POST /ops/centerStore/cancelAnOrder {idList}`（来自 HAR「撤回指令_log.har」）→ 自动回查「当前指令」是否已清空；没有指令的单自动跳过；写操作日志（`cancel_order`）。
+- 验证：单测 + 对着演示数据的浏览器端到端；请求形状与 HAR 一致。**还没在真实 DMS 上验证**，第一次请先拿 1~2 个单号试。
+
 ## 2026-12-21
 
 ### 新功能 / 修改

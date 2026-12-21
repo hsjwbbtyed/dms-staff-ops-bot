@@ -1,4 +1,4 @@
-/* 功能模块：退回站点管理 · 下达指令（目前只有「重派」）。依赖 core.js。 */
+/* 功能模块：退回站点管理 · 下达 / 撤回指令（目前只有「重派」）。依赖 core.js。 */
 (function () {
 let st = {rows: [], selected: new Set(), waybills: "", days: 30, commands: []};
 
@@ -15,6 +15,7 @@ async function render(root) {
       <div class="toolbar">
         <button class="btn primary" id="rSearch">查询</button><button class="btn" id="rReset">清空</button>
         <span style="flex:1"></span>
+        <button class="btn" id="rRevoke">撤回指令</button>
         <button class="btn primary" id="rOrder">下达指令</button>
       </div>
     </div>
@@ -25,6 +26,7 @@ async function render(root) {
   $("#rSearch").onclick = () => { st.waybills = $("#rWb").value; st.days = Number($("#rDays").value); load(); };
   $("#rReset").onclick = () => { st = {...st, rows: [], selected: new Set(), waybills: ""}; render(root); };
   $("#rOrder").onclick = openOrder;
+  $("#rRevoke").onclick = openRevoke;
   $("#rAll").onchange = e => { st.selected = e.target.checked ? new Set(st.rows.map(r => r.id)) : new Set(); draw(); };
   if (st.waybills) load();
 }
@@ -81,6 +83,34 @@ function openOrder() {
       showResults("下达指令", Object.fromEntries(Object.entries(res).map(([k, v]) => [byId[k] || k, v])));
       st.selected = new Set(); load();
     } catch (e) { toast(e.message, true); $("#oOk").disabled = false; }
+  };
+}
+
+function openRevoke() {
+  const picked = st.rows.filter(r => st.selected.has(r.id));
+  if (!picked.length) return toast("请先勾选库内件", true);
+  const withCmd = picked.filter(r => r.command_name), without = picked.filter(r => !r.command_name);
+  if (!withCmd.length) return toast("勾选的库内件都没有指令，没有可撤回的", true);
+  $("#modalRoot").innerHTML = `<div class="overlay"><div class="drawer"><h3>撤回指令（${withCmd.length} 单）</h3>
+    <div class="field"><span>运单号 / 当前指令</span><div class="chips">${withCmd.map(r => `<code>${esc(r.waybill_no)}</code> ${esc(r.command_name)}`).join("<br>")}</div></div>
+    ${without.length ? `<div class="notice">ℹ ${without.length} 单没有指令，已自动跳过：<small>${without.map(r => esc(r.waybill_no)).join("、")}</small></div>` : ""}
+    <div class="notice">撤回后这些单会回到「未下达」状态；之后可以重新下达。</div>
+    <div class="actions"><button class="btn" id="cCancel">取消</button><button class="btn primary" id="cOk">确认撤回</button></div></div></div>`;
+  $("#cCancel").onclick = closeModal;
+  $("#cOk").onclick = async () => {
+    $("#cOk").disabled = true;
+    const ids = withCmd.map(r => r.id), byId = Object.fromEntries(withCmd.map(r => [r.id, r.waybill_no]));
+    try {
+      const res = await api("/redelivery/cancel", {method: "POST", body: JSON.stringify({ids})});
+      st.selected = new Set(); await load();                       // 回查：以 DMS 现在的「当前指令」为准
+      const now = Object.fromEntries(st.rows.map(r => [r.id, r]));
+      const shown = {};
+      for (const [k, v] of Object.entries(res)) {
+        shown[byId[k] || k] = v !== "成功" ? v
+          : (now[k] && now[k].command_name ? `DMS 说成功，但当前仍显示「${now[k].command_name}」，稍后刷新再看` : "成功（已回查：当前指令已清空）");
+      }
+      showResults("撤回指令", shown);
+    } catch (e) { toast(e.message, true); $("#cOk").disabled = false; }
   };
 }
 
