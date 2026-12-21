@@ -15,6 +15,7 @@ async function render(root) {
       <div class="toolbar">
         <button class="btn primary" id="rSearch">查询</button><button class="btn" id="rReset">清空</button>
         <span style="flex:1"></span>
+        <button class="btn" id="rRevoke" disabled title="待接入：还没拿到 DMS 撤回指令的接口（需要抓一次撤回操作的 HAR）">撤回指令（待接入）</button>
         <button class="btn primary" id="rOrder">下达指令</button>
       </div>
     </div>
