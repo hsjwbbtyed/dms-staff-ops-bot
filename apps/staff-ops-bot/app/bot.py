@@ -1644,6 +1644,8 @@ class StaffOpsBot:
         if act == "create_ext":                      # the post and the 多人派送 switch come with the click (a form_submit)
             fv = getattr(ev.action, "form_value", None) or {}
             value = {**value, "post": str(fv.get("post") or ""), "multi": str(fv.get("multi") or "0")}
+        if act == "query_menus":
+            return self._on_query_menus(value, clicker, chat_id, card_msg, toast)
         if act == "undo_open":
             return self._on_undo_open(value, clicker, chat_id, card_msg, toast)
         if act not in ("reset", "grant", "grant_pick", "grant_multi", "fleet", "fleet_rm", "fleet_multi", "fleet_swap", "driver_first", "multi", "multi_batch", "fleet_batch", "internal_post", "status", "status_batch", "undo", "create", "create_ext", "create_emp", "bulk_resign", "swap_batch", "staff_pick", "change_phone"):
@@ -1671,6 +1673,31 @@ class StaffOpsBot:
                "create": self._do_create, "create_ext": self._do_create_ext, "create_emp": self._do_create_emp, "bulk_resign": self._do_bulk_resign, "staff_pick": self._do_staff_pick, "change_phone": self._do_change_phone}.get(act, self._do_reset)
         self._pool.submit(self._guarded, job, chat_id, card_msg, clicker, value)
         return toast("info", "处理中，结果稍后在群里通知。")
+
+    def _on_query_menus(self, value: dict, clicker: str, chat_id: str, card_msg: str, toast) -> P2CardActionTriggerResponse:
+        """The 查看菜单权限 button of a query result: a read-only second step (same access as 查询), answered with a new card."""
+        denied = self._access(self.cfg.query, chat_id, clicker, "query")
+        if denied or not self.cfg.query.enabled:
+            return toast("error", denied or "该功能暂未开通。")
+        issued = float(value.get("ts") or 0)
+        if self.cfg.card_ttl_s > 0 and time.time() - issued > self.cfg.card_ttl_s:
+            return toast("error", "这个按钮已过期，请重新查询。")
+        if not self.limiter.allow(clicker):
+            return toast("error", "操作过于频繁，请稍后再试。")
+        self._submit(self._slow_pool, self._send_menus_card, chat_id, card_msg, str(value.get("uid") or ""), str(value.get("who") or ""))
+        return toast("info", "正在读取菜单权限…")
+
+    def _send_menus_card(self, chat_id: str, card_msg: str, uid: str, who: str) -> None:
+        try:
+            out, card = self.query.menus_card(uid, who)
+            if card:
+                if not self.lark.send(chat_id, "interactive", card):
+                    self._safe_reply(card_msg, "卡片没能发出来（飞书拒绝了），请到 DMS 页面查看。")
+            else:
+                self._safe_reply(card_msg, out.text)
+        except Exception:  # noqa: BLE001
+            log.exception("menus card failed")
+            self._safe_reply(card_msg, "读取菜单权限时出错了，请稍后再试。")
 
     def _on_undo_open(self, value: dict, clicker: str, chat_id: str, card_msg: str, toast) -> P2CardActionTriggerResponse:
         """The 撤回这一步 button of a success card. Opens the normal confirm card for the clicker; changes nothing.
