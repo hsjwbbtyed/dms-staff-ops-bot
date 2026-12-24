@@ -183,6 +183,49 @@ class Lark:
             return {}
         return self._cached("u:" + open_id, fetch) or {"name": "", "employee_no": ""}
 
+    MAX_DEPTS, MAX_USERS = 400, 20000
+
+    def directory(self) -> list[dict]:
+        """Everybody in the company directory the app may see: [{open_id, name, en_name, nickname, employee_no}]. Walks the
+        department tree once and keeps the result for an hour; [] (never cached) when the app has no directory permission."""
+        def fetch() -> list[dict]:
+            from lark_oapi.api.contact.v3 import ChildrenDepartmentRequest, FindByDepartmentUserRequest
+            users: dict[str, dict] = {}
+            depts = ["0"]
+            try:
+                token = ""
+                while len(depts) < self.MAX_DEPTS:
+                    b = ChildrenDepartmentRequest.builder().department_id("0").fetch_child(True).page_size(50) \
+                        .department_id_type("open_department_id")
+                    resp = self.client.contact.v3.department.children(b.page_token(token).build() if token else b.build())
+                    if not resp.success():
+                        log.error("department list failed: %s %s", resp.code, resp.msg)
+                        break
+                    depts += [d.open_department_id for d in (resp.data.items or []) if getattr(d, "open_department_id", None)]
+                    if not resp.data.has_more:
+                        break
+                    token = resp.data.page_token
+                for dep in depts[:self.MAX_DEPTS]:
+                    token = ""
+                    while len(users) < self.MAX_USERS:
+                        b = FindByDepartmentUserRequest.builder().department_id(dep).department_id_type("open_department_id") \
+                            .user_id_type("open_id").page_size(50)
+                        resp = self.client.contact.v3.user.find_by_department(b.page_token(token).build() if token else b.build())
+                        if not resp.success():
+                            log.error("user list failed: %s %s", resp.code, resp.msg)
+                            break
+                        for u in resp.data.items or []:
+                            users[u.open_id] = {"open_id": u.open_id, "name": getattr(u, "name", "") or "",
+                                                "en_name": getattr(u, "en_name", "") or "", "nickname": getattr(u, "nickname", "") or "",
+                                                "employee_no": getattr(u, "employee_no", "") or ""}
+                        if not resp.data.has_more:
+                            break
+                        token = resp.data.page_token
+            except Exception:  # noqa: BLE001 - the directory is a convenience: typed numbers still work
+                log.exception("directory walk failed")
+            return list(users.values())
+        return self._cached("directory", fetch) or []
+
     def identity(self, open_id: str, chat_id: str) -> dict:
         """Who + where, for the operation log."""
         p = self.profile(open_id)

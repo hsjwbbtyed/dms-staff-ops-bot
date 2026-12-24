@@ -26,6 +26,7 @@ from .core.dms import INTERNAL, STATUS_NAME, DmsAuthError, DmsClient
 from .core.lark import SILENT, Lark
 from .core.sentlog import SentLog
 from .core.outcome import CHOOSE, CONFIRM, DENIED, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, TOKEN_HELP, Ctx, Outcome
+from .core.lark_names import resolve_at_names
 from .core.security import RateLimiter, check_access, looks_like_phone, mask_phone, strip_mentions, validate_phone
 from .features.change_phone import ChangePhoneService, Plan as ChangePlan, confirm_card as change_phone_card
 from .features.create_staff import CreateService
@@ -1172,12 +1173,25 @@ class StaffOpsBot:
                                message_id=ctx.message_id, detail="grant in a group")
                 return self.lark.reply(ctx.message_id, "加 / 减菜单权限只能由管理员使用，或在私聊里做，请私聊我。 "
                                                        "Menu assign (add / remove) is for admins, or in a private chat with the bot.")
-            if r.feature == GRANT and ctx.mentions:             # "加权限 @张三 @李四 司机画像": the people @-mentioned become their employee numbers
-                text, left = self._mentions_to_jobs(ctx, text)
-                if text is None:
-                    return self.lark.reply(ctx.message_id, left)
-                if left:
-                    self.lark.reply(ctx.message_id, left)
+            if r.feature == GRANT and (ctx.mentions or re.search(r"@(?!_user_\d)\S", text)):
+                # "加权限 @张三 @李四 司机画像": real @-mentions become their Lark employee number; an @ that arrives as plain text
+                # (a relay) is looked up by NAME in the Lark directory. Either way the numbers go through the normal grant path.
+                notes: list[str] = []
+                if ctx.mentions:
+                    text, left = self._mentions_to_jobs(ctx, text)
+                    if left:
+                        notes.append(left)
+                if text is not None and re.search(r"@(?!_user_\d)\S", text):
+                    try:
+                        text, _found, problems = resolve_at_names(text, self.lark.directory())
+                    except Exception:  # noqa: BLE001
+                        log.exception("name lookup in the Lark directory failed")
+                        problems = ["没能读取 Lark 通讯录，请直接写工号或手机号。"]
+                    notes += problems
+                if text is None or not re.search(r"(?i)\bgl\d{4,9}\b|\b\d{4,}\b", text):
+                    return self.lark.reply(ctx.message_id, "\n".join(notes) or "没有取到任何人的工号。")
+                if notes:
+                    self.lark.reply(ctx.message_id, "这几位没处理，已跳过：\n" + "\n".join(f"· {n}" for n in notes))
                 _CUR_TEXT.set(text)
                 r = self._reroute(route(text) or r, ctx)
             if r.feature == GRANT and r.words:                  # "加权限 张三 李四 司机画像": a typed name that is no menu becomes his employee number

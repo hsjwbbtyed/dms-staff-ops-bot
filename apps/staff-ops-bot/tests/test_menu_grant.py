@@ -839,7 +839,7 @@ def test_the_result_card_names_whose_permissions_in_the_first_block(tmp_path):
     b._do_grant("oc_1", "cardR", "ou_1", value)
     card = lark.sent[-1][1]
     first = card["elements"][1]["text"]["content"]                       # element 0 is the @ of the requester
-    assert "新增谁的权限" in first and "7725550001" in first
+    assert "新增谁的权限" in first and "7725550001" in str(card["elements"][2:4])       # who: right under it, one row per person in columns
 
 
 def test_a_menu_spelled_like_nothing_offers_the_closest_menus_of_the_whole_tree(tmp_path):
@@ -876,7 +876,7 @@ def test_nothing_changed_is_not_reported_as_removed_zero(tmp_path):
     b._do_grant("oc_1", "cardZ", "ou_1", value)
     out = lark.sent[-1][1]
     text = str(out)
-    assert "已移除 0 人" not in text and "本来就没有 1 人" in text and "没有需要移除的" in out["header"]["title"]["content"]
+    assert "已移除 0 人" not in text and "本来就没有 1 人" in text and out["header"]["title"]["content"] == "已完成 0/1"
 
 
 def test_a_hand_typed_account_of_any_length_gets_the_menu_permission_card_not_a_digit_count_error(tmp_path):
@@ -1000,18 +1000,54 @@ def test_the_menu_has_one_grant_form_for_one_or_many_people(tmp_path):
     assert seen[-1] == "加权限 7725550001 7725550002 GL2003 张三 John Smith 站点签入"                       # many, any separator, full-width too
 
 
-def test_a_finished_batch_ends_with_a_reassuring_summary_only_when_everything_went_through(tmp_path):
+def test_the_result_card_is_titled_done_x_of_y_and_lists_every_person_in_columns(tmp_path):
     fake = FakeMenuDms()
     b, lark = _bot(tmp_path, fake)
     b._handle(CTX, "@_user_1 加权限 DFW01 站点PDA 站点签入")
-    value = lark.sent[-1][1]["elements"][1]["actions"][0]["value"]
-    b._do_grant("oc_1", "card1", "ou_1", value)
-    card = next(c for t, c in reversed(lark.sent) if t == "interactive" and "已新增" in str(c) or "已新增权限" in str(c))
-    text = "\n".join(e.get("text", {}).get("content", "") for e in card["elements"])
-    assert "能处理的都搞定了" in text and "已重新读取每个人的菜单：新权限都在" in text and "原来的权限一项没少" in text
-    # a failure: no reassurance
+    b._do_grant("oc_1", "card1", "ou_1", lark.sent[-1][1]["elements"][1]["actions"][0]["value"])
+    card = lark.sent[-1][1]
+    assert card["header"]["title"]["content"] == "已完成 2/3"                         # 2 changed, 3 people named (one has several sites)
+    rows = [e for e in card["elements"] if e["tag"] == "column_set"]
+    cells = [[c["elements"][0]["text"]["content"] for c in r["columns"]] for r in rows]
+    assert cells[0] == ["**工号 · 姓名**", "**所属组织**", "**结果**"]
+    assert any("1001" in r[0] and "✅ 已新增" in r[2] for r in cells) and any("1005" in r[0] and "✅ 已新增" in r[2] for r in cells)
+    assert any("1002" in r[0] and "多站点" in r[2] for r in cells)
+    assert "全部搞定" not in str(card)                                                  # no extra reassurance block
     fake2 = FakeMenuDms(fail_for={"U1"})
     b2, lark2 = _bot(tmp_path, fake2)
     b2._handle(CTX, "@_user_1 加权限 DFW01 站点PDA 站点签入")
     b2._do_grant("oc_1", "card1", "ou_1", lark2.sent[-1][1]["elements"][1]["actions"][0]["value"])
-    assert "全部搞定" not in str(lark2.sent[-1]) and "全部搞定" not in "".join(lark2.replies)
+    assert "❌" in str(lark2.sent[-1][1]) and lark2.sent[-1][1]["header"]["title"]["content"].startswith("已完成 1/")
+
+DIRECTORY = [
+    {"open_id": "ou_y", "name": "Yun Liu", "en_name": "Yuna Liu", "nickname": "", "employee_no": "GL2002"},
+    {"open_id": "ou_j", "name": "Jiaxuan Yan", "en_name": "Jaslyn Yan", "nickname": "", "employee_no": "GL2001"},
+    {"open_id": "ou_n", "name": "No Number", "en_name": "", "nickname": "", "employee_no": ""},
+    {"open_id": "ou_a", "name": "Same Name", "en_name": "", "nickname": "", "employee_no": "GL3001"},
+    {"open_id": "ou_b", "name": "Same Name", "en_name": "", "nickname": "", "employee_no": "GL3002"},
+]
+
+
+def test_at_names_written_as_plain_text_are_looked_up_in_the_lark_directory():
+    from app.core.lark_names import resolve_at_names
+    text, found, problems = resolve_at_names("加菜单权限 @Yuna Liu(Yun Liu) @Jaslyn Yan(Jiaxuan Yan) 司机画像", DIRECTORY)
+    assert [e for _n, e in found] == ["GL2002", "GL2001"] and not problems
+    assert "@" not in text and "GL2002" in text and "GL2001" in text and text.rstrip().endswith("司机画像")
+    text, found, problems = resolve_at_names("加权限 @Kevin Shan(Shenghao Shan) @No Number @Same Name 司机画像", DIRECTORY)
+    assert found == [] and len(problems) == 3 and "没找到" in problems[0] and "没有读到工号" in problems[1] and "同名" in problems[2]
+    assert resolve_at_names("加权限 @_user_2 司机画像", DIRECTORY)[0] == "加权限 @_user_2 司机画像"       # a real mention is left to its own path
+    assert resolve_at_names("加权限 Yuna 司机画像", DIRECTORY)[0] == "加权限 Yuna 司机画像"                  # no @, nothing to do
+
+
+def test_a_grant_with_plain_text_at_names_resolves_through_the_directory(tmp_path):
+    fake = FakeMenuDms()
+    b, lark = _bot(tmp_path, fake)
+    lark.directory = lambda: [{"open_id": "ou_p", "name": "Pat Lee", "en_name": "Patty Lee", "nickname": "", "employee_no": "GL2002"},
+                              {"open_id": "ou_q", "name": "Quinn", "en_name": "", "nickname": "", "employee_no": ""}]
+    b._handle(CTX, "@_user_1 加权限 @Patty Lee(Pat Lee) @Quinn 站点PDA 站点签入")
+    assert any("Quinn" in r and "没有读到工号" in r for r in lark.replies)               # the one without a number is named
+    (_t, card), = [x for x in lark.sent if x[0] == "interactive"]
+    assert "2002" in str(card) and fake.binds == []                                     # the other one went on to the confirm card
+    lark.sent.clear(); lark.replies.clear()
+    b._handle(CTX, "@_user_1 加权限 @Nobody Here 站点PDA 站点签入")
+    assert not lark.sent and "没找到" in lark.replies[-1]

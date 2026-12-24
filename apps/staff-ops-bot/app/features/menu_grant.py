@@ -896,12 +896,43 @@ def _menu_list_lines(paths: list[str], target_path: str, remove: bool = False) -
     return out
 
 
+def _people_columns(plan: Plan, done, had, would, failed, remove: bool, dry: bool) -> list[dict]:
+    """One row per person in columns: 工号 · 姓名 | 所属组织 | 结果. Everybody the request named and could pin down is listed."""
+    verb = "移除" if remove else "新增"
+    bad = {w.user_id_str: str(r)[:40] for w, r in failed}
+    state = {}
+    for w in done:
+        state[w.user_id_str] = f"✅ 已{verb}"
+    for w in had:
+        state[w.user_id_str] = f"⏭ 本来就{'没有' if remove else '有'}，跳过"
+    for w in would:
+        state[w.user_id_str] = f"🧪 将{verb}"
+
+    def cell(text: str, weight: int, bold: bool = False) -> dict:
+        return {"tag": "column", "width": "weighted", "weight": weight, "vertical_align": "top",
+                "elements": [{"tag": "div", "text": {"tag": "lark_md", "content": f"**{text}**" if bold else text}}]}
+
+    def line(a: str, b: str, c: str, bold: bool = False) -> dict:
+        return {"tag": "column_set", "flex_mode": "none", "background_style": "grey" if bold else "default",
+                "columns": [cell(a, 3, bold), cell(b, 3, bold), cell(c, 3, bold)]}
+    rows = [line("工号 · 姓名", "所属组织", "结果", True)]
+    for w in plan.single[:SHOW]:
+        who = f"{w.job_number or w.user_no} · {w.name or w.name_masked}" + (f"\n{w.phone}" if w.phone else "")
+        res = f"❌ {bad[w.user_id_str]}" if w.user_id_str in bad else state.get(w.user_id_str, "⏸ 未处理")
+        rows.append(line(who, "、".join(w.groups) or "-", res))
+    for w in plan.multi[:SHOW]:
+        rows.append(line(f"{w.job_number or w.user_no} · {w.name or w.name_masked}", "、".join(w.groups) or "-", "⚠️ 多站点，未改"))
+    if len(plan.single) > SHOW:
+        rows.append({"tag": "div", "text": {"tag": "lark_md", "content": f"…等共 {len(plan.single)} 人"}})
+    return rows
+
+
 def _result_card(plan: Plan, label: str, dry: bool, done, had, would, failed, abort, rows: list[dict], remove: bool,
                  kind: str) -> dict:
     verb = "移除" if remove else "新增"
     nothing = not dry and not done and not failed and bool(had)           # everybody already was as asked: nothing changed
-    title = ("试运行" if dry else ("部分失败" if kind == ESCALATE else
-                                  (f"没有需要{verb}的（本来就{'没有' if remove else '有'}）" if nothing else f"已{verb}权限")))
+    total = len(plan.single) + len(plan.multi) + len(plan.problems)      # everybody the request named
+    title = "试运行" if dry else f"已完成 {len(done)}/{total}"             # x = people changed, y = everybody asked for
     color = "yellow" if dry else ("red" if kind == ESCALATE else ("green" if done else "grey"))
     t = plan.target
     n = len(plan.single)
@@ -915,9 +946,10 @@ def _result_card(plan: Plan, label: str, dry: bool, done, had, would, failed, ab
         chips.append(f"⏭ {'本来就没有' if remove else '本来就有，已跳过'} {len(had)} 人")
     if failed:
         chips.append(f"❌ **失败 {len(failed)} 人**")
-    head = (f"**{label}**\n👤 **{'移除谁的权限' if remove else '新增谁的权限'}**（{who} 共 {n} 人）\n{_people(plan.single)}\n\n"
+    head = (f"**{label}**\n👤 **{'移除谁的权限' if remove else '新增谁的权限'}**（{who} 共 {n} 人）\n\n"
             + "　".join(chips))                      # whose permissions, right at the top
     els: list[dict] = [{"tag": "div", "text": {"tag": "lark_md", "content": head}}]
+    els += _people_columns(plan, done, had, would, failed, remove, dry)
     if failed:
         els.append({"tag": "div", "text": {"tag": "lark_md", "content": "**失败：**\n" + "\n".join(
             f"· {w.user_no}（{str(r)[:60]}）" for w, r in failed[:SHOW])}})
@@ -939,7 +971,7 @@ def _result_card(plan: Plan, label: str, dry: bool, done, had, would, failed, ab
             els.append({"tag": "div", "text": {"tag": "lark_md", "content": body}})
     extra = []
     if plan.multi:
-        extra.append(f"**多站点临时工 {len(plan.multi)} 人，未修改，请人工确认：**\n{_people(plan.multi)}")
+        extra.append(f"多站点临时工 {len(plan.multi)} 人没有修改（上表标 ⚠️），请人工确认。")
     if plan.left:
         extra.append(f"离职临时工 {plan.left} 人已忽略。")
     if plan.problems:
@@ -947,20 +979,6 @@ def _result_card(plan: Plan, label: str, dry: bool, done, had, would, failed, ab
     if extra:
         els.append({"tag": "hr"})
         els.append({"tag": "div", "text": {"tag": "lark_md", "content": "\n\n".join(extra)}})
-    if done and not dry and not failed and not abort:         # the closing reassurance: everything was written AND read back
-        rest = len(plan.problems) + len(plan.multi)
-        left = f"\n另有 {rest} 人没有处理（见上，需要人工确认），其余都已完成。" if rest else ""
-        skipped = f"\n（{len(had)} 人本来就{'没有' if remove else '有'}，已跳过）" if had else ""
-        who_n = f"{len(done)} 人" if len(done) > 1 else "这 1 个人"
-        if remove:
-            checks = ["☑ 已写入 DMS", "☑ 已重新读取每个人的菜单：这个菜单已经去掉", "☑ 其他权限一项没动"]
-            line = f"**{who_n}**的「{label}」权限已去掉"
-        else:
-            checks = ["☑ 已写入 DMS", "☑ 已重新读取每个人的菜单：新权限都在", "☑ 原来的权限一项没少"]
-            line = f"**{who_n}**已开通「{label}」（含它下面的子菜单）"
-        els.append({"tag": "hr"})
-        els.append({"tag": "div", "text": {"tag": "lark_md", "content":
-                    ("🎉 **全部搞定，可以放心了**\n" if not rest else "🎉 **能处理的都搞定了**\n") + line + "\n" + "\n".join(checks) + skipped + left}})
     if done and not dry:
         els.append({"tag": "note", "elements": [{"tag": "plain_text", "content":
                     "发「撤回」可以取消这次" + ("移除" if remove else "新增") + "的权限。"}]})
