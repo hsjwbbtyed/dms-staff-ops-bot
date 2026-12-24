@@ -66,6 +66,7 @@ from .router import (off_topic, MULTI, _squash, MAX_QUERY_TARGETS, CHANGE_PHONE,
 log = logging.getLogger(__name__)
 
 # route.feature / card act -> the feature key used by BOT_OPEN_FEATURES and the help text
+_WORKING: contextvars.ContextVar = contextvars.ContextVar("working_cards", default=[])     # ids of the 「正在处理」 cards of this message
 _CUR_TEXT: contextvars.ContextVar[str] = contextvars.ContextVar("cur_text", default="")
 _CUR_WHO: contextvars.ContextVar[tuple] = contextvars.ContextVar("cur_who", default=("", ""))      # (requester open_id, chat_id) of the message being handled
 _KEY = {BULK_RESIGN: "status", STATUS: "status", RESET: "reset", GRANT: "grant", FLEET: "fleet", FLEET_BATCH: "fleet", FLEET_REMOVE: "fleet", FLEET_MULTI: "fleet", FLEET_SWAP: "fleet", DRIVER_FIRST: "fleet", MULTI: "fleet", QUERY: "query", QUERY_ORG: "query", QUERY_SITE: "query", UNDO: "fleet",
@@ -1098,6 +1099,23 @@ class StaffOpsBot:
         rest = re.sub(r"@_user_\d+|[查搜看]|\b(?:find|check|query|search)\b|\s", "", text, flags=re.I)
         return bool(rest) and "*" not in rest
 
+    def _working(self, ctx: Ctx, people: int = 0) -> None:
+        """Answer at once: the emoji on the message and a small 「正在处理」 card. The slow part (DMS / Lark lookups) goes on behind it;
+        the card is removed when the real answer is out (see _handle). Event-driven: nothing waits or polls for it."""
+        try:
+            self.lark.react(ctx.message_id, self.cfg.ack_emoji)
+            who = f"（约 {people} 个人）" if people else ""
+            card = {"config": {"wide_screen_mode": True},
+                    "header": {"title": {"tag": "plain_text", "content": "⏳ 收到，正在处理"}, "template": "grey"},
+                    "elements": [{"tag": "div", "text": {"tag": "lark_md", "content":
+                                  f"正在查人、核对菜单{who}，一般几秒钟；人多或第一次读通讯录会慢一点，**请不要重复发**。\n"
+                                  "查完会弹确认卡，**你点确认后才会真正修改**，现在什么都还没改。"}}]}
+            mid = self.lark.send_card_id(ctx.chat_id, card)
+            if mid:
+                _WORKING.get().append(mid)
+        except Exception:  # noqa: BLE001 - a courtesy, never a reason to fail the command
+            log.exception("could not send the working card")
+
     MAX_MENTIONS = 30
 
     def _mentions_to_jobs(self, ctx: Ctx, text: str) -> tuple[str | None, str]:
@@ -1107,20 +1125,28 @@ class StaffOpsBot:
             return None, f"一次最多 @ {self.MAX_MENTIONS} 个人，你 @ 了 {len(ctx.mentions)} 个，请分批发。"
         got: list[str] = []
         skipped: list[str] = []
-        for key, open_id in ctx.mentions:
+
+        def lookup(item):
+            key, open_id = item
             try:
                 emp = (self.lark.employee_no(open_id) or "").strip()
             except Exception:  # noqa: BLE001 - one failed lookup must not stop the others
                 log.exception("lark employee_no lookup failed")
                 emp = ""
-            if emp and re.fullmatch(r"[A-Za-z]{0,3}\d{4,9}", emp):
-                text = text.replace(key, f" {emp.upper()} ")
-                got.append(emp.upper())
-            else:
+            name = ""
+            if not (emp and re.fullmatch(r"[A-Za-z]{0,3}\d{4,9}", emp)):
                 try:
                     name = self.lark.user_name(open_id)
                 except Exception:  # noqa: BLE001
                     name = ""
+            return key, emp, name
+        with ThreadPoolExecutor(max_workers=8) as ex:                 # one Lark call per person: all at once, not one after another
+            looked = list(ex.map(lookup, ctx.mentions))
+        for key, emp, name in looked:
+            if emp and re.fullmatch(r"[A-Za-z]{0,3}\d{4,9}", emp):
+                text = text.replace(key, f" {emp.upper()} ")
+                got.append(emp.upper())
+            else:
                 skipped.append(name or key)
                 text = text.replace(key, " ")
         self.audit.log(feature=GRANT, event="mentions_resolved", requester=ctx.requester, chat_id=ctx.chat_id,
@@ -1133,9 +1159,16 @@ class StaffOpsBot:
     def _handle(self, ctx: Ctx, text: str) -> None:
         t0 = time.monotonic()
         tok = SILENT.set(ctx.auto)
+        wtok = _WORKING.set([])
         try:
             self._handle_inner(ctx, text)
         finally:
+            for mid in _WORKING.get():                  # the 「正在处理」 card has done its job: the real answer is out (or failed)
+                try:
+                    self.lark.recall(mid)
+                except Exception:  # noqa: BLE001
+                    log.exception("could not remove the working card")
+            _WORKING.reset(wtok)
             SILENT.reset(tok)
             PIN.set(None)                                       # a pinned person (by 员工ID) is only for this one message
             log.info("handled msg=%s in %d ms", ctx.message_id, (time.monotonic() - t0) * 1000)
@@ -1154,6 +1187,9 @@ class StaffOpsBot:
                 return self.lark.reply(ctx.message_id, self._help(ctx.requester, ctx.private))
             if r.feature == RECALL_MSG:
                 return self._recall_messages(ctx, r.count)
+            if (r.feature == GRANT and not ctx.auto and self.cfg.grant.enabled and self._grant_room(ctx.private, ctx.requester)
+                    and not self._access(self.cfg.grant, ctx.chat_id, ctx.requester, "grant")):     # only for somebody who is allowed anyway
+                self._working(ctx, len(r.phones) + len(ctx.mentions) + len(re.findall(r"@(?!_user_\d)\S", text)))
             r = self._reroute(r, ctx)
             if ctx.auto and not self._auto_ok(r, text):         # no @: only exactly what was enabled (a 加权限 that turned out to be menus is not)
                 log.info("auto-detect: %s is not enabled for no-@ messages, ignored", r.feature)
@@ -2505,6 +2541,8 @@ class StaffOpsBot:
         if self.cfg.dms_keepalive_s > 0:
             threading.Thread(target=self.keepalive_loop, daemon=True).start()
         self.reconcile_chats()
+        if self.cfg.grant.enabled:                       # read the Lark directory once now, so the first @-names grant is not the slow one
+            self._pool.submit(self.lark.directory)
         handler = (lark.EventDispatcherHandler.builder("", "")
                    .register_p2_im_message_receive_v1(self.on_message)
                    .register_p2_card_action_trigger(self.on_card)

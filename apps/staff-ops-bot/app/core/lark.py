@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextvars
 import json
 import logging
+import threading
 import time
 
 import lark_oapi as lark
@@ -224,7 +225,8 @@ class Lark:
             except Exception:  # noqa: BLE001 - the directory is a convenience: typed numbers still work
                 log.exception("directory walk failed")
             return list(users.values())
-        return self._cached("directory", fetch) or []
+        with self.__dict__.setdefault("_dir_lock", threading.Lock()):       # two requests at once walk the tree once
+            return self._cached("directory", fetch) or []
 
     def identity(self, open_id: str, chat_id: str) -> dict:
         """Who + where, for the operation log."""

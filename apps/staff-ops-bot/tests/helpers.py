@@ -128,13 +128,18 @@ class FakeLark:
         if message_id in self.recall_fails:
             return False
         self.recalled.append(message_id)
+        entry = getattr(self, "_by_id", {}).get(message_id)
+        if entry is not None:                           # a card the bot sent with send_card_id disappears from the chat
+            self.sent[:] = [x for x in self.sent if x is not entry]
         return True
     def react(self, message_id, emoji=""):
         self.reactions.append(message_id)
         self.reaction_emojis = getattr(self, "reaction_emojis", []) + [emoji or "DONE"]
     def send_card_id(self, chat_id, card):
-        self.sent.append(("interactive", card))
+        entry = ("interactive", card)
+        self.sent.append(entry)
         self.card_ids = getattr(self, "card_ids", []) + [f"pm_{len(self.sent)}"]
+        self.__dict__.setdefault("_by_id", {})[self.card_ids[-1]] = entry
         return self.card_ids[-1]
 
     def update_card(self, message_id, card):

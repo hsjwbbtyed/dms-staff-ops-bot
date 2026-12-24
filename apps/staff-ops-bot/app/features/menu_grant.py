@@ -19,6 +19,7 @@ import logging
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 from ..core.audit import Audit
@@ -442,61 +443,71 @@ class MenuGrantService:
             return dataclasses.replace(hit, target=target)
         return self._classify_phones_raw(target, phones)
 
+    CLASSIFY_WORKERS = 4
+
     def _classify_phones_raw(self, target: Target, phones: tuple[str, ...]) -> Plan:
+        """Each number is looked up on its own (4 at a time: the DMS round trips are the slow part), then the answers are merged
+        in the order typed, so "same person twice" and the order of the card never depend on which lookup finished first."""
+        if len(phones) > 1:
+            with ThreadPoolExecutor(max_workers=self.CLASSIFY_WORKERS) as ex:
+                results = list(ex.map(self._classify_one, phones))
+        else:
+            results = [self._classify_one(raw) for raw in phones]
         ok: list[TempWorker] = []
         problems: list[str] = []
-        for raw in phones:
-            job = bool(_JOB.fullmatch(raw))
-            dg = digits(raw)
-            phone = ""
-            if not job:
-                phone, _err = validate_phone(raw)                   # no length rule: whatever digits were typed are looked up
-            if not (job or phone):
-                problems.append(f"{raw}：没有识别到号码")
-                continue
-            tag = raw.upper() if job else phone
-            try:
-                found, via = [], ""
-                # every number is looked up every way that fits: an employee number first when it looks like one, a phone
-                # number first otherwise; the second way is the fallback (labour workers' numbers come in all lengths)
-                steps = ([("job", raw)] + ([("phone", dg)] if len(dg) >= 7 else [])) if job else \
-                        ([("phone", phone)] if len(dg) >= 7 else []) + [("job", dg)]
-                for how, val in steps:
-                    found = self._by_job(val) if how == "job" else self.dms.search_internal_by_phone(val)
-                    if found:
-                        via = how
-                        break
-                if not found:
-                    problems.append(f"{tag}：内部员工里查不到（手机号、员工工号都试过）")
-                    continue
-                if len(found) > 1:
-                    problems.append(f"{tag}：匹配到 {len(found)} 个员工，请人工处理")
-                    continue
-                detail = self.dms.get_detail(found[0].user_id_str)
-                if via == "job":
-                    phone = digits(detail.get("phoneNumber", "")) or tag
-            except DmsAuthError:
-                raise
-            except DmsError as e:                      # one bad lookup must not sink the rest
-                problems.append(f"{tag}：查询失败（{str(e)[:40]}）")
-                continue
-            if via == "phone" and not same_phone(detail.get("phoneNumber", ""), phone):
-                problems.append(f"{tag}：详情里的手机号与查询不一致，请人工处理")
-            elif str(detail.get("status", "")) != ACTIVE:
-                problems.append(f"{tag}：已离职，未处理")
-            elif any(w.user_id_str == found[0].user_id_str for w in ok):
-                problems.append(f"{tag}：与前面的号码是同一个人，已合并")
+        for worker, msg in results:
+            if worker is None:
+                problems.append(msg)
+            elif any(w.user_id_str == worker.user_id_str for w in ok):
+                problems.append(f"{msg}：与前面的号码是同一个人，已合并")
             else:
-                uid = found[0].user_id or int(detail.get("userId") or 0)      # search record first (HAR-verified)
-                if not uid:
-                    problems.append(f"{tag}：取不到用户 ID，请人工处理")
-                    continue
-                ok.append(TempWorker(
-                    user_id=uid, user_id_str=found[0].user_id_str, user_no=found[0].user_no,
-                    name_masked=found[0].name_masked, name=detail.get("userName") or "", status=ACTIVE,
-                    groups=tuple(x.strip() for x in found[0].group_names.split(",") if x.strip()),
-                    phone=phone, mold=found[0].mold or str(detail.get("userMold", "")), job_number=found[0].job_number or ""))
+                ok.append(worker)
         return Plan(target, tuple(ok), (), 0, tuple(problems))
+
+    def _classify_one(self, raw: str) -> tuple[TempWorker | None, str]:
+        """One typed number -> (the person, its tag) or (None, why not). Only a unique, active, verified match counts."""
+        job = bool(_JOB.fullmatch(raw))
+        dg = digits(raw)
+        phone = ""
+        if not job:
+            phone, _err = validate_phone(raw)                   # no length rule: whatever digits were typed are looked up
+        if not (job or phone):
+            return None, f"{raw}：没有识别到号码"
+        tag = raw.upper() if job else phone
+        try:
+            found, via = [], ""
+            # every number is looked up every way that fits: an employee number first when it looks like one, a phone
+            # number first otherwise; the second way is the fallback (labour workers' numbers come in all lengths)
+            steps = ([("job", raw)] + ([("phone", dg)] if len(dg) >= 7 else [])) if job else \
+                    ([("phone", phone)] if len(dg) >= 7 else []) + [("job", dg)]
+            for how, val in steps:
+                found = self._by_job(val) if how == "job" else self.dms.search_internal_by_phone(val)
+                if found:
+                    via = how
+                    break
+            if not found:
+                return None, f"{tag}：内部员工里查不到（手机号、员工工号都试过）"
+            if len(found) > 1:
+                return None, f"{tag}：匹配到 {len(found)} 个员工，请人工处理"
+            detail = self.dms.get_detail(found[0].user_id_str)
+            if via == "job":
+                phone = digits(detail.get("phoneNumber", "")) or tag
+        except DmsAuthError:
+            raise
+        except DmsError as e:                      # one bad lookup must not sink the rest
+            return None, f"{tag}：查询失败（{str(e)[:40]}）"
+        if via == "phone" and not same_phone(detail.get("phoneNumber", ""), phone):
+            return None, f"{tag}：详情里的手机号与查询不一致，请人工处理"
+        if str(detail.get("status", "")) != ACTIVE:
+            return None, f"{tag}：已离职，未处理"
+        uid = found[0].user_id or int(detail.get("userId") or 0)      # search record first (HAR-verified)
+        if not uid:
+            return None, f"{tag}：取不到用户 ID，请人工处理"
+        return TempWorker(
+            user_id=uid, user_id_str=found[0].user_id_str, user_no=found[0].user_no,
+            name_masked=found[0].name_masked, name=detail.get("userName") or "", status=ACTIVE,
+            groups=tuple(x.strip() for x in found[0].group_names.split(",") if x.strip()),
+            phone=phone, mold=found[0].mold or str(detail.get("userMold", "")), job_number=found[0].job_number or ""), tag
 
     def _resolve_menu(self, rest: str, base: dict) -> tuple[tuple[tuple[int, str], dict] | None, Outcome | None]:
         system, menu_text, bad = self._find_system(rest)

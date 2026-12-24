@@ -1051,3 +1051,24 @@ def test_a_grant_with_plain_text_at_names_resolves_through_the_directory(tmp_pat
     lark.sent.clear(); lark.replies.clear()
     b._handle(CTX, "@_user_1 加权限 @Nobody Here 站点PDA 站点签入")
     assert not lark.sent and "没找到" in lark.replies[-1]
+
+
+def test_a_grant_is_answered_at_once_with_a_working_card_that_is_removed_when_the_real_answer_is_out(tmp_path):
+    fake = FakeMenuDms()
+    b, lark = _bot(tmp_path, fake)
+    sent_ids, recalled = [], []
+    lark.send_card_id = lambda chat, card: (sent_ids.append(card), "pm_work")[1]
+    lark.recall = lambda mid: recalled.append(mid) or True
+    seen_at_the_time = []
+    real = b._reroute
+    b._reroute = lambda r, ctx: (seen_at_the_time.append(list(sent_ids)), real(r, ctx))[1]
+    b.cfg = b.cfg
+    b._handle(Ctx("ou_1", "oc_1", "om_w"), "@_user_1 加权限 DFW01 站点PDA 站点签入")
+    assert seen_at_the_time and len(seen_at_the_time[0]) == 1                          # the card was out BEFORE the slow part began
+    assert "正在处理" in sent_ids[0]["header"]["title"]["content"] and "什么都还没改" in str(sent_ids[0])
+    assert recalled == ["pm_work"]                                                      # and it is gone once the confirm card is out
+    assert lark.reactions == ["om_w"] and any(t == "interactive" for t, _c in lark.sent)
+    # a stranger gets no working card (and nothing else)
+    sent_ids.clear(); recalled.clear()
+    b._handle(Ctx("ou_x", "oc_1", "om_x"), "@_user_1 加权限 DFW01 站点PDA 站点签入")
+    assert sent_ids == [] and recalled == []
