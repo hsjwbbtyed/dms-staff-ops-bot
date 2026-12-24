@@ -426,7 +426,7 @@ class StaffOpsBot:
                 # "779-703-4353" / "779 703 4353" / "(779) 703-4353" are ONE number; commas, spaces between numbers separate them
                 vals[name] = "\n".join(_squash(raw.replace("，", " ").replace(",", " ").replace("、", " ")).split())
             elif name == "phones":                              # 手机号/工号: spaces, commas or 、 between them
-                vals[name] = " ".join(raw.replace("，", " ").replace(",", " ").replace("、", " ").split())
+                vals[name] = " ".join(re.sub(r"[,，、;；]", " ", unicodedata.normalize("NFKC", raw)).split())     # full-width digits / commas too
             else:
                 vals[name] = " ".join(raw.split())
         if not self.limiter.allow(clicker):

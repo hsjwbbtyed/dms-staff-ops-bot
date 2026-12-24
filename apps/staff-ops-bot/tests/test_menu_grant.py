@@ -971,3 +971,30 @@ def test_a_grant_takes_people_by_name_number_and_phone_mixed(tmp_path):
     lark.sent.clear(); lark.replies.clear()
     b._handle(CTX, "@_user_1 加权限 重名 站点PDA 站点签入")
     assert lark.replies and "同名" in lark.replies[-1] and not lark.sent                # two people with that name: nothing granted
+
+
+def test_the_menu_has_one_grant_form_for_one_or_many_people(tmp_path):
+    from app.router import MENU_FORMS, MENU_ITEMS
+    assert "单人或多人" in MENU_ITEMS["grant"][0] and "姓名" in MENU_ITEMS["grant"][1] and "@" in MENU_ITEMS["grant"][1]
+    title, fields, tpl = MENU_FORMS["grant"]
+    assert [f[0] for f in fields] == ["op", "phones", "menu"] and "姓名" in fields[1][1] and "单人" in fields[1][1]
+    fake = FakeMenuDms()
+    cfg = Config(grant=FeatureCfg(True, False, ["oc_1"], ["ou_1"]), bot_allowed_open_ids=["ou_1"])
+    lark = FakeLark()
+    b = StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "f.db")), lark)
+    b._handle(Ctx("ou_1", "oc_1", "om_1", private=True), "@_user_1 菜单")
+    labels = [e["actions"][0]["text"]["content"] for e in lark.sent[-1][1]["elements"] if e["tag"] == "action"]
+    assert any("菜单权限" in x and "单人或多人" in x for x in labels)                       # the button is in the menu
+    seen = []
+    b._pool.submit = lambda fn, ctx, text: seen.append(text)
+    b._send_form("oc_1", "om_f", "ou_1", "grant", True)
+    submit = lark.sent[-1][1]["elements"][0]["elements"][-1]["value"]
+    from types import SimpleNamespace as NS
+
+    def go(phones):
+        ev = NS(event=NS(action=NS(value=submit, form_value={"op": "加权限", "phones": phones, "menu": "站点签入"}),
+                         operator=NS(open_id="ou_1"), context=NS(open_chat_id="oc_1", open_message_id="c")))
+        return b.on_card(ev).toast.content
+    assert "已提交" in go("7725550001") and seen[-1] == "加权限 7725550001 站点签入"                          # one number: one person
+    assert "已提交" in go("７７２５５５０００１，7725550002；GL2003\n张三、John Smith")
+    assert seen[-1] == "加权限 7725550001 7725550002 GL2003 张三 John Smith 站点签入"                       # many, any separator, full-width too
