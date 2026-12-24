@@ -11,11 +11,13 @@ Not undoable by 撤回 (no snapshot of internal records); the audit log has ever
 from __future__ import annotations
 
 import logging
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from types import SimpleNamespace as NS
 
 from ..core.audit import Audit
+from ..core.parallel import WRITE_WORKERS, run_all
 from ..core.card import with_cancel
 from ..core.dms import ACTIVE, LEFT, DmsAuthError, DmsClient, DmsError, DmsRateLimited, TempWorker
 from ..core.outcome import CONFIRM, DONE, DRY, ESCALATE, INVALID, NOTFOUND, TOKEN_HELP, Ctx, Outcome
@@ -149,35 +151,46 @@ class BulkResignService:
             if dry:
                 self.audit.log(event="dry_run", detail=f"{what} n={len(plan.people)}", **base)
                 return Outcome(DRY, f"[试运行] 将把 {len(plan.people)} 人设为离职（{what}），未写入 DMS。")
-            streak = 0
             tick = progress or (lambda done_n, failed_n, total, name: None)
             total = len(plan.people)
             tick(0, 0, total, "")
-            for w in plan.people:
+            lock = threading.Lock()
+            streak = [0]
+
+            def one(w):
+                """One person; a few run at a time. A DMS refusal is recorded; an auth failure is raised to the caller."""
                 wb = dict(base, target_user_no=w.user_no)
                 try:
                     detail = self.dms.get_detail(w.user_id_str)                      # re-read: write exactly what is there now
                     if str(detail.get("status", "")) != ACTIVE or str(detail.get("userMold", "")) != KINDS[kind]:
-                        continue                                                      # changed meanwhile: leave it
+                        return "same"                                                 # changed meanwhile: leave it
                     self.audit.log(event="attempt", detail=what, **wb)               # log BEFORE writing
                     self.dms.update_internal_status(detail, LEFT)
                     after = self.dms.get_detail(w.user_id_str)
                     if str(after.get("status", "")) != LEFT:
                         raise DmsError(None, "saved but the status is not 离职 afterwards")
                     self.audit.log(event="ok", detail=what, **wb)
-                    done.append(w)
-                    streak = 0
-                    tick(len(done), len(failed), total, w.name)
+                    with lock:
+                        done.append(w)
+                        streak[0] = 0
+                    return "done"
                 except DmsAuthError:
                     raise
                 except (DmsError, DmsRateLimited) as e:
                     self.audit.log(event="dms_error", detail=str(e), **wb)
-                    failed.append((w, str(e)[:80]))
-                    tick(len(done), len(failed), total, w.name)
-                    streak += 1
-                    if streak >= MAX_CONSECUTIVE_FAILS:
-                        abort = f"连续 {streak} 人失败，已中止：{e}"
-                        break
+                    with lock:
+                        failed.append((w, str(e)[:80]))
+                        streak[0] += 1
+                    return ("failed", str(e))
+
+            def stops(res) -> bool:
+                with lock:
+                    return streak[0] >= MAX_CONSECUTIVE_FAILS
+
+            run_all(plan.people, one, WRITE_WORKERS, stop=stops,
+                    on_done=lambda _n, _res: tick(len(done), len(failed), total, ""))
+            if streak[0] >= MAX_CONSECUTIVE_FAILS:
+                abort = f"连续 {streak[0]} 人失败，已中止：{failed[-1][1]}"
         except DmsAuthError as e:
             out = self._auth(e, base)
             return Outcome(out.kind, out.text + (f"\n已设为离职 {len(done)} 人。" if done else ""), out.owner_note)

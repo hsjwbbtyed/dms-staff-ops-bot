@@ -12,6 +12,7 @@ import logging
 from dataclasses import dataclass, replace
 
 from ..core.audit import Audit
+from ..core.parallel import SKIPPED, WRITE_WORKERS, run_all
 from ..core.card import with_cancel
 from ..core.dms import per_user, LEFT, STATUS_NAME, DmsAuthError, DmsClient, DmsError, DmsRateLimited, Staff, same_phone
 from ..core.outcome import (CONFIRM, DENIED, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, TOKEN_HELP, Ctx,
@@ -131,8 +132,8 @@ class StatusService:
         if len(phones) > MAX_BATCH:
             return Outcome(INVALID, f"一次最多 {MAX_BATCH} 个人，你发了 {len(phones)} 个，请分批。"), None
         plans, problems, seen = [], [], set()
-        for i, ph in enumerate(phones):
-            out, plan = self.prepare(ph, status, ctx, force_dry, staff=(pinned or {}).get(ph))
+        results = run_all(phones, lambda ph: self.prepare(ph, status, ctx, force_dry, staff=(pinned or {}).get(ph)))      # a few people at a time
+        for ph, (out, plan) in zip(phones, results):
             if out.kind == CONFIRM and plan:
                 if plan.staff.user_id_str in seen:
                     problems.append(f"{ph}：和前面是同一个人，只算一次")
@@ -141,9 +142,6 @@ class StatusService:
                 plans.append(plan)
                 continue
             problems.append(f"{ph}：{out.text}")
-            if out.kind in (ESCALATE, DENIED) and out.text.startswith(_STOP):
-                problems.extend(f"{p}：没有检查（前面 DMS 出了问题）" for p in phones[i + 1:])
-                break
         if not plans:
             return Outcome(INVALID, "没有可以执行的人：\n" + "\n".join(f"· {x}" for x in problems)), None
         return Outcome(CONFIRM, ""), BatchPlan(tuple(plans), tuple(problems))
@@ -156,12 +154,22 @@ class StatusService:
         target = STATUS_NAME[status]
         items = list(items)[:MAX_BATCH]
         tick = progress or (lambda *_a: None)
-        for uid, phone in items:
-            tick(len(done) + len(same), len(failed) + len(skipped), len(items), "·")
-            if stop:
+        def one(item):
+            uid, phone = item
+            return self.execute(str(uid), str(phone), status, force_dry, ctx)
+
+        def stops(out) -> bool:
+            return out.kind in (ESCALATE, DENIED) and out.text.startswith(_STOP)
+
+        def progress_now(_n, res):
+            fin = [r for r in res if r is not SKIPPED]
+            ok = sum(1 for r in fin if r.kind in (DONE, DRY, NOOP))
+            tick(ok, len(fin) - ok, len(items), "·")
+        results = run_all(items, one, WRITE_WORKERS, stop=stops, on_done=progress_now)         # a few at a time; DMS trouble stops the rest
+        for (uid, phone), out in zip(items, results):
+            if out is SKIPPED:
                 skipped.append(str(phone))
                 continue
-            out = self.execute(str(uid), str(phone), status, force_dry, ctx)
             line = out.text.replace("\n", " ")
             if out.kind in (DONE, DRY):
                 done.append(line)
@@ -171,8 +179,6 @@ class StatusService:
                 failed.append(line)
                 if out.owner_note:
                     notes.append(out.owner_note)
-                if out.kind in (ESCALATE, DENIED) and out.text.startswith(_STOP):
-                    stop = True
         tick(len(done) + len(same), len(failed) + len(skipped), len(items), "")
         head = (f"批量改为「{target}」：成功 {len(done)} 人" + (f"，无需修改 {len(same)} 人" if same else "")
                 + (f"，失败 {len(failed)} 人" if failed else "") + (f"，未处理 {len(skipped)} 人" if skipped else "") + "。")

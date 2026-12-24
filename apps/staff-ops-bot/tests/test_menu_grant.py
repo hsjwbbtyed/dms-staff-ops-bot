@@ -299,11 +299,11 @@ def test_phone_mode_execute_writes_only_verified_people_and_reports_rest(tmp_pat
     s, db = svc(tmp_path, fake)
     out = s.execute(None, 4, 16790, False, CTX, PHONES)
     assert out.kind == DONE and "已新增 2 人" in out.text and "5 个号码未处理" in out.text
-    assert [b["userIdStr"] for b in fake.binds] == ["P1", "P2"]
-    assert fake.binds[0]["list"][0] == {"menuId": 16790, "userId": 2001, "systemType": 4, "parentNode": 16789}
+    assert sorted(b["userIdStr"] for b in fake.binds) == ["P1", "P2"]                     # written a few at a time: any order
+    assert next(b for b in fake.binds if b["userIdStr"] == "P1")["list"][0] == {"menuId": 16790, "userId": 2001, "systemType": 4, "parentNode": 16789}
     assert fake.searches == []                       # never went through the site/group search
     rows = sqlite3.connect(db).execute("select phone_masked from audit where event='ok'").fetchall()
-    assert rows == [("772***0001",), ("772***0002",)]
+    assert sorted(rows) == [("772***0001",), ("772***0002",)]
 
 
 def test_phone_mode_nobody_valid_and_too_many(tmp_path):
@@ -352,7 +352,7 @@ def test_dry_run_and_phone_mode_current_menus(tmp_path):
     out = svc(tmp_path, FakeMenuDms(), dry=True)[0].execute(14, 4, 16790, False, CTX)
     assert out.kind == DRY and "目前的菜单权限" not in out.text
     out = svc(tmp_path, FakeMenuDms())[0].execute(None, 4, 16790, False, CTX, PHONES)
-    assert "· 2001 李**" in out.text and "站点PDA（2 项）入库、入库/站点签入" in out.text
+    assert "· 2001 李2001" in out.text and "站点PDA（2 项）入库、入库/站点签入" in out.text
 
 
 def test_a_bare_add_that_names_a_menu_system_runs_the_menu_feature(tmp_path):
@@ -1082,3 +1082,48 @@ def test_a_grant_is_answered_at_once_with_a_working_card_that_is_removed_when_th
     sent_ids.clear(); recalled.clear()
     b._handle(Ctx("ou_x", "oc_1", "om_x"), "@_user_1 加权限 DFW01 站点PDA 站点签入")
     assert sent_ids == [] and recalled == []
+
+
+def test_run_all_keeps_the_order_stops_new_work_and_raises_errors():
+    import threading, time
+    from app.core.parallel import SKIPPED, run_all
+    seen_threads = set()
+
+    def slow(x):
+        seen_threads.add(threading.get_ident())
+        time.sleep(0.05 if x % 2 else 0.01)                    # later ones finish first
+        return x * 10
+    done = []
+    assert run_all(range(8), slow, workers=4, on_done=lambda n, res: done.append(n)) == [x * 10 for x in range(8)]
+    assert len(seen_threads) > 1 and done == list(range(1, 9))                       # several at once; one callback per finished person
+    res = run_all(range(6), lambda x: x, workers=1, stop=lambda r: r == 2)            # a stop rule: nobody after it is started
+    assert res[:3] == [0, 1, 2] and all(r is SKIPPED for r in res[3:])
+
+    def boom(x):
+        if x == 3:
+            raise ValueError("auth")
+        return x
+    try:
+        run_all(range(6), boom, workers=2)
+        assert False
+    except ValueError:
+        pass
+    assert run_all([], slow) == []
+
+
+def test_a_batch_command_gets_the_working_card_too_and_a_stranger_does_not(tmp_path):
+    from app.bot import StaffOpsBot
+    fake = FakeMenuDms()
+    cfg = Config(fleet=FeatureCfg(True, True, ["oc_1"], ["ou_1"]), bot_allowed_open_ids=["ou_1"])
+    lark = FakeLark()
+    cards, gone = [], []
+    lark.send_card_id = lambda chat, card: (cards.append(card), "pm_w")[1]
+    lark.recall = lambda mid: gone.append(mid) or True
+    b = StaffOpsBot(cfg, fake.client(), Audit(str(tmp_path / "w.db")), lark)
+    b._handle(Ctx("ou_1", "oc_1", "om_b1"), "@_user_1 添加 7725550001 7725550002 DFW01 Driver")
+    assert len(cards) == 1 and "正在处理" in cards[0]["header"]["title"]["content"] and "（2 个人）" in str(cards[0]) and gone == ["pm_w"]
+    cards.clear(); gone.clear()
+    b._handle(Ctx("ou_x", "oc_1", "om_b2"), "@_user_1 添加 7725550001 7725550002 DFW01 Driver")
+    assert cards == []
+    b._handle(Ctx("ou_1", "oc_1", "om_b3"), "@_user_1 添加 7725550001 DFW01 Driver")           # one person: quick, no card
+    assert cards == []

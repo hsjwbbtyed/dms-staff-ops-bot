@@ -1867,7 +1867,7 @@ def test_batch_swap_one_new_fleet_for_every_number_one_card_per_person_results_a
     b, lark = _bot(tmp_path, fake)
     b._handle(CTX, "@_user_1 " + text)
     end = time.time() + 5
-    while not lark.sent and time.time() < end:
+    while not (len(lark.sent) == 1 and "将把" in str(lark.sent[0])) and time.time() < end:     # the 「正在处理」 card first, then it is replaced by the confirm card
         time.sleep(0.02)
     (_t, card), = lark.sent
     body = card["elements"][0]["text"]["content"]

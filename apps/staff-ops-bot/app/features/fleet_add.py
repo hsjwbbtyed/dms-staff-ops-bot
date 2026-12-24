@@ -28,6 +28,7 @@ import time
 from dataclasses import dataclass, replace
 
 from ..core.audit import Audit
+from ..core.parallel import SKIPPED, WRITE_WORKERS, run_all
 from ..core.textkey import norm_key
 from ..core.card import with_cancel
 from ..core.dms import per_user, ACTIVE, STATUS_NAME, DmsAuthError, DmsClient, DmsError, Group, Staff, same_phone
@@ -676,8 +677,9 @@ class FleetService:
         confirmation has to be sent on its own)."""
         if len(ops) > MAX_BATCH:
             return Outcome(INVALID, f"一次最多 {MAX_BATCH} 行，你发了 {len(ops)} 行，请分批。"), None
-        plans, problems, seen = [], [], set()
-        for i, (kind, phone, words) in enumerate(ops):
+        def check(op):
+            """One line -> (problem or None, plan or None, DMS trouble?). Lines are checked a few at a time."""
+            kind, phone, words = op
             label = phone
             tok, out, plan = None, None, None
             if re.fullmatch(r"(?i)gl\d{4,9}|\d{6}", phone):          # a line names the person by 员工ID / 工号
@@ -687,13 +689,11 @@ class FleetService:
                     raise
                 except Exception as e:  # noqa: BLE001
                     log.exception("batch employee-number lookup failed")
-                    problems.append(f"{label}：DMS 调用失败（{e}）")
-                    continue
+                    return f"{label}：DMS 调用失败（{e}）", None, False
                 if isinstance(miss, InternalOnly) and miss.staff is not None:
                     out = miss                                          # decided below: an internal employee
                 elif miss:
-                    problems.append(f"{label}：{miss.text}")
-                    continue
+                    return f"{label}：{miss.text}", None, False
                 else:
                     tok = PIN.set(pinned)                               # exactly this account, not whoever the phone finds
                     phone = ph
@@ -705,33 +705,36 @@ class FleetService:
                         PIN.reset(tok)
             if isinstance(out, InternalOnly) and out.staff is not None:      # an internal employee on this line
                 if not (allow_internal and self.internal):
-                    problems.append(f"{label}：内部员工，只有管理员可以改（或请单独发）")
-                    continue
+                    return f"{label}：内部员工，只有管理员可以改（或请单独发）", None, False
                 out, plan = self.internal.prepare(out.staff, words, ctx, dry, remove=(kind == "remove"))
                 if out.kind == CONFIRM and plan is not None and not isinstance(plan, Plan):
-                    problems.append(f"{label}：内部员工这一行要写多个组织，请单独发这一条")
-                    continue
+                    return f"{label}：内部员工这一行要写多个组织，请单独发这一条", None, False
             if out.kind == CONFIRM and isinstance(plan, MultiPlan):
-                problems.append(f"{label}：这一行要加多个岗位，要单独确认，请单独发这一条")
-                continue
+                return f"{label}：这一行要加多个岗位，要单独确认，请单独发这一条", None, False
             if out.kind == CONFIRM and isinstance(plan, Plan):
                 if plan.kind == "transfer":
-                    problems.append(f"{label}：这一条会让他退出另一个供应商的车队，要单独确认，请单独发这一条")
-                    continue
+                    return f"{label}：这一条会让他退出另一个供应商的车队，要单独确认，请单独发这一条", None, False
+                return None, plan, False
+            if out.kind == CONFIRM:                              # RemoveChoice: several of his posts fit
+                return f"{label}：有多个岗位符合，要单独选择，请单独发这一条（写具体一点的岗位名）", None, False
+            return f"{label}：{out.text}", None, out.kind in (ESCALATE,) and out.text.startswith(_STOP)
+
+        plans, problems, seen = [], [], set()
+        results = run_all(ops, check, stop=lambda r: r[2])
+        for (kind, phone, words), res in zip(ops, results):
+            if res is SKIPPED:
+                problems.append(f"{phone}：没有检查（前面 DMS 出了问题）")
+                continue
+            problem, plan, _trouble = res
+            if plan is not None:
                 key = (plan.staff.user_id_str, plan.group.group_id, plan.post_id, plan.remove)
                 if key in seen:
-                    problems.append(f"{label}：和前面重复，只算一次")
+                    problems.append(f"{phone}：和前面重复，只算一次")
                     continue
                 seen.add(key)
                 plans.append(plan)
-                continue
-            if out.kind == CONFIRM:                              # RemoveChoice: several of his posts fit
-                problems.append(f"{label}：有多个岗位符合，要单独选择，请单独发这一条（写具体一点的岗位名）")
             else:
-                problems.append(f"{label}：{out.text}")
-            if out.kind in (ESCALATE,) and out.text.startswith(_STOP):
-                problems.extend(f"{p}：没有检查（前面 DMS 出了问题）" for _k, p, _w in ops[i + 1:])
-                break
+                problems.append(problem)
         if not plans:
             return Outcome(INVALID, "没有可以执行的行：\n" + "\n".join(f"· {x}" for x in problems)), None
         return Outcome(CONFIRM, ""), BatchPlan(tuple(plans), tuple(problems))
@@ -743,17 +746,22 @@ class FleetService:
         done, same, failed, skipped, notes = [], [], [], [], []
         stop = False
         tick = progress or (lambda *_a: None)
-        for item in items:
-            tick(len(done) + len(same), len(failed) + len(skipped), len(items), "·")        # the progress bar: who is done so far
+        def one(item):
             uid, gid, pid, phone, rm = item[:5]
             internal = len(item) > 5 and bool(item[5])                  # a line that names an internal employee
-            if stop:
-                skipped.append(str(phone))
-                continue
             if internal and not (allow_internal and self.internal):
-                failed.append(f"{phone}：内部员工，没有权限修改（只有管理员可以）")
+                return Outcome(INVALID, f"{phone}：内部员工，没有权限修改（只有管理员可以）")
+            return (self.internal.execute if internal else self.execute)(str(uid), int(gid), int(pid), str(phone), dry, ctx, bool(rm))
+
+        def progress_now(_n, res):
+            fin = [r for r in res if r is not SKIPPED]
+            ok = sum(1 for r in fin if r.kind in (DONE, DRY, NOOP))
+            tick(ok, len(fin) - ok, len(items), "·")
+        results = run_all(items, one, WRITE_WORKERS, stop=lambda o: o.kind == ESCALATE and o.text.startswith(_STOP), on_done=progress_now)
+        for item, out in zip(items, results):
+            if out is SKIPPED:
+                skipped.append(str(item[3]))
                 continue
-            out = (self.internal.execute if internal else self.execute)(str(uid), int(gid), int(pid), str(phone), dry, ctx, bool(rm))
             line = out.text.replace("\n", " ")
             if out.kind in (DONE, DRY):
                 done.append(line)
@@ -763,8 +771,6 @@ class FleetService:
                 failed.append(line)
                 if out.owner_note:
                     notes.append(out.owner_note)
-                if out.kind == ESCALATE and out.text.startswith(_STOP):
-                    stop = True
         tick(len(done) + len(same), len(failed) + len(skipped), len(items), "")
         head = (f"批量添加 / 移除岗位：成功 {len(done)} 条" + (f"，无需修改 {len(same)} 条" if same else "")
                 + (f"，失败 {len(failed)} 条" if failed else "") + (f"，未处理 {len(skipped)} 条" if skipped else "") + "。")
@@ -1176,19 +1182,23 @@ class FleetService:
         if len(phones) > MAX_SWAP_BATCH:
             return Outcome(INVALID, f"一次最多 {MAX_SWAP_BATCH} 个号码，你给了 {len(phones)} 个，请分批。"), None
         plans, problems = [], []
-        for ph in phones:
-            out, plan = self.prepare_swap(ph, words, ctx, dry)
+        results = run_all(phones, lambda ph: self.prepare_swap(ph, words, ctx, dry),           # a few people at a time
+                          stop=lambda r: r[0].kind == ESCALATE and "登录已失效" in r[0].text)
+        for ph, res in zip(phones, results):
+            if res is SKIPPED:
+                continue
+            out, plan = res
             if out.kind == CONFIRM and isinstance(plan, SwapPlan):
                 plans.append(plan)
             elif out.kind == NOOP:
                 problems.append(f"{ph}：{out.text.splitlines()[0]}")
             else:
+                if out.kind == ESCALATE and "登录已失效" in out.text:
+                    return out, None
                 if isinstance(out, (FleetSuggest, SwapChoice)):          # needs a choice: send that one on its own
                     problems.append(f"{ph}：需要你选一下（车队名不明确，或他挂着多个车队），请单独发这一个")
                 else:
                     problems.append(f"{ph}：{out.text.splitlines()[0] if out.text else '不能处理'}")
-                if out.kind == ESCALATE and "登录已失效" in out.text:
-                    return out, None
         if not plans:
             return Outcome(INVALID, "没有可以换车队的人：\n" + "\n".join(f"· {x}" for x in problems)), None
         return Outcome(CONFIRM, f"{len(plans)} 人 → {plans[0].new_group.name}"), SwapBatchPlan(tuple(plans), tuple(problems))
@@ -1200,13 +1210,19 @@ class FleetService:
         done, failed, skipped, notes = [], [], [], []
         tick = progress or (lambda *_a: None)
         stop = False
-        for it in items:
-            tick(len(done), len(failed) + len(skipped), len(items), "·")
+        def one(it):
             uid, gid, oid, pids, phone = it
-            if stop:
-                skipped.append(str(phone))
+            return self.execute_swap(str(uid), int(gid), int(oid), [int(x) for x in pids], str(phone), dry, ctx)
+
+        def progress_now(_n, res):
+            fin = [r for r in res if r is not SKIPPED]
+            ok = sum(1 for r in fin if r.kind in (DONE, DRY, NOOP))
+            tick(ok, len(fin) - ok, len(items), "·")
+        results = run_all(items, one, WRITE_WORKERS, stop=lambda o: o.kind == ESCALATE and o.text.startswith(_STOP), on_done=progress_now)
+        for it, out in zip(items, results):
+            if out is SKIPPED:
+                skipped.append(str(it[4]))
                 continue
-            out = self.execute_swap(str(uid), int(gid), int(oid), [int(x) for x in pids], str(phone), dry, ctx)
             line = out.text.replace("\n", " ")
             if out.kind in (DONE, DRY, NOOP):
                 done.append(line)
@@ -1214,8 +1230,6 @@ class FleetService:
                 failed.append(line)
                 if out.owner_note:
                     notes.append(out.owner_note)
-                if out.kind == ESCALATE and out.text.startswith(_STOP):
-                    stop = True
         tick(len(done), len(failed) + len(skipped), len(items), "")
         head = f"批量换车队：成功 {len(done)} 人" + (f"，失败 {len(failed)} 人" if failed else "") + (f"，未处理 {len(skipped)} 人" if skipped else "") + "。"
         lines = [head] + [f"✅ {x}" for x in done] + [f"⚠️ {x}" for x in failed] + [f"⏸ {x}：没有处理（前面 DMS 出了问题），请稍后重发" for x in skipped]

@@ -1099,22 +1099,52 @@ class StaffOpsBot:
         rest = re.sub(r"@_user_\d+|[查搜看]|\b(?:find|check|query|search)\b|\s", "", text, flags=re.I)
         return bool(rest) and "*" not in rest
 
-    def _working(self, ctx: Ctx, people: int = 0) -> None:
+    @staticmethod
+    def _batch_size(r: Route, text: str, ctx: Ctx) -> tuple[int, bool]:
+        """(how many people a message names, whether its answer is built in another thread) for the commands that take a while:
+        0 = quick, nothing to announce. -1 = a batch of unknown size (批量离职 by filters)."""
+        if r.feature == GRANT:
+            return len(r.phones) + len(ctx.mentions) + len(re.findall(r"@(?!_user_\d)\S", text)) or 1, False
+        if r.feature == BULK_RESIGN:
+            return -1, False
+        if r.feature in (STATUS, MULTI) and len(r.targets) > 1:
+            return len(r.targets), False
+        if r.feature == FLEET_BATCH:
+            return len(r.batch), False
+        if r.feature == FLEET_SWAP and len(r.phones) > 1:
+            return len(r.phones), True                         # its confirm card is built in the slow pool
+        if r.feature in (FLEET, FLEET_REMOVE, FLEET_MULTI, DRIVER_FIRST) and len(r.phones) > 1:
+            return len(r.phones), False
+        return 0, False
+
+    def _working(self, ctx: Ctx, people: int = 0, defer: bool = False) -> None:
         """Answer at once: the emoji on the message and a small 「正在处理」 card. The slow part (DMS / Lark lookups) goes on behind it;
-        the card is removed when the real answer is out (see _handle). Event-driven: nothing waits or polls for it."""
+        the card is removed when the real answer is out (see _handle; `defer`: by whoever finishes the job in another thread, see
+        _clear_working). Event-driven: nothing waits or polls for it."""
         try:
             self.lark.react(ctx.message_id, self.cfg.ack_emoji)
-            who = f"（约 {people} 个人）" if people else ""
+            who = f"（{people} 个人）" if people > 0 else ""
             card = {"config": {"wide_screen_mode": True},
                     "header": {"title": {"tag": "plain_text", "content": "⏳ 收到，正在处理"}, "template": "grey"},
                     "elements": [{"tag": "div", "text": {"tag": "lark_md", "content":
-                                  f"正在查人、核对菜单{who}，一般几秒钟；人多或第一次读通讯录会慢一点，**请不要重复发**。\n"
+                                  f"正在查人、核对{who}，一般几秒钟；人多会慢一点，**请不要重复发**。\n"
                                   "查完会弹确认卡，**你点确认后才会真正修改**，现在什么都还没改。"}}]}
             mid = self.lark.send_card_id(ctx.chat_id, card)
             if mid:
-                _WORKING.get().append(mid)
+                if defer:
+                    self.__dict__.setdefault("_deferred_working", {})[ctx.message_id] = mid
+                else:
+                    _WORKING.get().append(mid)
         except Exception:  # noqa: BLE001 - a courtesy, never a reason to fail the command
             log.exception("could not send the working card")
+
+    def _clear_working(self, ctx: Ctx) -> None:
+        mid = self.__dict__.get("_deferred_working", {}).pop(ctx.message_id, None)
+        if mid:
+            try:
+                self.lark.recall(mid)
+            except Exception:  # noqa: BLE001
+                log.exception("could not remove the working card")
 
     MAX_MENTIONS = 30
 
@@ -1187,9 +1217,12 @@ class StaffOpsBot:
                 return self.lark.reply(ctx.message_id, self._help(ctx.requester, ctx.private))
             if r.feature == RECALL_MSG:
                 return self._recall_messages(ctx, r.count)
-            if (r.feature == GRANT and not ctx.auto and self.cfg.grant.enabled and self._grant_room(ctx.private, ctx.requester)
-                    and not self._access(self.cfg.grant, ctx.chat_id, ctx.requester, "grant")):     # only for somebody who is allowed anyway
-                self._working(ctx, len(r.phones) + len(ctx.mentions) + len(re.findall(r"@(?!_user_\d)\S", text)))
+            n_batch, defer = self._batch_size(r, text, ctx)
+            if n_batch and not ctx.auto:
+                fc = self._fcfg(r.feature)
+                if fc.enabled and not self._access(fc, ctx.chat_id, ctx.requester, _KEY.get(r.feature, "")) and \
+                        (r.feature != GRANT or self._grant_room(ctx.private, ctx.requester)):     # only for somebody who is allowed anyway
+                    self._working(ctx, max(n_batch, 0), defer)
             r = self._reroute(r, ctx)
             if ctx.auto and not self._auto_ok(r, text):         # no @: only exactly what was enabled (a 加权限 that turned out to be menus is not)
                 log.info("auto-detect: %s is not enabled for no-@ messages, ignored", r.feature)
@@ -2028,10 +2061,13 @@ class StaffOpsBot:
         except Exception:  # noqa: BLE001
             log.exception("swap batch prepare failed")
             out, plan = Outcome(ESCALATE, "机器人内部错误，已转人工处理。", "swap batch prepare raised, see log"), None
-        if out.kind == CONFIRM and plan:
-            self._send_card(ctx, swap_batch_card(plan, ctx, r.dry or self.cfg.fleet.dry_run, uuid.uuid4().hex))
-        else:
-            self._deliver(out, ctx, r, what="批量换车队")
+        try:
+            if out.kind == CONFIRM and plan:
+                self._send_card(ctx, swap_batch_card(plan, ctx, r.dry or self.cfg.fleet.dry_run, uuid.uuid4().hex))
+            else:
+                self._deliver(out, ctx, r, what="批量换车队")
+        finally:
+            self._clear_working(ctx)                           # the 「正在处理」 card goes once the answer is out
 
     def _do_swap_batch(self, chat_id: str, card_msg: str, requester: str, value: dict) -> None:
         ctx = Ctx(requester, chat_id, card_msg)

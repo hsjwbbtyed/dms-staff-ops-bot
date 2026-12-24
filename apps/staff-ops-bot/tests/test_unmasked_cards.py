@@ -47,7 +47,7 @@ def test_grant_card_in_phone_mode_shows_full_phones_and_problem_numbers(tmp_path
     b, lark = grant_bot(tmp_path, FakeMenuDms())
     b._handle(CTX, "@_user_1 加权限 站点PDA 站点签入 7725550001 7725550003")
     t = body(lark)
-    assert "· 2001 李** 7725550001" in t and "7725550003：已离职" in t and "***" not in t
+    assert "· 2001 李2001 7725550001" in t and "7725550003：已离职" in t and "***" not in t
 
 
 def test_query_card_shows_real_name_and_full_phone(tmp_path):

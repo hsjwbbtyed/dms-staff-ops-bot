@@ -23,6 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 from ..core.audit import Audit
+from ..core.parallel import WRITE_WORKERS, run_all
 from ..core.textkey import norm_key
 from ..core.card import with_cancel
 from ..core.dms import (ACTIVE, DmsAuthError, digits, DmsClient, DmsError, DmsRateLimited, Group, TempWorker,
@@ -443,7 +444,7 @@ class MenuGrantService:
             return dataclasses.replace(hit, target=target)
         return self._classify_phones_raw(target, phones)
 
-    CLASSIFY_WORKERS = 4
+    CLASSIFY_WORKERS = 6
 
     def _classify_phones_raw(self, target: Target, phones: tuple[str, ...]) -> Plan:
         """Each number is looked up on its own (4 at a time: the DMS round trips are the slow part), then the answers are merged
@@ -520,11 +521,12 @@ class MenuGrantService:
             return None, f"{tag}：已离职，未处理"
         if not st.user_id:
             return None, f"{tag}：取不到用户 ID，请人工处理"
-        return TempWorker(
+        w = TempWorker(
             user_id=st.user_id, user_id_str=st.user_id_str, user_no=st.user_no,
             name_masked=st.name_masked, name="", status=ACTIVE,
             groups=tuple(x.strip() for x in st.group_names.split(",") if x.strip()),
-            phone=who_phone, mold=st.mold or "", job_number=st.job_number or ""), tag
+            phone=who_phone, mold=st.mold or "", job_number=st.job_number or "")
+        return self.dms.reveal_worker(w), tag             # the cards show the real name and phone (read now, with the others in parallel)
 
     def _resolve_menu(self, rest: str, base: dict) -> tuple[tuple[tuple[int, str], dict] | None, Outcome | None]:
         system, menu_text, bad = self._find_system(rest)
@@ -733,8 +735,12 @@ class MenuGrantService:
         added_by: dict[str, list[int]] = {}
         streak = 0
         tick = progress or (lambda *_a: None)
-        for w in plan.single:
-            tick(len(done) + len(had) + len(would), len(failed), len(plan.single), "·")        # the progress bar: who is done so far
+        lock = threading.Lock()
+        state = {"streak": 0, "abort": ""}
+
+        def one(w) -> None:
+            """One person, a few at a time (each is its own read-then-write, serialised per person in the client). Whatever
+            happened is recorded in done / had / would / failed; an auth failure or a run of failures sets `abort`."""
             wb = dict(base, target_user_no=w.user_no, phone=w.phone)
             try:
                 have = self.dms.user_menu_ids(w.user_id_str)
@@ -745,18 +751,22 @@ class MenuGrantService:
                     drop, ancestors = all_drop, all_anc
                 if remove and have is not None and not (drop & have):
                     self.audit.log(event="noop", detail=detail, **wb)
-                    had.append(w)
-                    continue
+                    with lock:
+                        had.append(w)
+                    return
                 if not remove and have is not None and all(m in have for m, _ in t.entries):
-                    self.audit.log(event="noop", detail=detail, **wb)
-                    had.append(w)
-                    continue
+                    self.audit.log(event="noop", detail=detail, **wb)       # already has it: skipped
+                    with lock:
+                        had.append(w)
+                    return
                 if dry:
                     self.audit.log(event="dry_run", detail=detail, **wb)
-                    would.append(w)
-                    continue
+                    with lock:
+                        would.append(w)
+                    return
                 before = f" before={sorted(have)}"[:400] if have is not None else ""       # lets a person restore by hand
                 self.audit.log(event="attempt", detail=detail + before, **wb)      # log BEFORE writing
+                mine_added: list[int] = []
                 if remove:
                     self.dms.unbind_menus(w.user_id, w.user_id_str, drop, ancestors)
                     after = self.dms.user_menu_ids(w.user_id_str)
@@ -769,27 +779,38 @@ class MenuGrantService:
                         raise DmsError(None, "saved but menus not visible afterwards")
                     if have is not None and have - after:
                         raise DmsError(None, "saved but some existing menus disappeared")
-                    added_by[w.user_id_str] = [m for m, _ in t.entries if have is None or m not in have]
+                    mine_added = [m for m, _ in t.entries if have is None or m not in have]
                 self.audit.log(event="ok", detail=detail, **wb)
-                done.append(w)
-                streak = 0
+                with lock:
+                    done.append(w)
+                    if not remove:
+                        added_by[w.user_id_str] = mine_added
+                    state["streak"] = 0
             except DmsAuthError as e:
                 self._safe_log("auth_error", wb, str(e))
-                abort = f"DMS 登录失效：{e}\n{TOKEN_HELP}"
-                break
+                with lock:
+                    state["abort"] = f"DMS 登录失效：{e}\n{TOKEN_HELP}"
             except (DmsError, DmsRateLimited) as e:
                 self._safe_log("dms_error", wb, str(e))
-                failed.append((w, str(e)))
-                streak += 1
-                if streak >= MAX_CONSECUTIVE_FAILS:
-                    abort = f"连续 {streak} 人失败，已中止：{e}"
-                    break
+                with lock:
+                    failed.append((w, str(e)))
+                    state["streak"] += 1
+                    if state["streak"] >= MAX_CONSECUTIVE_FAILS:
+                        state["abort"] = f"连续 {state['streak']} 人失败，已中止：{e}"
             except Exception as e:  # noqa: BLE001 - must reach the owner
                 log.exception("unhandled error")
                 self._safe_log("error", wb, repr(e))
-                failed.append((w, repr(e)))
-                abort = f"内部错误：{e!r}"
-                break
+                with lock:
+                    failed.append((w, repr(e)))
+                    state["abort"] = f"内部错误：{e!r}"
+
+        run_all(plan.single, one, WRITE_WORKERS, stop=lambda _r: bool(state["abort"]),
+                on_done=lambda _n, _res: tick(len(done) + len(had) + len(would), len(failed), len(plan.single), "·"))
+        abort = state["abort"]
+        rank = {w.user_id_str: i for i, w in enumerate(plan.single)}                # lists in the order typed, not the order finished
+        for lst in (done, had, would):
+            lst.sort(key=lambda w: rank.get(w.user_id_str, 0))
+        failed.sort(key=lambda fw: rank.get(fw[0].user_id_str, 0))
         tick(len(done) + len(had) + len(would), len(failed) + (len(plan.single) - len(done) - len(had) - len(would) - len(failed) if abort else 0), len(plan.single), "")
         if done and not dry and ctx.message_id:
             self.run_info[ctx.message_id] = {"remove": remove, "st": t.system_type, "mid": t.menu_id,

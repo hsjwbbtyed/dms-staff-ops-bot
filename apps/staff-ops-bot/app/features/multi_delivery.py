@@ -10,6 +10,7 @@ import logging
 from dataclasses import dataclass
 
 from ..core.audit import Audit
+from ..core.parallel import SKIPPED, WRITE_WORKERS, run_all
 from ..core.card import with_cancel
 from ..core.dms import ACTIVE, per_user, DmsAuthError, DmsClient, DmsError, DmsRateLimited, Staff, same_phone
 from ..core.outcome import (CONFIRM, DENIED, DONE, DRY, ESCALATE, INVALID, NOOP, NOTFOUND, TOKEN_HELP, Ctx, Outcome)
@@ -120,9 +121,9 @@ class MultiDeliveryService:
         if len(targets) > MAX_BATCH:
             return Outcome(INVALID, f"一次最多改 {MAX_BATCH} 个人，你发了 {len(targets)} 个，请分批。"), None
         plans, problems, seen = [], [], set()
-        for i, (phone, job) in enumerate(targets):
+        results = run_all(targets, lambda t: self.prepare("" if t[1] else (t[0] or ""), to, ctx, force_dry, job=t[1]))
+        for (phone, job), (out, plan) in zip(targets, results):
             label = job if job else (phone or "")
-            out, plan = self.prepare("" if job else (phone or ""), to, ctx, force_dry, job=job)
             if out.kind == CONFIRM and plan:
                 if plan.staff.user_id_str in seen:
                     problems.append(f"{label}：和前面的是同一个人，只算一次")
@@ -131,9 +132,6 @@ class MultiDeliveryService:
                 plans.append(plan)
                 continue
             problems.append(f"{label}：{out.text}")
-            if out.kind in (ESCALATE, DENIED) and out.text.startswith(_STOP):
-                problems.extend(f"{(j or p or '')}：没有检查（前面 DMS 出了问题）" for p, j in targets[i + 1:])
-                break
         if not plans:
             return Outcome(INVALID, "没有可以修改的人：\n" + "\n".join(f"· {x}" for x in problems)), None
         return Outcome(CONFIRM, ""), BatchPlan(tuple(plans), tuple(problems), to)
@@ -145,12 +143,20 @@ class MultiDeliveryService:
         done, same, failed, skipped, notes = [], [], [], [], []
         stop = False
         tick = progress or (lambda *_a: None)
-        for uid, phone in items:
-            tick(len(done) + len(same), len(failed) + len(skipped), len(items), "·")
-            if stop:
+        def one(item):
+            uid, phone = item
+            return self.execute(str(uid), str(phone), to, force_dry, ctx)
+
+        def progress_now(_n, res):
+            fin = [r for r in res if r is not SKIPPED]
+            ok = sum(1 for r in fin if r.kind in (DONE, DRY, NOOP))
+            tick(ok, len(fin) - ok, len(items), "·")
+        results = run_all(items, one, WRITE_WORKERS, stop=lambda o: o.kind in (ESCALATE, DENIED) and o.text.startswith(_STOP),
+                          on_done=progress_now)
+        for (uid, phone), out in zip(items, results):
+            if out is SKIPPED:
                 skipped.append(f"{phone or uid}")
                 continue
-            out = self.execute(str(uid), str(phone), to, force_dry, ctx)
             line = out.text.replace("\n", " ")
             if out.kind in (DONE, DRY):
                 done.append(line)
@@ -160,8 +166,6 @@ class MultiDeliveryService:
                 failed.append(line)
                 if out.owner_note:
                     notes.append(out.owner_note)
-                if out.kind in (ESCALATE, DENIED) and out.text.startswith(_STOP):
-                    stop = True
         tick(len(done) + len(same), len(failed) + len(skipped), len(items), "")
         head = f"批量{NAME[to]}多人派送：成功 {len(done)} 人" + (f"，无需修改 {len(same)} 人" if same else "") + \
                (f"，失败 {len(failed)} 人" if failed else "") + (f"，未处理 {len(skipped)} 人" if skipped else "") + "。"
