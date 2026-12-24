@@ -1180,6 +1180,21 @@ class StaffOpsBot:
                     self.lark.reply(ctx.message_id, left)
                 _CUR_TEXT.set(text)
                 r = self._reroute(route(text) or r, ctx)
+            if r.feature == GRANT and r.words:                  # "加权限 张三 李四 司机画像": a typed name that is no menu becomes his employee number
+                try:
+                    found, problems = self.grant.names_to_jobs(r.words)
+                except DmsAuthError:
+                    raise
+                except Exception:  # noqa: BLE001 - a failed name lookup must not block numbers that were typed
+                    log.exception("name lookup for a grant failed")
+                    found, problems = [], []
+                if problems:
+                    return self.lark.reply(ctx.message_id, "\n".join(problems))
+                if found:
+                    for typed, job in found:
+                        text = re.sub(re.escape(typed).replace(r"\ ", r"\s+"), f" {job} ", text, count=1, flags=re.I)
+                    _CUR_TEXT.set(text)
+                    r = self._reroute(route(text) or r, ctx)
             if r.feature == CREATE_EXT:                         # the card is the only way in: name / phone / mailbox / fleet typed, post picked
                 self.lark.react(ctx.message_id, self.cfg.ack_emoji)
                 return self._send_ext_form(ctx.chat_id, ctx.message_id, ctx.requester, ctx.private)

@@ -250,6 +250,48 @@ class MenuGrantService:
             log.exception("could not search the menu trees")
             return False
 
+    MAX_NAME_TRIES = 40
+
+    def names_to_jobs(self, words: tuple[str, ...]) -> tuple[list[tuple[str, str]], list[str]]:
+        """People typed by name among the leftover words of a grant ("加权限 张三 李四 John Smith 司机画像"). A word (or a run of 2-3
+        words, longest first, for "John Smith") that is not a menu / organisation is looked up in 内部员工 by name; it counts only
+        when the FULL name matches exactly (case and spacing ignored) and exactly one person has it.
+        -> ([(typed text, employee number)], problems like "重名")."""
+        out: list[tuple[str, str]] = []
+        problems: list[str] = []
+        ws = [w for w in words if w not in self._MENU_FILLER]
+        i, tries = 0, 0
+        while i < len(ws):
+            hit = None
+            for size in (3, 2, 1):
+                if i + size > len(ws) or tries >= self.MAX_NAME_TRIES:
+                    continue
+                cand = " ".join(ws[i:i + size])
+                if len(cand) < 2 or self.menu_known(cand) or self.names_org(cand) or self.names_menu_system(cand):
+                    continue
+                tries += 1
+                want = " ".join(cand.split()).casefold()
+                same = []
+                for st in self.dms.search_internal_by_name(cand):
+                    d = self.dms.get_detail(st.user_id_str)
+                    if " ".join(str(d.get("userName") or "").split()).casefold() == want:
+                        same.append(st)
+                if len(same) == 1:
+                    st = same[0]
+                    hit = (size, cand, st.job_number or ("GL" + st.user_no))
+                    break
+                if len(same) > 1:
+                    problems.append(f"「{cand}」有 {len(same)} 个同名的内部员工，机器人不替你选，请改用工号或手机号。")
+                    hit = (size, cand, "")
+                    break
+            if hit:
+                if hit[2]:
+                    out.append((hit[1], hit[2]))
+                i += hit[0]
+            else:
+                i += 1
+        return out, problems
+
     def names_org(self, text: str) -> bool:
         names = {_norm(g.name) for g in self.dms.list_groups()}
         return any(_norm(w) in names for w in text.split())

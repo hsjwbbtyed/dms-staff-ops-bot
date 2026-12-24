@@ -951,3 +951,23 @@ def test_mentioned_people_become_their_lark_employee_numbers_for_a_grant(tmp_pat
     lark.employee_no = lambda oid: called.append(oid)
     b._handle(Ctx("ou_x", "oc_1", "om_p", mentions=(("@_user_2", "ou_a"),)), "@_user_1 加权限 @_user_2 站点PDA 站点签入")
     assert called == []
+
+
+def test_a_grant_takes_people_by_name_number_and_phone_mixed(tmp_path):
+    fake = FakeMenuDms()
+    b, lark = _bot(tmp_path, fake)
+    from app.core.dms import Staff
+    people = {"张三": [Staff("INTERNAL", "P2", "2002", "张*", "", "LBB01", "", "0", job_number="GL2002", user_id=1)],
+              "john smith": [Staff("INTERNAL", "P1", "2001", "J*", "", "DFW01", "", "0", job_number="GL2001", user_id=1)],
+              "重名": [Staff("INTERNAL", "D1", "3001", "", "", "", "", "0"), Staff("INTERNAL", "D2", "3002", "", "", "", "", "0")]}
+    names = {"P1": "John Smith", "P2": "张三", "D1": "重名", "D2": "重名"}
+    d = b.grant.dms
+    d.search_internal_by_name = lambda n: people.get(n.casefold(), [])
+    real = d.get_detail
+    d.get_detail = lambda uid: ({"userName": "重名"} if uid.startswith("D") else dict(real(uid), userName=names.get(uid, "")))
+    b._handle(CTX, "@_user_1 加权限 张三, John Smith 7725550003 站点PDA 站点签入")
+    cards = [c for t, c in lark.sent if t == "interactive"]
+    assert cards and "2002" in str(cards[-1]) and "2001" in str(cards[-1])             # both names became people
+    lark.sent.clear(); lark.replies.clear()
+    b._handle(CTX, "@_user_1 加权限 重名 站点PDA 站点签入")
+    assert lark.replies and "同名" in lark.replies[-1] and not lark.sent                # two people with that name: nothing granted
