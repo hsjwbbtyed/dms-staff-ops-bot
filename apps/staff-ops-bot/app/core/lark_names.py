@@ -63,7 +63,10 @@ def resolve_at_names(text: str, find: Callable[[list[str]], dict[str, list[dict]
         out.append(text[pos:a])
         pos = b
         want = norm_key(t)
-        people = [u for u in found.get(t, []) if want in _keys(u) or all(norm_key(p) in _keys(u) for p in re.split(r"[()（）]", t) if p.strip())]
+        parts = [norm_key(p) for p in re.split(r"[()（）]", t) if p.strip()]
+        # the person behind the mailbox must carry at least one of the typed names (exactly) as his name / English name / nickname:
+        # the English name may be empty or unreadable for the app, and the other name still proves it
+        people = [u for u in found.get(t, []) if want in _keys(u) or any(p in _keys(u) for p in parts if len(p) >= 2)]
         emps = {str(u.get("employee_no") or "").strip().upper() for u in people}
         if not people:
             problems.append(f"「@{t}」在 Lark 里没找到这个人（按邮箱 {t.split('(')[0].strip().lower().replace(' ', '.')}@… 找的；中文名或邮箱不是「名.姓」的请直接写工号）")

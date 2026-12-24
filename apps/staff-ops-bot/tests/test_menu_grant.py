@@ -1023,7 +1023,8 @@ USERS = {
     "shane.hu": {"open_id": "ou_s", "name": "Yuxuan Hu", "en_name": "Shane Hu", "nickname": "", "employee_no": "GL2002"},
     "irene.yuan": {"open_id": "ou_i", "name": "Haiping Yuan", "en_name": "Irene Yuan", "nickname": "", "employee_no": "GL2001"},
     "fode.gueye": {"open_id": "ou_f", "name": "Fode Gueye", "en_name": "", "nickname": "", "employee_no": ""},
-    "yun.liu": {"open_id": "ou_other", "name": "Someone Else", "en_name": "Yun Liu", "nickname": "", "employee_no": "GL9999"},
+    "yun.liu": {"open_id": "ou_other", "name": "Someone Else", "en_name": "Other Name", "nickname": "", "employee_no": "GL9999"},
+    "carl.wu": {"open_id": "ou_c", "name": "Zhenyu Wu", "en_name": "", "nickname": "", "employee_no": "GL2005"},      # no English name on file
 }
 
 
@@ -1042,9 +1043,12 @@ def test_at_names_written_as_plain_text_are_one_person_each_and_looked_up_by_ema
     assert [e for _n, e in found] == ["GL2002", "GL2001"]                                  # "Shane Hu(Yuxuan Hu)" is ONE person
     assert len(problems) == 1 and "Fode Gueye(Fode Gueye)" in problems[0] and "没有读到工号" in problems[0]
     assert "@" not in text and "GL2002" in text and "GL2001" in text and text.rstrip().endswith("司机画像")
-    # a mailbox that merely looks alike is not enough: "Yun Liu" is somebody else's English name, not "Yuna Liu(Yun Liu)"
+    # a mailbox that merely looks alike is not enough: yun.liu@ belongs to somebody called neither "Yuna Liu" nor "Yun Liu"
     text, found, problems = resolve_at_names("加权限 @Yuna Liu(Yun Liu) 司机画像", fake_find)
     assert found == [] and "没找到" in problems[0]
+    # the English name is empty / unreadable, but the other name proves it
+    text, found, problems = resolve_at_names("加权限 @Carl Wu(Zhenyu Wu) 司机画像", fake_find)
+    assert [e for _n, e in found] == ["GL2005"] and not problems
     assert resolve_at_names("加权限 @_user_2 司机画像", fake_find)[0] == "加权限 @_user_2 司机画像"    # a real mention is left to its own path
     assert resolve_at_names("加权限 Yuna 司机画像", fake_find)[0] == "加权限 Yuna 司机画像"             # no @, nothing to do
 

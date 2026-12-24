@@ -60,7 +60,8 @@ if who:
         eno = getattr(u, "employee_no", "") or ""
         record("读取用户工号 employee_no（按工号加权限、@ 人要用）", bool(eno),
                "读到了（" + eno[:2] + "…）" if eno else "是空的：应用没有「读取工号」权限，或这个人在 Lark 里没填工号，或不在应用的通讯录权限范围内")
-        record("读取用户英文名（按 @ 的姓名核对要用）", bool(getattr(u, "en_name", "")), "")
+        en = bool(getattr(u, "en_name", ""))
+        rows.append(("✅" if en else "➖", "读取用户英文名（可选）", "" if en else "读不到不影响：可能这个人在 Lark 里没填英文名；按 @ 姓名找人时括号里的名字对得上就行"))
     else:
         record("读取用户资料", False, short(resp))
 else:
