@@ -998,3 +998,20 @@ def test_the_menu_has_one_grant_form_for_one_or_many_people(tmp_path):
     assert "已提交" in go("7725550001") and seen[-1] == "加权限 7725550001 站点签入"                          # one number: one person
     assert "已提交" in go("７７２５５５０００１，7725550002；GL2003\n张三、John Smith")
     assert seen[-1] == "加权限 7725550001 7725550002 GL2003 张三 John Smith 站点签入"                       # many, any separator, full-width too
+
+
+def test_a_finished_batch_ends_with_a_reassuring_summary_only_when_everything_went_through(tmp_path):
+    fake = FakeMenuDms()
+    b, lark = _bot(tmp_path, fake)
+    b._handle(CTX, "@_user_1 加权限 DFW01 站点PDA 站点签入")
+    value = lark.sent[-1][1]["elements"][1]["actions"][0]["value"]
+    b._do_grant("oc_1", "card1", "ou_1", value)
+    card = next(c for t, c in reversed(lark.sent) if t == "interactive" and "已新增" in str(c) or "已新增权限" in str(c))
+    text = "\n".join(e.get("text", {}).get("content", "") for e in card["elements"])
+    assert "能处理的都搞定了" in text and "已重新读取每个人的菜单：新权限都在" in text and "原来的权限一项没少" in text
+    # a failure: no reassurance
+    fake2 = FakeMenuDms(fail_for={"U1"})
+    b2, lark2 = _bot(tmp_path, fake2)
+    b2._handle(CTX, "@_user_1 加权限 DFW01 站点PDA 站点签入")
+    b2._do_grant("oc_1", "card1", "ou_1", lark2.sent[-1][1]["elements"][1]["actions"][0]["value"])
+    assert "全部搞定" not in str(lark2.sent[-1]) and "全部搞定" not in "".join(lark2.replies)

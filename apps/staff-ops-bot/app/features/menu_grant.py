@@ -947,6 +947,20 @@ def _result_card(plan: Plan, label: str, dry: bool, done, had, would, failed, ab
     if extra:
         els.append({"tag": "hr"})
         els.append({"tag": "div", "text": {"tag": "lark_md", "content": "\n\n".join(extra)}})
+    if done and not dry and not failed and not abort:         # the closing reassurance: everything was written AND read back
+        rest = len(plan.problems) + len(plan.multi)
+        left = f"\n另有 {rest} 人没有处理（见上，需要人工确认），其余都已完成。" if rest else ""
+        skipped = f"\n（{len(had)} 人本来就{'没有' if remove else '有'}，已跳过）" if had else ""
+        who_n = f"{len(done)} 人" if len(done) > 1 else "这 1 个人"
+        if remove:
+            checks = ["☑ 已写入 DMS", "☑ 已重新读取每个人的菜单：这个菜单已经去掉", "☑ 其他权限一项没动"]
+            line = f"**{who_n}**的「{label}」权限已去掉"
+        else:
+            checks = ["☑ 已写入 DMS", "☑ 已重新读取每个人的菜单：新权限都在", "☑ 原来的权限一项没少"]
+            line = f"**{who_n}**已开通「{label}」（含它下面的子菜单）"
+        els.append({"tag": "hr"})
+        els.append({"tag": "div", "text": {"tag": "lark_md", "content":
+                    ("🎉 **全部搞定，可以放心了**\n" if not rest else "🎉 **能处理的都搞定了**\n") + line + "\n" + "\n".join(checks) + skipped + left}})
     if done and not dry:
         els.append({"tag": "note", "elements": [{"tag": "plain_text", "content":
                     "发「撤回」可以取消这次" + ("移除" if remove else "新增") + "的权限。"}]})
