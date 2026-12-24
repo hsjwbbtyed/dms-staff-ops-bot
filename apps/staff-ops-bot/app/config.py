@@ -47,6 +47,7 @@ class Config:
     dms_rate_limit_wait_s: float = 30
     owner_open_id: str = ""
     done_emoji: str = "DONE"
+    lark_email_domain: str = "gofo.com"   # company mailbox domain: "Yuna Liu" is looked up as yuna.liu@<this> (Lark user lookup by email)
     ack_emoji: str = "Get"           # 收到: put on a message when the bot only opened a form / card; DONE only after something was written
     rate_limit_count: int = 30
     rate_limit_window_s: int = 3600
@@ -103,6 +104,7 @@ class Config:
             dms_rate_limit_wait_s=float(os.getenv("DMS_RATE_LIMIT_WAIT_S", "30")),
             owner_open_id=os.getenv("OWNER_OPEN_ID", ""),
             done_emoji=os.getenv("DONE_EMOJI", "DONE"),
+            lark_email_domain=os.getenv("LARK_EMAIL_DOMAIN", "gofo.com").strip().lstrip("@").lower() or "gofo.com",
             ack_emoji=os.getenv("ACK_EMOJI", "Get"),
             rate_limit_count=int(os.getenv("RATE_LIMIT_COUNT", "30")),
             rate_limit_window_s=int(os.getenv("RATE_LIMIT_WINDOW_S", "3600")),

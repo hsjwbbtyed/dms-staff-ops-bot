@@ -1211,7 +1211,7 @@ class StaffOpsBot:
                                                        "Menu assign (add / remove) is for admins, or in a private chat with the bot.")
             if r.feature == GRANT and (ctx.mentions or re.search(r"@(?!_user_\d)\S", text)):
                 # "加权限 @张三 @李四 司机画像": real @-mentions become their Lark employee number; an @ that arrives as plain text
-                # (a relay) is looked up by NAME in the Lark directory. Either way the numbers go through the normal grant path.
+                # (a relay) is looked up by NAME in Lark (by company email). Either way the numbers go through the normal grant path.
                 notes: list[str] = []
                 if ctx.mentions:
                     text, left = self._mentions_to_jobs(ctx, text)
@@ -1219,10 +1219,10 @@ class StaffOpsBot:
                         notes.append(left)
                 if text is not None and re.search(r"@(?!_user_\d)\S", text):
                     try:
-                        text, _found, problems = resolve_at_names(text, self.lark.directory())
+                        text, _found, problems = resolve_at_names(text, self.lark.find_users)
                     except Exception:  # noqa: BLE001
-                        log.exception("name lookup in the Lark directory failed")
-                        problems = ["没能读取 Lark 通讯录，请直接写工号或手机号。"]
+                        log.exception("name lookup in Lark failed")
+                        problems = ["没能向 Lark 查人，请直接写工号或手机号。"]
                     notes += problems
                 if text is None or not re.search(r"(?i)\bgl\d{4,9}\b|\b\d{4,}\b", text):
                     return self.lark.reply(ctx.message_id, "\n".join(notes) or "没有取到任何人的工号。")
@@ -2541,8 +2541,6 @@ class StaffOpsBot:
         if self.cfg.dms_keepalive_s > 0:
             threading.Thread(target=self.keepalive_loop, daemon=True).start()
         self.reconcile_chats()
-        if self.cfg.grant.enabled:                       # read the Lark directory once now, so the first @-names grant is not the slow one
-            self._pool.submit(self.lark.directory)
         handler = (lark.EventDispatcherHandler.builder("", "")
                    .register_p2_im_message_receive_v1(self.on_message)
                    .register_p2_card_action_trigger(self.on_card)

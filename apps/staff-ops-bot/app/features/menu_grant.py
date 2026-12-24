@@ -464,8 +464,22 @@ class MenuGrantService:
                 ok.append(worker)
         return Plan(target, tuple(ok), (), 0, tuple(problems))
 
+    @staticmethod
+    def _masked_fits(masked: str, phone: str) -> bool | None:
+        """Does the search list's masked phone ("772***0001") fit the number typed? None = it cannot tell (no usable mask)."""
+        m = (masked or "").strip()
+        if "*" not in m:
+            return same_phone(m, phone) if digits(m) else None
+        head, tail = digits(m.split("*", 1)[0]), digits(m.rsplit("*", 1)[1])
+        d = digits(phone)
+        d = d[1:] if len(d) == 11 and d.startswith("1") and not (d.startswith(head) and d.endswith(tail)) else d
+        return bool(head or tail) and d.startswith(head) and d.endswith(tail)
+
     def _classify_one(self, raw: str) -> tuple[TempWorker | None, str]:
-        """One typed number -> (the person, its tag) or (None, why not). Only a unique, active, verified match counts."""
+        """One typed number -> (the person, its tag) or (None, why not): ONE search in DMS and nothing else. The search list already
+        says who and whether he is active, so no detail is read. An employee number matches exactly; a phone number is checked
+        against the masked phone in the list (the detail is read only when the list gives no usable mask). Whether he already
+        has the menu is found out at write time, which skips him."""
         job = bool(_JOB.fullmatch(raw))
         dg = digits(raw)
         phone = ""
@@ -476,8 +490,7 @@ class MenuGrantService:
         tag = raw.upper() if job else phone
         try:
             found, via = [], ""
-            # every number is looked up every way that fits: an employee number first when it looks like one, a phone
-            # number first otherwise; the second way is the fallback (labour workers' numbers come in all lengths)
+            # an employee number first when it looks like one, a phone number first otherwise; the second way is only a fallback
             steps = ([("job", raw)] + ([("phone", dg)] if len(dg) >= 7 else [])) if job else \
                     ([("phone", phone)] if len(dg) >= 7 else []) + [("job", dg)]
             for how, val in steps:
@@ -489,25 +502,29 @@ class MenuGrantService:
                 return None, f"{tag}：内部员工里查不到（手机号、员工工号都试过）"
             if len(found) > 1:
                 return None, f"{tag}：匹配到 {len(found)} 个员工，请人工处理"
-            detail = self.dms.get_detail(found[0].user_id_str)
-            if via == "job":
-                phone = digits(detail.get("phoneNumber", "")) or tag
+            st = found[0]
+            who_phone = ""
+            if via == "phone":
+                fits = self._masked_fits(st.phone_masked, phone)
+                if fits is None:                                # no usable mask in the list: read the detail once
+                    if not same_phone(self.dms.get_detail(st.user_id_str).get("phoneNumber", ""), phone):
+                        return None, f"{tag}：详情里的手机号与查询不一致，请人工处理"
+                elif not fits:
+                    return None, f"{tag}：搜到的人手机号对不上（可能是号码相近的另一个人），请人工处理"
+                who_phone = phone
         except DmsAuthError:
             raise
         except DmsError as e:                      # one bad lookup must not sink the rest
             return None, f"{tag}：查询失败（{str(e)[:40]}）"
-        if via == "phone" and not same_phone(detail.get("phoneNumber", ""), phone):
-            return None, f"{tag}：详情里的手机号与查询不一致，请人工处理"
-        if str(detail.get("status", "")) != ACTIVE:
+        if str(st.status) != ACTIVE:
             return None, f"{tag}：已离职，未处理"
-        uid = found[0].user_id or int(detail.get("userId") or 0)      # search record first (HAR-verified)
-        if not uid:
+        if not st.user_id:
             return None, f"{tag}：取不到用户 ID，请人工处理"
         return TempWorker(
-            user_id=uid, user_id_str=found[0].user_id_str, user_no=found[0].user_no,
-            name_masked=found[0].name_masked, name=detail.get("userName") or "", status=ACTIVE,
-            groups=tuple(x.strip() for x in found[0].group_names.split(",") if x.strip()),
-            phone=phone, mold=found[0].mold or str(detail.get("userMold", "")), job_number=found[0].job_number or ""), tag
+            user_id=st.user_id, user_id_str=st.user_id_str, user_no=st.user_no,
+            name_masked=st.name_masked, name="", status=ACTIVE,
+            groups=tuple(x.strip() for x in st.group_names.split(",") if x.strip()),
+            phone=who_phone, mold=st.mold or "", job_number=st.job_number or ""), tag
 
     def _resolve_menu(self, rest: str, base: dict) -> tuple[tuple[tuple[int, str], dict] | None, Outcome | None]:
         system, menu_text, bad = self._find_system(rest)

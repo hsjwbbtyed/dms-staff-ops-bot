@@ -1,17 +1,22 @@
-"""People written as "@Yuna Liu(Yun Liu)" (a name, not a real Lark mention: that is how the text arrives through a relay) ->
-their Lark employee number, by looking the name up in the company directory.
+"""People written as "@Shane Hu(Yuxuan Hu)" (a name, not a real Lark mention: that is how the text arrives through a relay) ->
+their Lark employee number.
 
-The directory is a list of {"open_id", "name", "en_name", "nickname", "employee_no"}. A name matches when it equals
-(case, spaces and punctuation ignored) the person's name, English name, nickname, or "<one>(<other>)" of those, which is how
-Lark shows people in a chat. More than one person with the same name = ambiguous = skipped, never guessed."""
+"Shane Hu(Yuxuan Hu)" is ONE person (the English name and the name in brackets belong together). The company mailbox is
+first.last, so the people are looked up by email in one call (Lark: user id by email), their profile is read, and the person
+is used only when the typed name really is his name / English name / nickname (or "<one>(<other>)"): a mailbox that merely
+looks alike is never enough. Two people for one name = ambiguous = skipped."""
 from __future__ import annotations
 
 import re
 from itertools import permutations
+from typing import Callable
 
 from .textkey import norm_key
 
 _EMP = re.compile(r"[A-Za-z]{0,3}\d{4,9}")
+_WITH_ALIAS = re.compile(r"@(?!_user_\d)\s*([A-Za-z][A-Za-z .'\-]*?)\s*[(（]([^()（）]*)[)）]")
+_PLAIN = re.compile(r"@(?!_user_\d)\s*([A-Za-z][A-Za-z'\-]*(?:\s+[A-Za-z][A-Za-z'\-]*)?)")
+_ANY = re.compile(r"@(?!_user_\d)\s*(\S+)")
 
 
 def _keys(u: dict) -> set[str]:
@@ -23,57 +28,55 @@ def _keys(u: dict) -> set[str]:
     return {k for k in keys if len(k) >= 2}
 
 
-def build_index(directory: list[dict]) -> dict[str, list[dict]]:
-    index: dict[str, list[dict]] = {}
-    for u in directory:
-        for k in _keys(u):
-            index.setdefault(k, []).append(u)
-    return index
+def _spans(text: str) -> list[tuple[int, int, str]]:
+    """[(start, end, typed name)] of every "@name" that is not a real mention; "@A B(C D)" is one span."""
+    out: list[tuple[int, int, str]] = []
+    taken: list[tuple[int, int]] = []
+
+    def free(a: int, b: int) -> bool:
+        return all(b <= x or a >= y for x, y in taken)
+    for rx, build in ((_WITH_ALIAS, lambda m: f"{m.group(1).strip()}({m.group(2).strip()})"),
+                      (_PLAIN, lambda m: m.group(1).strip()),
+                      (_ANY, lambda m: m.group(1).strip())):
+        for m in rx.finditer(text):
+            if free(m.start(), m.end()):
+                taken.append((m.start(), m.end()))
+                out.append((m.start(), m.end(), build(m)))
+    return sorted(out)
 
 
-def resolve_at_names(text: str, directory: list[dict]) -> tuple[str, list[tuple[str, str]], list[str]]:
+def resolve_at_names(text: str, find: Callable[[list[str]], dict[str, list[dict]]]
+                     ) -> tuple[str, list[tuple[str, str]], list[str]]:
     """-> (text with each recognised "@name" replaced by the person's employee number, [(typed, employee_no)], problems).
-    Real mentions ("@_user_1") are left alone. An "@word" that is no one in the directory is dropped from the text and reported."""
-    if "@" not in text:
+    `find(typed names)` -> {typed: [Lark users with name / en_name / nickname / employee_no]}. Real mentions are left alone."""
+    spans = _spans(text)
+    if not spans:
         return text, [], []
-    index = build_index(directory)
-    out, found, problems = [], [], []
+    typed = list(dict.fromkeys(t for _a, _b, t in spans))
+    try:
+        found = find(typed) or {}
+    except Exception:  # noqa: BLE001
+        found = {}
+    out, got, problems = [], [], []
     pos = 0
-    for m in re.finditer(r"@(?!_user_\d)", text):
-        if m.start() < pos:
-            continue
-        seg_end = text.find("@", m.end())
-        seg_end = len(text) if seg_end < 0 else seg_end
-        seg = text[m.end():seg_end]
-        hit, used = None, 0
-        for end in range(len(seg), 1, -1):                       # the longest piece of what follows that is somebody's name
-            cand = seg[:end].strip()
-            if len(norm_key(cand)) < 2:
-                continue
-            people = index.get(norm_key(cand))
-            if people:
-                hit, used = (cand, people), end
-                break
-        out.append(text[pos:m.start()])
-        if not hit:
-            word = seg.split()[0] if seg.split() else ""
-            if word:
-                problems.append(f"「@{word}」在 Lark 通讯录里没找到这个人")
-            out.append(" ")
-            pos = m.end() + len(word) if word else m.end()
-            continue
-        cand, people = hit
-        pos = m.end() + used
+    for a, b, t in spans:
+        out.append(text[pos:a])
+        pos = b
+        want = norm_key(t)
+        people = [u for u in found.get(t, []) if want in _keys(u) or all(norm_key(p) in _keys(u) for p in re.split(r"[()（）]", t) if p.strip())]
         emps = {str(u.get("employee_no") or "").strip().upper() for u in people}
-        if len(people) > 1 and len(emps) > 1:
-            problems.append(f"「{cand}」在通讯录里有 {len(people)} 个同名的人，请改用工号或手机号")
+        if not people:
+            problems.append(f"「@{t}」在 Lark 里没找到这个人（按邮箱 {t.split('(')[0].strip().lower().replace(' ', '.')}@… 找的；中文名或邮箱不是「名.姓」的请直接写工号）")
+            out.append(" ")
+        elif len(people) > 1 and len(emps) > 1:
+            problems.append(f"「@{t}」匹配到 {len(people)} 个人，请改用工号或手机号")
             out.append(" ")
         elif not any(_EMP.fullmatch(e) for e in emps):
-            problems.append(f"「{cand}」在通讯录里找到了，但没有读到工号（Lark 资料里没填，或机器人没有读取工号的权限）")
+            problems.append(f"「@{t}」找到了，但没有读到工号（Lark 资料里没填，或机器人没有读取工号的权限）")
             out.append(" ")
         else:
             emp = next(e for e in emps if _EMP.fullmatch(e))
-            found.append((cand, emp))
+            got.append((t, emp))
             out.append(f" {emp} ")
     out.append(text[pos:])
-    return "".join(out), found, problems
+    return "".join(out), got, problems

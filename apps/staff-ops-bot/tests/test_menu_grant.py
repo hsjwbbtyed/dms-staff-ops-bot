@@ -352,7 +352,7 @@ def test_dry_run_and_phone_mode_current_menus(tmp_path):
     out = svc(tmp_path, FakeMenuDms(), dry=True)[0].execute(14, 4, 16790, False, CTX)
     assert out.kind == DRY and "目前的菜单权限" not in out.text
     out = svc(tmp_path, FakeMenuDms())[0].execute(None, 4, 16790, False, CTX, PHONES)
-    assert "· 2001 李2001" in out.text and "站点PDA（2 项）入库、入库/站点签入" in out.text
+    assert "· 2001 李**" in out.text and "站点PDA（2 项）入库、入库/站点签入" in out.text
 
 
 def test_a_bare_add_that_names_a_menu_system_runs_the_menu_feature(tmp_path):
@@ -1019,33 +1019,43 @@ def test_the_result_card_is_titled_done_x_of_y_and_lists_every_person_in_columns
     b2._do_grant("oc_1", "card1", "ou_1", lark2.sent[-1][1]["elements"][1]["actions"][0]["value"])
     assert "❌" in str(lark2.sent[-1][1]) and lark2.sent[-1][1]["header"]["title"]["content"].startswith("已完成 1/")
 
-DIRECTORY = [
-    {"open_id": "ou_y", "name": "Yun Liu", "en_name": "Yuna Liu", "nickname": "", "employee_no": "GL2002"},
-    {"open_id": "ou_j", "name": "Jiaxuan Yan", "en_name": "Jaslyn Yan", "nickname": "", "employee_no": "GL2001"},
-    {"open_id": "ou_n", "name": "No Number", "en_name": "", "nickname": "", "employee_no": ""},
-    {"open_id": "ou_a", "name": "Same Name", "en_name": "", "nickname": "", "employee_no": "GL3001"},
-    {"open_id": "ou_b", "name": "Same Name", "en_name": "", "nickname": "", "employee_no": "GL3002"},
-]
+USERS = {
+    "shane.hu": {"open_id": "ou_s", "name": "Yuxuan Hu", "en_name": "Shane Hu", "nickname": "", "employee_no": "GL2002"},
+    "irene.yuan": {"open_id": "ou_i", "name": "Haiping Yuan", "en_name": "Irene Yuan", "nickname": "", "employee_no": "GL2001"},
+    "fode.gueye": {"open_id": "ou_f", "name": "Fode Gueye", "en_name": "", "nickname": "", "employee_no": ""},
+    "yun.liu": {"open_id": "ou_other", "name": "Someone Else", "en_name": "Yun Liu", "nickname": "", "employee_no": "GL9999"},
+}
 
 
-def test_at_names_written_as_plain_text_are_looked_up_in_the_lark_directory():
+def fake_find(typed):
+    """What Lark.find_users returns: the users behind first.last@ mailboxes (the mailbox match alone is not trusted by the caller)."""
+    from app.core.lark import Lark
+    out = {}
+    for t in typed:
+        out[t] = [USERS[x] for x in Lark._email_locals(t) if x in USERS]
+    return out
+
+
+def test_at_names_written_as_plain_text_are_one_person_each_and_looked_up_by_email():
     from app.core.lark_names import resolve_at_names
-    text, found, problems = resolve_at_names("加菜单权限 @Yuna Liu(Yun Liu) @Jaslyn Yan(Jiaxuan Yan) 司机画像", DIRECTORY)
-    assert [e for _n, e in found] == ["GL2002", "GL2001"] and not problems
+    text, found, problems = resolve_at_names("加权限 @Shane Hu(Yuxuan Hu)， @Irene Yuan(Haiping Yuan) @Fode Gueye(Fode Gueye) 司机画像", fake_find)
+    assert [e for _n, e in found] == ["GL2002", "GL2001"]                                  # "Shane Hu(Yuxuan Hu)" is ONE person
+    assert len(problems) == 1 and "Fode Gueye(Fode Gueye)" in problems[0] and "没有读到工号" in problems[0]
     assert "@" not in text and "GL2002" in text and "GL2001" in text and text.rstrip().endswith("司机画像")
-    text, found, problems = resolve_at_names("加权限 @Kevin Shan(Shenghao Shan) @No Number @Same Name 司机画像", DIRECTORY)
-    assert found == [] and len(problems) == 3 and "没找到" in problems[0] and "没有读到工号" in problems[1] and "同名" in problems[2]
-    assert resolve_at_names("加权限 @_user_2 司机画像", DIRECTORY)[0] == "加权限 @_user_2 司机画像"       # a real mention is left to its own path
-    assert resolve_at_names("加权限 Yuna 司机画像", DIRECTORY)[0] == "加权限 Yuna 司机画像"                  # no @, nothing to do
+    # a mailbox that merely looks alike is not enough: "Yun Liu" is somebody else's English name, not "Yuna Liu(Yun Liu)"
+    text, found, problems = resolve_at_names("加权限 @Yuna Liu(Yun Liu) 司机画像", fake_find)
+    assert found == [] and "没找到" in problems[0]
+    assert resolve_at_names("加权限 @_user_2 司机画像", fake_find)[0] == "加权限 @_user_2 司机画像"    # a real mention is left to its own path
+    assert resolve_at_names("加权限 Yuna 司机画像", fake_find)[0] == "加权限 Yuna 司机画像"             # no @, nothing to do
 
 
-def test_a_grant_with_plain_text_at_names_resolves_through_the_directory(tmp_path):
+def test_a_grant_with_plain_text_at_names_resolves_through_lark(tmp_path):
     fake = FakeMenuDms()
     b, lark = _bot(tmp_path, fake)
-    lark.directory = lambda: [{"open_id": "ou_p", "name": "Pat Lee", "en_name": "Patty Lee", "nickname": "", "employee_no": "GL2002"},
-                              {"open_id": "ou_q", "name": "Quinn", "en_name": "", "nickname": "", "employee_no": ""}]
-    b._handle(CTX, "@_user_1 加权限 @Patty Lee(Pat Lee) @Quinn 站点PDA 站点签入")
-    assert any("Quinn" in r and "没有读到工号" in r for r in lark.replies)               # the one without a number is named
+    lark.find_users = fake_find
+    USERS["shane.hu"]["employee_no"] = "GL2002"
+    b._handle(CTX, "@_user_1 加权限 @Shane Hu(Yuxuan Hu)， @Fode Gueye(Fode Gueye) 站点PDA 站点签入")
+    assert any("Fode" in r and "没有读到工号" in r for r in lark.replies)                 # the one without a number is named
     (_t, card), = [x for x in lark.sent if x[0] == "interactive"]
     assert "2002" in str(card) and fake.binds == []                                     # the other one went on to the confirm card
     lark.sent.clear(); lark.replies.clear()
