@@ -922,3 +922,32 @@ def test_a_typed_region_the_account_cannot_see_still_resolves_to_its_department(
     svc_ = CreateService(c, a, FleetService(c, a, False), dry_run=True, email_domains=[], target_email_domains=[])
     dept, rest, bad = svc_._split_dept(["SHV", "签到", "WE", "Team"])
     assert bad is None and dept == (84, "WE Team") and rest == ["SHV", "签到"]
+
+
+def test_mentioned_people_become_their_lark_employee_numbers_for_a_grant(tmp_path):
+    fake = FakeMenuDms()
+    b, lark = _bot(tmp_path, fake)
+    eno = {"ou_a": "GL2002", "ou_b": ""}
+    lark.employee_no = lambda oid: eno.get(oid)
+    lark.user_name = lambda oid: {"ou_b": "王五"}.get(oid, "")
+    ctx = Ctx("ou_1", "oc_1", "om_m", mentions=(("@_user_2", "ou_a"), ("@_user_3", "ou_b")))
+    b._handle(ctx, "@_user_1 加权限 @_user_2 @_user_3 站点PDA 站点签入")
+    assert any("王五" in r and "已跳过" in r for r in lark.replies)                  # the one without a 工号 is named, not guessed
+    (_t, card), = [x for x in lark.sent if x[0] == "interactive"]
+    assert "2002" in str(card) and "2001" not in str(card) and fake.binds == []         # looked up by employee number; nothing written yet
+    value = next(a for e in card["elements"] if e["tag"] == "action" for a in e["actions"])["value"]
+    assert value["act"].startswith("grant")
+    # nobody resolvable: nothing is sent, the reason is
+    lark.sent.clear(); lark.replies.clear()
+    b._handle(Ctx("ou_1", "oc_1", "om_n", mentions=(("@_user_3", "ou_b"),)), "@_user_1 加权限 @_user_3 站点PDA 站点签入")
+    assert not lark.sent and "没有取到" in lark.replies[-1] or "王五" in lark.replies[-1]
+    # too many mentions
+    lark.replies.clear()
+    many = tuple((f"@_user_{i}", f"ou_{i}") for i in range(2, 40))
+    b._handle(Ctx("ou_1", "oc_1", "om_o", mentions=many), "@_user_1 加权限 站点PDA 站点签入")
+    assert "最多" in lark.replies[-1]
+    # a stranger is refused BEFORE any Lark lookup
+    called = []
+    lark.employee_no = lambda oid: called.append(oid)
+    b._handle(Ctx("ou_x", "oc_1", "om_p", mentions=(("@_user_2", "ou_a"),)), "@_user_1 加权限 @_user_2 站点PDA 站点签入")
+    assert called == []

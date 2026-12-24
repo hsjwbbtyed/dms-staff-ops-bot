@@ -25,6 +25,7 @@ class Ctx:
     private: bool = False   # sent in a private chat (DM) with the bot
     parent_id: str = ""     # the message this one quotes / replies to ("" = none)
     auto: bool = False      # picked up without an @ (AUTO_DETECT_*): never answers with text, only a confirm / result card
+    mentions: tuple = ()    # ((placeholder like "@_user_2", open_id), …) of the people @-mentioned besides the bot
 
 
 TOKEN_HELP = (

@@ -221,8 +221,10 @@ class StaffOpsBot:
         self.sentlog.record_inbound(msg.message_id, sender)
         me = self.lark.bot_open_id()
         auto = msg.chat_type != "p2p" and me not in [getattr(getattr(m, "id", None), "open_id", None) for m in (msg.mentions or [])]
+        others = tuple((m.key, m.id.open_id) for m in (msg.mentions or [])
+                       if getattr(m, "key", None) and getattr(getattr(m, "id", None), "open_id", None) and m.id.open_id != me)
         self._pool.submit(self._handle, Ctx(sender, msg.chat_id, msg.message_id, private=msg.chat_type == "p2p",
-                                            parent_id=getattr(msg, "parent_id", "") or "", auto=auto),
+                                            parent_id=getattr(msg, "parent_id", "") or "", auto=auto, mentions=others),
                           json.loads(msg.content).get("text", ""))
 
     @staticmethod
@@ -1095,6 +1097,38 @@ class StaffOpsBot:
         rest = re.sub(r"@_user_\d+|[查搜看]|\b(?:find|check|query|search)\b|\s", "", text, flags=re.I)
         return bool(rest) and "*" not in rest
 
+    MAX_MENTIONS = 30
+
+    def _mentions_to_jobs(self, ctx: Ctx, text: str) -> tuple[str | None, str]:
+        """Each @-mentioned person's Lark 工号 (employee_no) replaces his @ in the command text, so the normal grant path looks him
+        up in DMS by employee number. Returns (new text, note about the people skipped); (None, reason) when nobody could be used."""
+        if len(ctx.mentions) > self.MAX_MENTIONS:
+            return None, f"一次最多 @ {self.MAX_MENTIONS} 个人，你 @ 了 {len(ctx.mentions)} 个，请分批发。"
+        got: list[str] = []
+        skipped: list[str] = []
+        for key, open_id in ctx.mentions:
+            try:
+                emp = (self.lark.employee_no(open_id) or "").strip()
+            except Exception:  # noqa: BLE001 - one failed lookup must not stop the others
+                log.exception("lark employee_no lookup failed")
+                emp = ""
+            if emp and re.fullmatch(r"[A-Za-z]{0,3}\d{4,9}", emp):
+                text = text.replace(key, f" {emp.upper()} ")
+                got.append(emp.upper())
+            else:
+                try:
+                    name = self.lark.user_name(open_id)
+                except Exception:  # noqa: BLE001
+                    name = ""
+                skipped.append(name or key)
+                text = text.replace(key, " ")
+        self.audit.log(feature=GRANT, event="mentions_resolved", requester=ctx.requester, chat_id=ctx.chat_id,
+                       message_id=ctx.message_id, detail=f"mentions={len(ctx.mentions)} resolved={len(got)} skipped={len(skipped)}")
+        note = ("这几位没取到工号，已跳过：" + "、".join(skipped) + "（Lark 里没填工号，或机器人没有读取通讯录工号的权限）。") if skipped else ""
+        if not got:
+            return None, note or "没有取到任何人的工号。"
+        return text, note
+
     def _handle(self, ctx: Ctx, text: str) -> None:
         t0 = time.monotonic()
         tok = SILENT.set(ctx.auto)
@@ -1138,6 +1172,14 @@ class StaffOpsBot:
                                message_id=ctx.message_id, detail="grant in a group")
                 return self.lark.reply(ctx.message_id, "加 / 减菜单权限只能由管理员使用，或在私聊里做，请私聊我。 "
                                                        "Menu assign (add / remove) is for admins, or in a private chat with the bot.")
+            if r.feature == GRANT and ctx.mentions:             # "加权限 @张三 @李四 司机画像": the people @-mentioned become their employee numbers
+                text, left = self._mentions_to_jobs(ctx, text)
+                if text is None:
+                    return self.lark.reply(ctx.message_id, left)
+                if left:
+                    self.lark.reply(ctx.message_id, left)
+                _CUR_TEXT.set(text)
+                r = self._reroute(route(text) or r, ctx)
             if r.feature == CREATE_EXT:                         # the card is the only way in: name / phone / mailbox / fleet typed, post picked
                 self.lark.react(ctx.message_id, self.cfg.ack_emoji)
                 return self._send_ext_form(ctx.chat_id, ctx.message_id, ctx.requester, ctx.private)
