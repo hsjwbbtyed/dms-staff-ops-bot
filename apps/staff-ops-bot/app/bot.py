@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import logging
 import re
 import unicodedata
@@ -177,6 +178,8 @@ class StaffOpsBot:
         self._owner_dms: set[str] = self.chats.owner_dms()   # chat ids of the owner's private chat with the bot (kept in the db: survives restarts)
         self._undo_ids: dict[str, str] = {}   # 撤回加权限 card nonce -> menu ids that add created (kept apart from _picks)
         self._picks: dict[str, str] = {}    # pick-card nonce -> the command text to re-run for the person tapped
+        self._busy: dict = {}                        # running card jobs (token -> label), see _publish_busy
+        self._busy_lock = threading.Lock()
         self._done = _MarkSet(audit, "done")        # card clicks already executed (also in audit.db: survives a restart)
         self._cancelled = _MarkSet(audit, "cancelled")   # cards the requester cancelled (also in audit.db)
         self._lock = threading.Lock()
@@ -1115,6 +1118,10 @@ class StaffOpsBot:
             return len(r.phones), True                         # its confirm card is built in the slow pool
         if r.feature in (FLEET, FLEET_REMOVE, FLEET_MULTI, DRIVER_FIRST) and len(r.phones) > 1:
             return len(r.phones), False
+        if r.feature in (CREATE, CREATE_EMP):                  # several lookups (organisation, post, department, HR record)
+            return max(len(r.phones), 1), False
+        if r.feature == RESET:                                 # looks the person up, then mails a password
+            return 1, False
         return 0, False
 
     def _working(self, ctx: Ctx, people: int = 0, defer: bool = False) -> None:
@@ -1871,8 +1878,27 @@ class StaffOpsBot:
            "status": ("status", "改在职状态"), "status_batch": ("status", "批量改在职状态"), "bulk_resign": ("status", "批量离职"), "undo": ("undo", "撤回操作"), "create": ("create_staff", "创建账号"), "create_ext": ("create_external", "创建外部员工"), "create_emp": ("create_employee", "创建内部员工"),
            "change_phone": ("change_phone", "改手机号")}
 
+    BUSY_FILE = os.getenv("BOT_BUSY_FILE", ".bot-busy")
+
+    def _publish_busy(self) -> None:
+        """What the bot is writing right now, one line per running card job, in a small file the update script reads: it will not
+        restart a bot that is half way through a batch. Empty file = idle. Called whenever a job starts or ends (events, no polling)."""
+        try:
+            with self._busy_lock:
+                text = "".join(f"{label}\n" for label in self._busy.values())
+                tmp = self.BUSY_FILE + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write(text)
+                os.replace(tmp, self.BUSY_FILE)
+        except Exception:  # noqa: BLE001 - the marker is a courtesy for the update script
+            log.exception("could not write the busy file")
+
     def _guarded(self, job, chat_id: str, card_msg: str, clicker: str, value: dict) -> None:
         """Run a card job; an exception that gets out of it (after the DMS write, say) must not vanish with the thread."""
+        token = object()
+        with self._busy_lock:
+            self._busy[token] = str(self._OF.get(value.get("act"), ("", value.get("act") or "操作"))[1])
+        self._publish_busy()
         try:
             job(chat_id, card_msg, clicker, value)
         except Exception as e:  # noqa: BLE001
@@ -1884,6 +1910,10 @@ class StaffOpsBot:
                                                          "已通知管理员核对，请不要重复点。"})
             except Exception:  # noqa: BLE001
                 log.exception("could not report the card job failure")
+        finally:
+            with self._busy_lock:
+                self._busy.pop(token, None)
+            self._publish_busy()
 
     def _owner_fwd(self, is_reset: bool, value: dict, clicker: str) -> bool:
         """A 重置密码 card the bot built for the OWNER from someone else's request: the owner may press it in their DM
@@ -2571,6 +2601,7 @@ class StaffOpsBot:
             log.exception("could not send the start-up message")
 
     def run(self) -> None:
+        self._publish_busy()                               # nothing is running yet (a file left by a killed bot would block updates)
         self._announce_start()
         self._arm_heartbeat()
         threading.Thread(target=self.alerts_loop, daemon=True).start()

@@ -1131,3 +1131,35 @@ def test_a_batch_command_gets_the_working_card_too_and_a_stranger_does_not(tmp_p
     assert cards == []
     b._handle(Ctx("ou_1", "oc_1", "om_b3"), "@_user_1 添加 7725550001 DFW01 Driver")           # one person: quick, no card
     assert cards == []
+
+
+def test_a_card_job_is_listed_in_the_busy_file_while_it_runs_and_the_file_is_empty_afterwards(tmp_path):
+    from pathlib import Path
+    fake = FakeMenuDms()
+    b, lark = _bot(tmp_path, fake)
+    busy = tmp_path / "busy"
+    b.BUSY_FILE = str(busy)
+    seen = []
+    b._guarded(lambda chat, msg, who, val: seen.append(busy.read_text(encoding="utf-8")), "oc_1", "m", "ou_1", {"act": "grant"})
+    assert seen == ["批量加菜单权限\n"] and busy.read_text(encoding="utf-8") == ""         # named while running, empty when done
+    try:
+        b._guarded(lambda *a: (_ for _ in ()).throw(RuntimeError("x")), "oc_1", "m", "ou_1", {"act": "swap_batch"})
+    except Exception:
+        pass
+    assert busy.read_text(encoding="utf-8") == ""                                         # a failing job never leaves the marker behind
+
+
+def test_create_and_reset_commands_get_the_working_card_for_somebody_allowed_only(tmp_path):
+    from app.bot import StaffOpsBot
+    cfg = Config(create=FeatureCfg(True, True, ["oc_1"], ["ou_1"]), reset=FeatureCfg(True, True, ["oc_1"], ["ou_1"]),
+                 bot_allowed_open_ids=["ou_1"], reset_it_open_ids=["ou_1"], reset_email_domains=["gofo.com"])
+    lark = FakeLark()
+    cards = []
+    lark.send_card_id = lambda chat, card: (cards.append(card), "pm_c")[1]
+    lark.recall = lambda mid: True
+    b = StaffOpsBot(cfg, FakeMenuDms().client(), Audit(str(tmp_path / "c.db")), lark)
+    b._handle(Ctx("ou_1", "oc_1", "om_c1"), "@_user_1 重置 7725550001 a@gofo.com")
+    assert len(cards) == 1 and "正在处理" in cards[0]["header"]["title"]["content"]
+    cards.clear()
+    b._handle(Ctx("ou_x", "oc_1", "om_c2"), "@_user_1 创建 TAL-AMG DSP Sorter NE Team 7725550001 a@gmail.com")
+    assert cards == []                                                                    # not allowed: no card
