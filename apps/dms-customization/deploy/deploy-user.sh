@@ -102,6 +102,13 @@ for i in 1 2 3 4 5 6 7 8 9 10; do
     echo
     KEY=$(grep '^CONSOLE_ACCESS_KEY=' "$CONF/console.env" | cut -d= -f2-)
     IP=$(hostname -I 2>/dev/null | awk '{print $1}')
+    PUB=$(grep '^CONSOLE_PUBLIC_URL=' "$CONF/console.env" | cut -d= -f2- | sed -e 's/[[:space:]]*#.*$//' -e 's#/*$##')
+    if [ -n "$PUB" ]; then
+      echo "发给同事的链接（没有账号登录，谁拿到这个链接谁就能用，也就能批量关单）："
+      echo "  $PUB/?key=$KEY"
+      echo "链接泄露了：删掉 console.env 里的 CONSOLE_ACCESS_KEY 那行，再运行本脚本换一个。"
+      exit 0
+    fi
     echo "发给同事的链接（没有账号登录，谁拿到这个链接谁就能用，也就能批量关单）："
     echo "  http://$IP:$PORT/?key=$KEY"
     echo "打不开多半是服务器防火墙没放行 $PORT 端口，需要管理员开。链接泄露了：删掉 console.env 里的 CONSOLE_ACCESS_KEY 那行，再运行本脚本换一个。"
