@@ -12,6 +12,14 @@ cd ~/dms-staff-ops-bot && git pull origin merge-staff-ops && sudo systemctl rest
 
 
 
+
+## 2026-12-26（DMS 二次开发）
+
+### 新功能
+- 左侧新增「运单轨迹」：输入运单号（最多 20 个，逗号/空格/换行分隔），列出完整轨迹（时间、站点、操作码、内部描述、对客户的文案、操作人，最新的在前），并带派送方 / 站点 / 分区等概要；查不到的单号单独提示。只读，不写 DMS、不写审计。
+- 接口来自 HAR「运单轨迹_查询_log.har」：`POST /waybill/track/list/private {orderNos, queryType:"1", delStatus:"0"}`（轨迹）+ `POST /omswaybill-admin/web/waybill/delivery/maskList`（概要，取不到不影响轨迹）。概要里**不取**收/寄件人姓名、电话、地址。
+- 验证：单测（请求形状 / 解析 / 概要失败不挡轨迹）+ 演示数据的浏览器端到端。**还没在真实 DMS 上验证**。
+
 ## 2026-12-24
 
 ### 新功能 / 修改
